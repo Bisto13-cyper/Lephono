@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # This repository is SHA-256 (git init --object-format=sha256), and checkout has to
+    # agree with it. Belt and braces alongside checkout@v7 below.
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      # No `ref:` on purpose. Pinning checkout to a commit SHA is what broke the Blife
+      # runs with "couldn't find remote ref": checkout's default is the commit that
+      # triggered the run, and that commit always exists on the remote.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fix the wrapper bit
+        run: chmod +x gradlew
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The sdkmanager path is not always cmdline-tools/latest on the runner image, so
+      # find it. If it is not there at all, skip the block instead of failing a build
+      # that would have worked with the SDK already installed.
+      - name: Android SDK licences and platform
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "no sdkmanager under $SDK/cmdline-tools, using the SDK as it is"
+            exit 0
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Short sha
+        id: sha
+        run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble debug
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: lephono-debug-${{ steps.sha.outputs.short }}
+          path: app/build/outputs/apk/debug/*.apk

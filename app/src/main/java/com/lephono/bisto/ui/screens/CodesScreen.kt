@@ -1,0 +1,352 @@
+package com.lephono.bisto.ui.screens
+
+import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.lephono.bisto.AppModel
+import com.lephono.bisto.R
+import com.lephono.bisto.core.CodeEntry
+import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.Search
+import com.lephono.bisto.platform.Ussd
+import com.lephono.bisto.ui.EmptyState
+
+@Composable
+fun CodesScreen(model: AppModel, onBack: () -> Unit) {
+    var unlocked by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+            }
+            Text(
+                stringResource(R.string.important_codes),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (unlocked) {
+            CodesList(model)
+        } else {
+            UnlockPanel(onUnlocked = { unlocked = true })
+        }
+    }
+}
+
+@Composable
+private fun UnlockPanel(onUnlocked: () -> Unit) {
+    val context = LocalContext.current
+    val keyguard = context.getSystemService(KeyguardManager::class.java)
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) onUnlocked()
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            Icons.Filled.Lock,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(42.dp)
+        )
+        Spacer(Modifier.size(16.dp))
+        Text(
+            stringResource(R.string.unlock_vault),
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.vault_locked_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(20.dp))
+        Button(onClick = {
+            val secure = keyguard?.isDeviceSecure == true
+            val intent = if (secure) {
+                keyguard?.createConfirmDeviceCredentialIntent(
+                    context.getString(R.string.important_codes),
+                    context.getString(R.string.unlock_vault)
+                )
+            } else {
+                null
+            }
+            if (intent != null) launcher.launch(intent) else onUnlocked()
+        }) { Text(stringResource(R.string.unlock)) }
+    }
+}
+
+@Composable
+private fun CodesList(model: AppModel) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    val codes = model.codes.collectAsState().value
+    val shown = remember(codes, query) { Search.codes(codes, query) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                placeholder = { Text(stringResource(R.string.search_codes)) },
+                singleLine = true
+            )
+            IconButton(onClick = { adding = true }) {
+                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_code))
+            }
+        }
+
+        if (status != null) {
+            Text(
+                text = status ?: "",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        if (codes.isEmpty()) {
+            EmptyState(
+                title = stringResource(R.string.no_codes),
+                body = stringResource(R.string.no_codes_body)
+            )
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(shown, key = { it.id }) { code ->
+                    CodeRow(
+                        code = code,
+                        onRun = {
+                            if (Phones.isCode(code.payload)) {
+                                Ussd.send(context, code.payload) { response ->
+                                    status = if (response.isNullOrBlank()) {
+                                        context.getString(R.string.ussd_failed)
+                                    } else {
+                                        response
+                                    }
+                                }
+                                model.markCodeUsed(code.id)
+                            } else {
+                                copyCode(context, code.payload)
+                                status = context.getString(R.string.copied)
+                            }
+                        },
+                        onCopy = {
+                            copyCode(context, code.payload)
+                            status = context.getString(R.string.copied)
+                        },
+                        onDelete = { model.deleteCode(code.id) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (adding) {
+        AddCodeDialog(
+            onDismiss = { adding = false },
+            onSave = { label, kind, payload, note ->
+                model.addCode(label, kind, payload, note) { }
+                adding = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CodeRow(
+    code: CodeEntry,
+    onRun: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onRun() }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(code.label, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = code.payload,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (code.note.isNotBlank()) {
+                Text(
+                    text = code.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        TextButton(onClick = onCopy) { Text(stringResource(R.string.copy)) }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
+        }
+    }
+}
+
+@Composable
+private fun AddCodeDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, Int, String, String) -> Unit
+) {
+    var label by remember { mutableStateOf("") }
+    var payload by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf(CodeEntry.KIND_USSD) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.add_code)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(stringResource(R.string.code_label)) },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { payload = it },
+                    label = { Text(stringResource(R.string.code_value)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(stringResource(R.string.code_note)) },
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = kind == CodeEntry.KIND_USSD,
+                        onClick = { kind = CodeEntry.KIND_USSD },
+                        label = { Text(stringResource(R.string.kind_ussd)) }
+                    )
+                    FilterChip(
+                        selected = kind == CodeEntry.KIND_PIN,
+                        onClick = { kind = CodeEntry.KIND_PIN },
+                        label = { Text(stringResource(R.string.kind_pin)) }
+                    )
+                    FilterChip(
+                        selected = kind == CodeEntry.KIND_DOOR,
+                        onClick = { kind = CodeEntry.KIND_DOOR },
+                        label = { Text(stringResource(R.string.kind_door)) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (label.isNotBlank() && payload.isNotBlank()) {
+                        onSave(label.trim(), kind, payload.trim(), note.trim())
+                    }
+                }
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+private fun copyCode(context: Context, text: String) {
+    try {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+        val clip = ClipData.newPlainText("code", text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                val current = cm.primaryClip
+                if (current != null && current.itemCount > 0 &&
+                    current.getItemAt(0).text?.toString() == text
+                ) {
+                    cm.clearPrimaryClip()
+                }
+            } catch (t: Throwable) {
+            }
+        }, 30_000)
+    } catch (t: Throwable) {
+    }
+}

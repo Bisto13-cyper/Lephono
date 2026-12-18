@@ -1,0 +1,286 @@
+package com.lephono.bisto
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.lephono.bisto.platform.Dialer
+import com.lephono.bisto.platform.Role
+import com.lephono.bisto.ui.LephonoTheme
+import com.lephono.bisto.ui.PermissionCard
+import com.lephono.bisto.ui.screens.CodesScreen
+import com.lephono.bisto.ui.screens.ContactDetailScreen
+import com.lephono.bisto.ui.screens.ContactsScreen
+import com.lephono.bisto.ui.screens.MessagesScreen
+import com.lephono.bisto.ui.screens.PhoneScreen
+import com.lephono.bisto.ui.screens.RecentScreen
+import com.lephono.bisto.ui.screens.SettingsScreen
+import com.lephono.bisto.ui.screens.ThreadScreen
+
+private enum class Tab(val label: Int, val icon: ImageVector, val key: String) {
+    Contacts(R.string.tab_contacts, Icons.Filled.Person, "contacts"),
+    Phone(R.string.tab_phone, Icons.Filled.Call, "phone"),
+    Messages(R.string.tab_messages, Icons.Filled.Email, "messages"),
+    Recent(R.string.tab_recent, Icons.Filled.List, "recent")
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val model: AppModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            var tick by remember { mutableStateOf(0) }
+            val theme = remember(tick) { model.prefs.theme }
+            val accent = remember(tick) { model.prefs.accent }
+            LephonoTheme(theme = theme, accentIndex = accent) {
+                AppRoot(model = model, onPrefsChanged = { tick++ })
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model.refreshRole()
+    }
+}
+
+@Composable
+private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
+    val context = LocalContext.current
+
+    var tab by remember { mutableStateOf(Tab.Phone) }
+    var openContact by remember { mutableStateOf<Long?>(null) }
+    var openThread by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var showCodes by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var settingsSection by remember { mutableStateOf<String?>(null) }
+    var permsTick by remember { mutableStateOf(0) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permsTick++ }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { model.refreshRole() }
+
+    fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    val contactsGranted = remember(permsTick) { granted(Manifest.permission.READ_CONTACTS) }
+    val callsGranted = remember(permsTick) { granted(Manifest.permission.READ_CALL_LOG) }
+    val smsGranted = remember(permsTick) { granted(Manifest.permission.READ_SMS) }
+
+    LaunchedEffect(Unit) { model.refreshEverything() }
+    LaunchedEffect(tab) {
+        when (tab) {
+            Tab.Contacts -> model.refreshContacts()
+            Tab.Recent -> model.refreshCalls()
+            Tab.Messages -> model.refreshSms()
+            Tab.Phone -> model.refreshLines()
+        }
+    }
+
+    fun call(number: String) {
+        Dialer.place(context, number)
+    }
+
+    BackHandler(enabled = openContact != null || openThread != null || showCodes || showSettings) {
+        when {
+            openContact != null -> openContact = null
+            openThread != null -> openThread = null
+            showCodes -> showCodes = false
+            showSettings -> showSettings = false
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                Tab.values().forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t && openContact == null && openThread == null &&
+                            !showCodes && !showSettings,
+                        onClick = {
+                            tab = t
+                            openContact = null
+                            openThread = null
+                            showCodes = false
+                            showSettings = false
+                        },
+                        icon = { Icon(t.icon, contentDescription = null) },
+                        label = { Text(stringResource(t.label)) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            val contact = openContact?.let { id -> model.contacts.collectAsState().value.firstOrNull { it.id == id } }
+            when {
+                contact != null -> ContactDetailScreen(
+                    model = model,
+                    contact = contact,
+                    onBack = { openContact = null },
+                    onCall = { call(it) }
+                )
+
+                openThread != null -> ThreadScreen(
+                    model = model,
+                    threadId = openThread!!.first,
+                    title = openThread!!.second,
+                    onBack = { openThread = null }
+                )
+
+                showCodes -> CodesScreen(model = model, onBack = { showCodes = false })
+
+                showSettings -> SettingsScreen(
+                    model = model,
+                    section = settingsSection,
+                    onRequestRole = {
+                        val intent = Role.requestIntent(context)
+                        if (intent != null) roleLauncher.launch(intent)
+                    },
+                    onChanged = onPrefsChanged,
+                    onBack = { showSettings = false }
+                )
+
+                else -> Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 6.dp, top = 10.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(tab.label),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            settingsSection = tab.key
+                            showSettings = true
+                        }) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                contentDescription = stringResource(R.string.tab_settings)
+                            )
+                        }
+                    }
+
+                    when (tab) {
+                        Tab.Phone -> PhoneScreen(
+                            model = model,
+                            useArabicDigits = model.prefs.arabicDigits,
+                            onOpenCodes = { showCodes = true },
+                            onCallNumber = { call(it) }
+                        )
+
+                        Tab.Contacts -> if (contactsGranted) {
+                            ContactsScreen(
+                                model = model,
+                                showGroups = model.prefs.showGroups,
+                                favouritesFirst = model.prefs.favouritesFirst,
+                                onOpenContact = { openContact = it }
+                            )
+                        } else {
+                            PermissionCard(
+                                title = stringResource(R.string.tab_contacts),
+                                body = stringResource(R.string.permission_contacts_body),
+                                button = stringResource(R.string.grant),
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        arrayOf(Manifest.permission.READ_CONTACTS)
+                                    )
+                                }
+                            )
+                        }
+
+                        Tab.Messages -> if (smsGranted) {
+                            MessagesScreen(
+                                model = model,
+                                onOpenThread = { id, title -> openThread = id to title }
+                            )
+                        } else {
+                            PermissionCard(
+                                title = stringResource(R.string.tab_messages),
+                                body = stringResource(R.string.permission_sms_body),
+                                button = stringResource(R.string.grant),
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        arrayOf(Manifest.permission.READ_SMS)
+                                    )
+                                }
+                            )
+                        }
+
+                        Tab.Recent -> if (callsGranted) {
+                            RecentScreen(
+                                model = model,
+                                onOpenCodes = { showCodes = true },
+                                onCall = { call(it) }
+                            )
+                        } else {
+                            PermissionCard(
+                                title = stringResource(R.string.tab_recent),
+                                body = stringResource(R.string.permission_calls_body),
+                                button = stringResource(R.string.grant),
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CALL_LOG,
+                                            Manifest.permission.READ_PHONE_STATE
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
