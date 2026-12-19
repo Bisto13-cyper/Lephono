@@ -176,9 +176,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addGroup(title: String) {
+    fun addGroup(title: String, image: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            groupsRepo.add(title)
+            groupsRepo.add(title, image)
             val g = groupsRepo.all()
             withContext(Dispatchers.Main) { myGroups.value = g }
         }

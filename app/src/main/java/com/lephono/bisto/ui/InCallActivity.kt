@@ -56,6 +56,8 @@ private fun InCallScreen(onFinish: () -> Unit) {
     var seconds by remember { mutableStateOf(0L) }
     var muted by remember { mutableStateOf(false) }
     var speaker by remember { mutableStateOf(false) }
+    var keypad by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         var connectedAt = 0L
@@ -101,7 +103,7 @@ private fun InCallScreen(onFinish: () -> Unit) {
 
         Spacer(Modifier.size(40.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = {
                 muted = !muted
                 LephonoInCallService.setMuted(muted)
@@ -110,6 +112,38 @@ private fun InCallScreen(onFinish: () -> Unit) {
                 speaker = !speaker
                 LephonoInCallService.setSpeaker(speaker)
             }) { Text(if (speaker) "Earpiece" else "Speaker") }
+            Button(onClick = { keypad = !keypad }) { Text("Keypad") }
+            Button(onClick = {
+                held = !held
+                try {
+                    if (held) LephonoInCallService.current?.hold()
+                    else LephonoInCallService.current?.unhold()
+                } catch (t: Throwable) {
+                }
+            }) { Text(if (held) "Unhold" else "Hold") }
+        }
+
+        if (keypad) {
+            Spacer(Modifier.size(16.dp))
+            val rows = listOf(
+                listOf('1', '2', '3'),
+                listOf('4', '5', '6'),
+                listOf('7', '8', '9'),
+                listOf('*', '0', '#')
+            )
+            for (row in rows) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (digit in row) {
+                        Button(onClick = {
+                            try {
+                                LephonoInCallService.current?.playDtmfTone(digit)
+                                LephonoInCallService.current?.stopDtmfTone()
+                            } catch (t: Throwable) {
+                            }
+                        }) { Text(digit.toString()) }
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.size(40.dp))

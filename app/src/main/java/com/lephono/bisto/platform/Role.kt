@@ -84,4 +84,54 @@ object Role {
             null
         }
     }
+
+    data class Report(
+        val available: Boolean,
+        val held: Boolean,
+        val handlesDial: Boolean,
+        val hasInCallService: Boolean,
+        val callPermission: Boolean,
+        val phoneStatePermission: Boolean,
+        val callLogPermission: Boolean,
+        val answerPermission: Boolean
+    ) {
+        val ready: Boolean
+            get() = available && handlesDial && hasInCallService &&
+                callPermission && phoneStatePermission && callLogPermission
+    }
+
+    /**
+     * The dialer role is refused when any requirement is missing, and Android does not say
+     * which one. This reports them one by one so the failure is visible instead of silent.
+     */
+    fun diagnose(context: Context): Report {
+        val pm = context.packageManager
+        val dialIntent = Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:100"))
+        val handlesDial = try {
+            pm.queryIntentActivities(dialIntent, 0).any {
+                it.activityInfo.packageName == context.packageName
+            }
+        } catch (t: Throwable) {
+            false
+        }
+        val inCall = try {
+            pm.queryIntentServices(Intent("android.telecom.InCallService"), 0)
+                .any { it.serviceInfo.packageName == context.packageName }
+        } catch (t: Throwable) {
+            false
+        }
+        fun granted(perm: String) = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, perm
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return Report(
+            available = isAvailable(context),
+            held = isDialer(context),
+            handlesDial = handlesDial,
+            hasInCallService = inCall,
+            callPermission = granted(android.Manifest.permission.CALL_PHONE),
+            phoneStatePermission = granted(android.Manifest.permission.READ_PHONE_STATE),
+            callLogPermission = granted(android.Manifest.permission.READ_CALL_LOG),
+            answerPermission = granted(android.Manifest.permission.ANSWER_PHONE_CALLS)
+        )
+    }
 }

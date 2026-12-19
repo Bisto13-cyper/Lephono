@@ -104,6 +104,19 @@
     <string name="restore_done">اترجّع</string>
     <string name="import_done">اتستورد</string>
     <string name="backup_failed">الملف ده مقروش أو ماتكتبش</string>
+    <string name="selected">مختار</string>
+    <string name="call_again">اتصل تاني</string>
+    <string name="save_to_contacts">احفظ في جهات الاتصال</string>
+    <string name="save_failed">ماتحفظش: إذن جهات الاتصال</string>
+    <string name="send_a_message">ابعت رسالة</string>
+    <string name="copy_numbers">انسخ الأرقام</string>
+    <string name="call_log_read_only">النظام مش سامح لليفونو يعدل سجل المكالمات</string>
+    <string name="close">اقفل</string>
+    <string name="ok">تمام</string>
+    <string name="new_group">مجموعة جديدة</string>
+    <string name="pick_image">اختار صورة</string>
+    <string name="image_chosen">الصورة اتاختارت</string>
+    <string name="no_image">مفيش صورة</string>
     <string name="back">رجوع</string>
 
     <string name="add_contact">جهة اتصال جديدة</string>
@@ -171,4 +184,15 @@
     <string name="tab_settings">إعدادات التاب ده</string>
     <string name="show_photos">اعرض صور جهات الاتصال</string>
     <string name="keep_screen_awake">الشاشة تفضل صاحية في المكالمة</string>
+    <string name="diag_check">اعرف التليفون ناقصه إيه</string>
+    <string name="diag_note">أندرويد مش بيقول أنهي شرط فشل، فالقايمة دي بتوريهم كلهم.</string>
+    <string name="diag_available">النظام بيعرض الدور على ليفونو</string>
+    <string name="diag_held">الدور متاخد</string>
+    <string name="diag_handles_dial">ليفونو بيرد على نية الاتصال</string>
+    <string name="diag_incall">ليفونو عنده خدمة مكالمة</string>
+    <string name="diag_call_perm">إذن الاتصال مسموح</string>
+    <string name="diag_phone_state">إذن حالة التليفون مسموح</string>
+    <string name="diag_call_log">إذن سجل المكالمات مسموح</string>
+    <string name="tab_theme_here">ثيم التاب دي</string>
+    <string name="actions">إجراءات</string>
 </resources>

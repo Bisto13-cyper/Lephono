@@ -16,10 +16,15 @@ import androidx.core.content.ContextCompat
  */
 object Dialer {
 
-    fun place(context: Context, number: String) {
-        val trimmed = number.trim()
-        if (trimmed.isEmpty()) return
-        val uri = Uri.fromParts("tel", trimmed, null)
+    fun place(context: Context, number: String): Boolean {
+        // tel: must carry digits only. A number straight from the provider has spaces and
+        // dashes, and a space in a tel: URI makes the dialer refuse the intent, which is
+        // what made the call button look dead.
+        val raw = number.trim()
+        val digits = com.lephono.bisto.core.Phones.digits(raw)
+        if (digits.isEmpty()) return false
+        val clean = if (raw.startsWith("+")) "+$digits" else digits
+        val uri = Uri.fromParts("tel", clean, null)
 
         val canCall = ContextCompat.checkSelfPermission(
             context, Manifest.permission.CALL_PHONE
@@ -39,7 +44,7 @@ object Dialer {
                         bundle.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it)
                     }
                     tm.placeCall(uri, bundle)
-                    return
+                    return true
                 }
             } catch (t: Throwable) {
                 // fall through to the intents below
@@ -50,15 +55,17 @@ object Dialer {
             context.startActivity(
                 Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-            return
+            return true
         } catch (t: Throwable) {
         }
 
-        try {
+        return try {
             context.startActivity(
                 Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
+            true
         } catch (t: Throwable) {
+            false
         }
     }
 }

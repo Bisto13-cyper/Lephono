@@ -104,6 +104,19 @@
     <string name="restore_done">Restored</string>
     <string name="import_done">Imported</string>
     <string name="backup_failed">That file could not be read or written</string>
+    <string name="selected">selected</string>
+    <string name="call_again">Call again</string>
+    <string name="save_to_contacts">Save to contacts</string>
+    <string name="save_failed">Could not save: contacts permission</string>
+    <string name="send_a_message">Send a message</string>
+    <string name="copy_numbers">Copy numbers</string>
+    <string name="call_log_read_only">The system would not let Lephono edit the call log</string>
+    <string name="close">Close</string>
+    <string name="ok">OK</string>
+    <string name="new_group">New group</string>
+    <string name="pick_image">Pick a picture</string>
+    <string name="image_chosen">Picture chosen</string>
+    <string name="no_image">No picture</string>
     <string name="back">Back</string>
 
     <string name="add_contact">New contact</string>
@@ -171,4 +184,15 @@
     <string name="tab_settings">This tab\'s settings</string>
     <string name="show_photos">Show contact photos</string>
     <string name="keep_screen_awake">Keep the screen on in a call</string>
+    <string name="diag_check">Check what the phone is missing</string>
+    <string name="diag_note">Android does not say which requirement failed, so this lists them all.</string>
+    <string name="diag_available">The system offers the role to Lephono</string>
+    <string name="diag_held">The role is granted</string>
+    <string name="diag_handles_dial">Lephono answers the dial intent</string>
+    <string name="diag_incall">Lephono has an in-call service</string>
+    <string name="diag_call_perm">Call permission is allowed</string>
+    <string name="diag_phone_state">Phone state permission is allowed</string>
+    <string name="diag_call_log">Call log permission is allowed</string>
+    <string name="tab_theme_here">This tab\'s theme</string>
+    <string name="actions">Actions</string>
 </resources>

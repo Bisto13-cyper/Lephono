@@ -10,19 +10,30 @@ class GroupsRepo(private val db: Db) {
     fun all(): List<Group> {
         val out = ArrayList<Group>()
         db.readableDatabase.rawQuery(
-            "SELECT g.id, g.title, (SELECT COUNT(*) FROM grp_member m WHERE m.group_id = g.id) " +
+            "SELECT g.id, g.title, (SELECT COUNT(*) FROM grp_member m WHERE m.group_id = g.id), g.image " +
                 "FROM grp g ORDER BY g.title COLLATE NOCASE",
             null
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(Group(c.getLong(0), c.getString(1), false, c.getInt(2)))
+                out.add(
+                    Group(
+                        id = c.getLong(0),
+                        title = c.getString(1),
+                        system = false,
+                        count = c.getInt(2),
+                        image = if (c.isNull(3)) null else c.getString(3)
+                    )
+                )
             }
         }
         return out
     }
 
-    fun add(title: String): Long {
-        val values = ContentValues().apply { put("title", title) }
+    fun add(title: String, image: String? = null): Long {
+        val values = ContentValues().apply {
+            put("title", title)
+            if (image != null) put("image", image)
+        }
         return db.writableDatabase.insert("grp", null, values)
     }
 

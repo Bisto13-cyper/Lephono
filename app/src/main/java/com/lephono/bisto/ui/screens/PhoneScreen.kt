@@ -1,5 +1,7 @@
 package com.lephono.bisto.ui.screens
 
+import androidx.compose.foundation.layout.imePadding
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -84,7 +86,7 @@ fun PhoneScreen(
         if (number.length >= 2) Search.contacts(contacts, number).take(8) else emptyList()
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()

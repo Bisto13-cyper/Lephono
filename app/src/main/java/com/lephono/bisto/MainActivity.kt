@@ -50,6 +50,7 @@ import com.lephono.bisto.ui.LephonoTheme
 import com.lephono.bisto.ui.PermissionCard
 import com.lephono.bisto.ui.screens.CodesScreen
 import com.lephono.bisto.ui.screens.ContactDetailScreen
+import com.lephono.bisto.ui.screens.ContactEditScreen
 import com.lephono.bisto.ui.screens.ContactsScreen
 import com.lephono.bisto.ui.screens.MessagesScreen
 import com.lephono.bisto.ui.screens.PhoneScreen
@@ -89,6 +90,7 @@ private fun AppRoot(model: AppModel) {
     var tab by remember { mutableStateOf(Tab.Phone) }
     var openContact by remember { mutableStateOf<Long?>(null) }
     var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
+    var addingContact by remember { mutableStateOf(false) }
     var showCodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf<String?>(null) }
@@ -101,6 +103,16 @@ private fun AppRoot(model: AppModel) {
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { model.refreshRole() }
+
+    var pendingCall by remember { mutableStateOf<String?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val number = pendingCall
+        pendingCall = null
+        // Refused or not, the call still has to happen: place() falls back to ACTION_DIAL.
+        if (number != null) Dialer.place(context, number)
+    }
 
     fun granted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -120,11 +132,22 @@ private fun AppRoot(model: AppModel) {
     }
 
     fun call(number: String) {
-        Dialer.place(context, number)
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            Dialer.place(context, number)
+        } else {
+            pendingCall = number
+            callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+        }
     }
 
-    BackHandler(enabled = openContact != null || openThread != null || showCodes || showSettings) {
+    BackHandler(
+        enabled = openContact != null || openThread != null || showCodes || showSettings || addingContact
+    ) {
         when {
+            addingContact -> addingContact = false
             openContact != null -> openContact = null
             openThread != null -> openThread = null
             showCodes -> showCodes = false
@@ -161,6 +184,8 @@ private fun AppRoot(model: AppModel) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             val contact = openContact?.let { id -> model.contacts.collectAsState().value.firstOrNull { it.id == id } }
             when {
+                addingContact -> ContactEditScreen(model = model, onDone = { addingContact = false })
+
                 contact != null -> ContactDetailScreen(
                     model = model,
                     contact = contact,
@@ -228,7 +253,8 @@ private fun AppRoot(model: AppModel) {
                                 model = model,
                                 showGroups = settings.showGroups,
                                 favouritesFirst = settings.favouritesFirst,
-                                onOpenContact = { openContact = it }
+                                onOpenContact = { openContact = it },
+                                onAddContact = { addingContact = true }
                             )
                         } else {
                             PermissionCard(

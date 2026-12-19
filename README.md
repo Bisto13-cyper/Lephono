@@ -7,7 +7,7 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
-## What is in this build (1.0.0)
+## What is in this build
 
 Four tabs, each with its own settings behind the gear in the top bar.
 
@@ -22,16 +22,18 @@ a transliteration key so `Ahmed` and `احمد` meet. Long-press `0` for `+`, lo
 call button to delete a digit. A code (`*100#`) runs as USSD instead of a call, so it
 never lands in the call log.
 
-**Messages.** Conversation list and thread view read from the SMS provider. Read-only in
-this build: sending needs a role decision and is not wired.
+**Messages.** Conversation list and thread view read from the SMS provider, a compose row in
+every thread, and a SENDTO screen that answers links and the share sheet. The thread header
+says which state the messaging role is in on this phone: held, or not held yet.
 
 **Recent.** Call history from the system log with All / Missed / Incoming / Outgoing
 filters, and the Important codes card at the top: a small vault for USSD codes, PINs and
 door codes, encrypted with AES-GCM under a key in the Android Keystore, opened with the
 screen lock, searchable, copyable (the clipboard clears after 30 seconds).
 
-**Settings.** Theme (dark, black, light), accent, density, digit style, contacts options,
-and the dialer role with an explanation of what it adds and what keeps working without it.
+**Settings.** Each tab's gear opens that tab's own settings: theme (dark, black, light,
+dark blue, midnight), accent, density, digit style, the tab's own options, and the role that
+belongs to it, with an explanation of what the role adds and what keeps working without it.
 
 ## What works without the dialer role
 
@@ -162,11 +164,44 @@ is a mechanical change.
   vCard file. The system picker chooses where the file goes, and the file says what is
   inside it. The codes vault is deliberately excluded: its key cannot leave the device.
 
+## What is new in 1.3.0
+
+- **Settings belong to their tab.** Contacts, Phone, Messages and Recent each open their own
+  settings, and the theme chips live in each tab's card. There is no shared theme card any
+  more: the theme you pick in Messages changes Messages, and the one you pick in Phone
+  changes Phone.
+- **Add contact is a page, not a dialog.** It opens full height like a contact you already
+  have: a name field, number fields you add one at a time, and Save. Back leaves without
+  writing anything.
+- **Groups look like folders.** The Groups tab is a two-column grid of folder cards with
+  the picture, the name and the member count. The button at the bottom creates a group with
+  a name and an optional picture; the picture is copied into the app's own storage, so the
+  card keeps it after the original is deleted.
+- **The keyboard no longer covers the send button.** Messages, Contacts, Phone and Recent
+  each handle the keyboard inset, so the compose row sits above the keyboard and above the
+  tab bar instead of under it.
+- **The call button places a call.** The number is reduced to digits before it goes into the
+  `tel:` URI, which is what made the button do nothing when the number was formatted with
+  spaces. The first tap asks for the call permission; if it is refused the same tap opens
+  the stock dialer with the number filled in. The call never depends on the dialer role.
+- **Recent is editable.** Long-press an entry to start a selection, then call again, save the
+  numbers to contacts, send a message, open WhatsApp or Telegram for a single entry, copy
+  the numbers, or delete. Deleting from the system call log can be refused by the phone, and
+  the app says so instead of pretending it worked.
+- **The phone tells you why the role is refused.** The Phone settings card has a
+  "check what the phone is missing" line: it tests the role, the dial intent, the in-call
+  service and the three permissions one by one and marks each. When the system refuses the
+  role, that list is the difference between "this phone will not do it" and "one permission
+  is off".
+- **The in-call screen has a dialpad and hold.** Digits send real DTMF tones, and the hold
+  button holds and unholds the call.
+
 ## Known gaps
 
 - No MMS, no swipe-to-delete, no per-contact ringtone (needs the role to ring).
 - Undo after a contact delete restores the name and the first number only, not photos, groups or history.
 - No call-back queue, no night rules, no speed dial yet: they are in the architecture
   document as v1 ideas that did not make this build.
-- The in-call screen has no dialpad, no hold and no conference view yet.
-- Contact photos are not loaded; avatars are initials with a per-contact colour.
+- The in-call screen has no conference view and no call waiting controls yet.
+- A contact with no photo still shows initials on a per-contact colour; a photo appears only
+  once you pick one.

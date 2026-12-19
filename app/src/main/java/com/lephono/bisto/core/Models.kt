@@ -30,7 +30,7 @@ data class Contact(
         }
 }
 
-data class Group(val id: Long, val title: String, val system: Boolean, val count: Int)
+data class Group(val id: Long, val title: String, val system: Boolean, val count: Int, val image: String? = null)
 
 data class CallRow(
     val id: Long,

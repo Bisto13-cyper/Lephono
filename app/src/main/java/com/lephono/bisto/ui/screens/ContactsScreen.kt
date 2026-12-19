@@ -1,5 +1,7 @@
 package com.lephono.bisto.ui.screens
 
+import androidx.compose.foundation.layout.imePadding
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,7 +70,8 @@ fun ContactsScreen(
     model: AppModel,
     showGroups: Boolean,
     favouritesFirst: Boolean,
-    onOpenContact: (Long) -> Unit
+    onOpenContact: (Long) -> Unit,
+    onAddContact: () -> Unit
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -77,6 +81,9 @@ fun ContactsScreen(
     var pickingGroup by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
+    var creatingGroup by remember { mutableStateOf(false) }
+    var groupTitle by remember { mutableStateOf("") }
+    var groupImage by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
     var newNumber by remember { mutableStateOf("") }
     var undo by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -86,6 +93,18 @@ fun ContactsScreen(
     val systemGroups = model.systemGroups.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    val groupImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val file = com.lephono.bisto.data.GroupImages.save(context, uri)
+                if (file != null) groupImage = file
+            }
+        }
+    }
 
     val filtered = remember(query, contacts, groupFilter) {
         var list = Search.contacts(contacts, query)
@@ -165,40 +184,30 @@ fun ContactsScreen(
             }
 
             if (showGroupsTab) {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(systemGroups) { g ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(myGroups.size + systemGroups.size) { index ->
+                        val mine = index < myGroups.size
+                        val g = if (mine) myGroups[index] else systemGroups[index - myGroups.size]
+                        FolderCard(
+                            title = g.title,
+                            count = g.count,
+                            image = g.image,
+                            mine = mine,
+                            onClick = {
+                                if (mine) {
+                                    groupFilter = -1L
+                                } else {
                                     groupFilter = g.id
                                     showGroupsTab = false
                                 }
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(g.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            Text(
-                                localizeDigits(g.count.toString(), arabicDigits),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    items(myGroups) { g ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(g.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            Text(
-                                localizeDigits(g.count.toString(), arabicDigits),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                            }
+                        )
                     }
                 }
             } else {
@@ -238,7 +247,7 @@ fun ContactsScreen(
                     }
                 }
 
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize().imePadding()) {
                     if (favouritesFirst && query.isBlank() && groupFilter < 0 && favourites.isNotEmpty()) {
                         item {
                             Text(
@@ -335,9 +344,21 @@ fun ContactsScreen(
             }
         }
 
+        if (showGroupsTab) {
+            FloatingActionButton(
+                onClick = { creatingGroup = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp),
+                containerColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+            }
+        }
+
         if (selected.isEmpty() && !showGroupsTab) {
             FloatingActionButton(
-                onClick = { adding = true },
+                onClick = onAddContact,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -394,6 +415,50 @@ fun ContactsScreen(
         )
     }
 
+    if (creatingGroup) {
+        AlertDialog(
+            onDismissRequest = { creatingGroup = false },
+            title = { Text(stringResource(R.string.new_group)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = groupTitle,
+                        onValueChange = { groupTitle = it },
+                        label = { Text(stringResource(R.string.code_label)) },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { groupImageLauncher.launch("image/*") }) {
+                            Text(stringResource(R.string.pick_image))
+                        }
+                        Text(
+                            text = if (groupImage != null) stringResource(R.string.image_chosen)
+                            else stringResource(R.string.no_image),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (groupTitle.isNotBlank()) {
+                        model.addGroup(groupTitle.trim(), groupImage)
+                        groupTitle = ""
+                        groupImage = null
+                        creatingGroup = false
+                    }
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingGroup = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
     if (adding) {
         AlertDialog(
             onDismissRequest = { adding = false },
@@ -435,4 +500,61 @@ fun ContactsScreen(
 fun colourFor(contact: Contact, styles: Map<String, com.lephono.bisto.core.ContactStyle>): Color {
     val index = styles[contact.lookupKey]?.colour ?: 0
     return ContactColours[Math.floorMod(index, ContactColours.size)]
+}
+
+@Composable
+private fun FolderCard(
+    title: String,
+    count: Int,
+    image: String?,
+    mine: Boolean,
+    onClick: () -> Unit
+) {
+    androidx.compose.material3.Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .size(74.dp)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        RoundedCornerShape(14.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (image != null) {
+                    com.lephono.bisto.ui.PhotoAvatar(
+                        photoUri = image,
+                        initials = title.take(1),
+                        colour = MaterialTheme.colorScheme.surfaceVariant,
+                        size = 74
+                    )
+                } else {
+                    Text(
+                        text = title.take(1),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Spacer(Modifier.size(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = localizeDigits(count.toString(), com.lephono.bisto.ui.LocalDigits.current),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }

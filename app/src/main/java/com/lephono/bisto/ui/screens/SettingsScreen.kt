@@ -2,6 +2,7 @@ package com.lephono.bisto.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ fun SettingsScreen(
     fun set(block: (Settings) -> Settings) = model.updateSettings(block)
 
     val context = LocalContext.current
+    var showDiag by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
 
@@ -129,7 +131,7 @@ fun SettingsScreen(
             Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleMedium)
         }
 
-        if (section == "phone" || section == null) {
+        if (section == "phone") {
             SectionCard {
                 Text(
                     stringResource(R.string.settings_phone),
@@ -161,6 +163,29 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    stringResource(R.string.diag_check),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { showDiag = !showDiag }
+                )
+                if (showDiag) {
+                    val report = com.lephono.bisto.platform.Role.diagnose(context)
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        stringResource(R.string.diag_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    DiagLine(R.string.diag_available, report.available)
+                    DiagLine(R.string.diag_held, report.held)
+                    DiagLine(R.string.diag_handles_dial, report.handlesDial)
+                    DiagLine(R.string.diag_incall, report.hasInCallService)
+                    DiagLine(R.string.diag_call_perm, report.callPermission)
+                    DiagLine(R.string.diag_phone_state, report.phoneStatePermission)
+                    DiagLine(R.string.diag_call_log, report.callLogPermission)
+                }
                 Spacer(Modifier.size(4.dp))
                 SettingsRow(
                     title = stringResource(R.string.keep_screen_awake),
@@ -171,6 +196,14 @@ fun SettingsScreen(
                         )
                     }
                 )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("phone", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "phone" else st.tabThemes + ("phone" to v))
+                    }
+                }
             }
 
             SectionCard {
@@ -207,7 +240,7 @@ fun SettingsScreen(
             }
         }
 
-        if (section == "contacts" || section == null) {
+        if (section == "contacts") {
             SectionCard {
                 Text(
                     stringResource(R.string.settings_contacts),
@@ -232,10 +265,18 @@ fun SettingsScreen(
                         )
                     }
                 )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("contacts", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "contacts" else st.tabThemes + ("contacts" to v))
+                    }
+                }
             }
         }
 
-        if (section == "recent" || section == null) {
+        if (section == "recent") {
             SectionCard {
                 Text(
                     stringResource(R.string.settings_recent),
@@ -252,10 +293,18 @@ fun SettingsScreen(
                     text = model.codes.collectAsState().value.size.toString(),
                     style = MaterialTheme.typography.headlineSmall
                 )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("recent", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "recent" else st.tabThemes + ("recent" to v))
+                    }
+                }
             }
         }
 
-        if (section == "messages" || section == null) {
+        if (section == "messages") {
             SectionCard {
                 Text(
                     stringResource(R.string.settings_messages),
@@ -267,6 +316,14 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("messages", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages" else st.tabThemes + ("messages" to v))
+                    }
+                }
             }
         }
 
@@ -326,48 +383,6 @@ fun SettingsScreen(
                     onClick = { set { it.copy(arabicDigits = true) } },
                     label = { Text(stringResource(R.string.digits_arabic)) }
                 )
-            }
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.per_tab_theme),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.per_tab_theme_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.size(8.dp))
-            Settings.TABS.forEach { tabKey ->
-                Text(
-                    text = tabLabel(tabKey),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = settings.tabThemes[tabKey] == null,
-                        onClick = {
-                            set { s -> s.copy(tabThemes = s.tabThemes - tabKey) }
-                        },
-                        label = { Text(stringResource(R.string.follow_app)) }
-                    )
-                    Settings.THEMES.forEach { t ->
-                        FilterChip(
-                            selected = settings.tabThemes[tabKey] == t,
-                            onClick = {
-                                set { s -> s.copy(tabThemes = s.tabThemes + (tabKey to t)) }
-                            },
-                            label = { Text(themeName(t)) }
-                        )
-                    }
-                }
             }
         }
 
@@ -436,4 +451,35 @@ private fun tabLabel(key: String): String = when (key) {
     "messages" -> stringResource(R.string.tab_messages)
     "recent" -> stringResource(R.string.tab_recent)
     else -> stringResource(R.string.tab_phone)
+}
+
+@Composable
+private fun DiagLine(label: Int, ok: Boolean) {
+    Text(
+        text = (if (ok) "\u2713 " else "\u2717 ") + stringResource(label),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (ok) MaterialTheme.colorScheme.onSurface
+        else MaterialTheme.colorScheme.error
+    )
+}
+
+@Composable
+private fun TabThemeRow(tabKey: String, settings: Settings, onPick: (String?) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = settings.tabThemes[tabKey] == null,
+            onClick = { onPick(null) },
+            label = { Text(stringResource(R.string.follow_app)) }
+        )
+        Settings.THEMES.forEach { t ->
+            FilterChip(
+                selected = settings.tabThemes[tabKey] == t,
+                onClick = { onPick(t) },
+                label = { Text(themeName(t)) }
+            )
+        }
+    }
 }

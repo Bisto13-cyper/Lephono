@@ -26,7 +26,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
             """CREATE TABLE grp(
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  title TEXT NOT NULL,
-                 colour INTEGER NOT NULL DEFAULT 0
+                 colour INTEGER NOT NULL DEFAULT 0,
+                 image TEXT
                )"""
         )
         db.execSQL(
@@ -55,10 +56,13 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // No destructive migration: every version bump adds its own statements here.
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE grp ADD COLUMN image TEXT")
+        }
     }
 
     companion object {
         private const val NAME = "lephono.db"
-        private const val VERSION = 1
+        private const val VERSION = 2
     }
 }
