@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,9 +47,10 @@ import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.localizeDigits
 
 @Composable
-fun MessagesScreen(model: AppModel, onOpenThread: (Long, String) -> Unit) {
+fun MessagesScreen(model: AppModel, onOpenThread: (Long, String, String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val threads = model.threads.collectAsState().value
     val shown = remember(threads, query) { Search.threads(threads, query) }
@@ -72,7 +75,11 @@ fun MessagesScreen(model: AppModel, onOpenThread: (Long, String) -> Unit) {
             LazyColumn(Modifier.fillMaxSize()) {
                 items(shown, key = { it.threadId }) { t ->
                     ThreadRow(t, model.nameFor(t.address), onClick = {
-                        onOpenThread(t.threadId, model.nameFor(t.address) ?: Phones.format(t.address))
+                        onOpenThread(
+                            t.threadId,
+                            model.nameFor(t.address) ?: Phones.format(t.address),
+                            t.address
+                        )
                     })
                 }
             }
@@ -107,7 +114,7 @@ private fun ThreadRow(thread: SmsThread, name: String?, onClick: () -> Unit) {
             )
         }
         Text(
-            Format.time(thread.date),
+            localizeDigits(Format.time(thread.date), com.lephono.bisto.ui.LocalDigits.current),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -119,11 +126,18 @@ fun ThreadScreen(
     model: AppModel,
     threadId: Long,
     title: String,
+    address: String,
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var messages by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
+    var draft by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
     LaunchedEffect(threadId) {
         messages = model.messages(threadId)
+        model.markThreadRead(threadId)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -190,6 +204,44 @@ fun ThreadScreen(
                         }
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(stringResource(R.string.write_message)) },
+                    maxLines = 4
+                )
+                IconButton(
+                    onClick = {
+                        val text = draft.trim()
+                        if (text.isNotEmpty()) {
+                            val ok = com.lephono.bisto.platform.SmsSender.send(context, address, text)
+                            status = if (ok) null else context.getString(R.string.send_failed)
+                            if (ok) {
+                                draft = ""
+                                scope.launch { messages = model.messages(threadId) }
+                            }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Filled.Send, contentDescription = stringResource(R.string.send))
+                }
+            }
+            if (status != null) {
+                Text(
+                    text = status ?: "",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

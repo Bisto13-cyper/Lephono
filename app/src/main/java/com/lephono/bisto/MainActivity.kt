@@ -71,12 +71,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            var tick by remember { mutableStateOf(0) }
-            val theme = remember(tick) { model.prefs.theme }
-            val accent = remember(tick) { model.prefs.accent }
-            LephonoTheme(theme = theme, accentIndex = accent) {
-                AppRoot(model = model, onPrefsChanged = { tick++ })
-            }
+            AppRoot(model = model)
         }
     }
 
@@ -87,12 +82,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
+private fun AppRoot(model: AppModel) {
     val context = LocalContext.current
+    val settings = model.settings.collectAsState().value
 
     var tab by remember { mutableStateOf(Tab.Phone) }
     var openContact by remember { mutableStateOf<Long?>(null) }
-    var openThread by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     var showCodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf<String?>(null) }
@@ -136,6 +132,10 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
         }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.lephono.bisto.ui.LocalDigits provides settings.arabicDigits
+    ) {
+    LephonoTheme(theme = settings.themeFor(tab.key), accentIndex = settings.accent) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -172,6 +172,7 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                     model = model,
                     threadId = openThread!!.first,
                     title = openThread!!.second,
+                    address = openThread!!.third,
                     onBack = { openThread = null }
                 )
 
@@ -184,7 +185,10 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                         val intent = Role.requestIntent(context)
                         if (intent != null) roleLauncher.launch(intent)
                     },
-                    onChanged = onPrefsChanged,
+                    onRequestSmsRole = {
+                        val intent = Role.smsRoleIntent(context)
+                        if (intent != null) roleLauncher.launch(intent)
+                    },
                     onBack = { showSettings = false }
                 )
 
@@ -214,7 +218,7 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                     when (tab) {
                         Tab.Phone -> PhoneScreen(
                             model = model,
-                            useArabicDigits = model.prefs.arabicDigits,
+                            useArabicDigits = settings.arabicDigits,
                             onOpenCodes = { showCodes = true },
                             onCallNumber = { call(it) }
                         )
@@ -222,8 +226,8 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                         Tab.Contacts -> if (contactsGranted) {
                             ContactsScreen(
                                 model = model,
-                                showGroups = model.prefs.showGroups,
-                                favouritesFirst = model.prefs.favouritesFirst,
+                                showGroups = settings.showGroups,
+                                favouritesFirst = settings.favouritesFirst,
                                 onOpenContact = { openContact = it }
                             )
                         } else {
@@ -242,7 +246,9 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                         Tab.Messages -> if (smsGranted) {
                             MessagesScreen(
                                 model = model,
-                                onOpenThread = { id, title -> openThread = id to title }
+                                onOpenThread = { id, title, address ->
+                                    openThread = Triple(id, title, address)
+                                }
                             )
                         } else {
                             PermissionCard(
@@ -282,5 +288,7 @@ private fun AppRoot(model: AppModel, onPrefsChanged: () -> Unit) {
                 }
             }
         }
+    }
+    }
     }
 }

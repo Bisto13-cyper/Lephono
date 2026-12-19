@@ -12,10 +12,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # This repository is SHA-256 (git init --object-format=sha256), and checkout has to
-    # agree with it. Belt and braces alongside checkout@v7 below.
-    env:
-      GIT_DEFAULT_HASH: sha256
+    # Object format: nothing to configure here. checkout@v7 reads the repository's hash
+    # algorithm through the API and works on SHA-1 and SHA-256 repos alike. Do NOT set
+    # GIT_DEFAULT_HASH: forcing sha256 makes git initialise a SHA-256 repo and then fail
+    # against a SHA-1 remote with "mismatched algorithms: client sha256; server sha1",
+    # and forcing sha1 breaks the other way round. This trap has now bitten both.
     steps:
       # No `ref:` on purpose. Pinning checkout to a commit SHA is what broke the Blife
       # runs with "couldn't find remote ref": checkout's default is the commit that

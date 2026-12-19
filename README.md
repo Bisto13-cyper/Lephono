@@ -122,9 +122,50 @@ The store is a small `SQLiteOpenHelper` rather than Room: five tables, and Room 
 KSP in every build. The schema matches the architecture document, so moving to Room later
 is a mechanical change.
 
+
+## What is new in 1.1.0
+
+- **Both roles are offered and explained in Settings**: the phone role, with a fuller
+  InCallService, and the messaging role, with the full default-SMS surface (SENDTO
+  activity, respond-via-message service, SMS_DELIVER and SMS_DELIVERED receivers, and a
+  WAP push receiver). When a role cannot be granted the app says so and keeps working.
+- **Themes**: Dark, Black, Dark blue, Midnight, Light, plus **a theme per tab**.
+- **Settings apply immediately.** Every setting lives in one StateFlow, so the screen
+  repaints in place instead of after you leave it.
+- **Arabic-Indic digits** across the dialpad, the call log, contact numbers and message
+  times.
+- **Contacts you can edit**: add a contact, rename one, and add a number, all through the
+  system provider.
+- **Recent, long press**: call again, WhatsApp, Telegram, save to contacts, copy, delete.
+- **Messages send**: a compose row in every thread, plus a SENDTO compose screen that
+  answers links and the share sheet. Opening a thread marks it read when the app is
+  allowed to.
+- MMS is still not handled: with Lephono as the messaging app, a picture message will not
+  appear. Settings says that before you grant the role.
+
+
+## What is new in 1.2.0
+
+- **Contact photos**: tap the avatar on a contact to pick an image. It is shrunk, written
+  into the contact in the system provider (so other apps see it too), cached for the
+  lists, and falls back to initials.
+- **Two tabs in Contacts**: Numbers, and Groups. Groups lists the phone's groups with
+  counts and opens the members.
+- **Richer contacts**: a birthday and links stored in the provider, every number with its
+  own type badge, WhatsApp and Telegram next to Call, and an export of the contact as a
+  vCard file.
+- **Multi-select**: long-press a contact to start a selection, add the selection to a
+  group, or delete with a confirmation and an undo that puts the name and the first
+  number back.
+- **Backup in Settings**: back up Lephono's own data (settings, per-contact colours and
+  ring modes, groups) as a readable JSON file, restore it, and import contacts from a
+  vCard file. The system picker chooses where the file goes, and the file says what is
+  inside it. The codes vault is deliberately excluded: its key cannot leave the device.
+
 ## Known gaps
 
-- No sending SMS, no swipe-to-delete, no per-contact ringtone (needs the role to ring).
+- No MMS, no swipe-to-delete, no per-contact ringtone (needs the role to ring).
+- Undo after a contact delete restores the name and the first number only, not photos, groups or history.
 - No call-back queue, no night rules, no speed dial yet: they are in the architecture
   document as v1 ideas that did not make this build.
 - The in-call screen has no dialpad, no hold and no conference view yet.

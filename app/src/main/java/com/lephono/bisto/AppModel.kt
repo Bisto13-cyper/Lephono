@@ -31,6 +31,13 @@ import kotlinx.coroutines.withContext
 class AppModel(app: Application) : AndroidViewModel(app) {
 
     val prefs = Prefs(app)
+    val settings = MutableStateFlow(prefs.load())
+
+    fun updateSettings(block: (com.lephono.bisto.core.Settings) -> com.lephono.bisto.core.Settings) {
+        val next = block(settings.value)
+        settings.value = next
+        prefs.save(next)
+    }
 
     private val db = Db(app)
     private val codesRepo = CodesRepo(db)
@@ -52,6 +59,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     val roleHeld = MutableStateFlow(false)
     val roleAvailable = MutableStateFlow(true)
+    val smsRoleHeld = MutableStateFlow(false)
+    val smsRoleAvailable = MutableStateFlow(true)
 
     val contactsLoaded = MutableStateFlow(false)
     val callsLoaded = MutableStateFlow(false)
@@ -72,6 +81,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         roleHeld.value = Role.isDialer(ctx)
         roleAvailable.value = Role.isAvailable(ctx)
+        smsRoleHeld.value = Role.isDefaultSms(ctx)
+        smsRoleAvailable.value = Role.smsRoleAvailable(ctx)
     }
 
     fun refreshLocal() {
@@ -210,5 +221,60 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun messages(threadId: Long): List<SmsMessage> = withContext(Dispatchers.IO) {
         smsRepo.messages(threadId)
+    }
+
+    /** Needs the messaging role on most builds; a refusal is silent on purpose. */
+    fun markThreadRead(threadId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.Telephony.Sms.READ, 1)
+                }
+                getApplication<Application>().contentResolver.update(
+                    android.provider.Telephony.Sms.CONTENT_URI,
+                    values,
+                    "${android.provider.Telephony.Sms.THREAD_ID} = ?",
+                    arrayOf(threadId.toString())
+                )
+            } catch (t: Throwable) {
+            }
+        }
+    }
+
+    fun exportContactText(lookupKey: String): String? {
+        val contact = contacts.value.firstOrNull { it.lookupKey == lookupKey } ?: return null
+        val extras = com.lephono.bisto.data.ContactExtras.load(getApplication(), contact.id)
+        return com.lephono.bisto.data.VCard.build(contact, extras.birthday, extras.websites)
+    }
+
+    fun importContacts(text: String): Int {
+        val parsed = com.lephono.bisto.data.VCard.parse(text)
+        var added = 0
+        for (p in parsed) {
+            val ok = com.lephono.bisto.data.ContactsWriter.add(
+                getApplication(), p.name, p.numbers.firstOrNull() ?: ""
+            )
+            if (ok) added++
+        }
+        if (added > 0) refreshContacts()
+        return added
+    }
+
+    fun exportData(): String = com.lephono.bisto.data.Backup.export(
+        settings.value, styles.value, myGroups.value, myMembership.value
+    )
+
+    fun importData(text: String): Boolean {
+        val restored = com.lephono.bisto.data.Backup.parse(text)
+        restored.settings?.let { st -> updateSettings { _ -> st } }
+        for (style in restored.styles) stylesRepo.put(style)
+        for ((title, members) in restored.groups) {
+            if (myGroups.value.none { it.title == title }) {
+                val id = groupsRepo.add(title)
+                for (m in members) groupsRepo.setMember(id, m, true)
+            }
+        }
+        refreshLocal()
+        return restored.settings != null || restored.styles.isNotEmpty() || restored.groups.isNotEmpty()
     }
 }

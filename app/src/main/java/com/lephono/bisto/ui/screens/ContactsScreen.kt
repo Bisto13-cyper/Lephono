@@ -1,7 +1,9 @@
 package com.lephono.bisto.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,17 +17,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.collectAsState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,9 +56,12 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
-import com.lephono.bisto.ui.Avatar
-import androidx.compose.ui.res.stringResource
+import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.localizeDigits
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ContactsScreen(
     model: AppModel,
@@ -52,13 +69,23 @@ fun ContactsScreen(
     favouritesFirst: Boolean,
     onOpenContact: (Long) -> Unit
 ) {
+    val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
+    var showGroupsTab by rememberSaveable { mutableStateOf(false) }
     var groupFilter by rememberSaveable { mutableStateOf(-1L) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pickingGroup by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newNumber by remember { mutableStateOf("") }
+    var undo by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
     val systemGroups = model.systemGroups.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
+    val arabicDigits = model.settings.collectAsState().value.arabicDigits
 
     val filtered = remember(query, contacts, groupFilter) {
         var list = Search.contacts(contacts, query)
@@ -67,135 +94,345 @@ fun ContactsScreen(
     }
     val favourites = remember(contacts) { contacts.filter { it.starred } }
 
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text(stringResource(R.string.search_contacts)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
-        )
-
-        if (showGroups && (systemGroups.isNotEmpty() || myGroups.isNotEmpty())) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = groupFilter == -1L,
-                        onClick = { groupFilter = -1L },
-                        label = { Text(stringResource(R.string.all)) }
-                    )
-                }
-                items(systemGroups) { g ->
-                    FilterChip(
-                        selected = groupFilter == g.id,
-                        onClick = { groupFilter = if (groupFilter == g.id) -1L else g.id },
-                        label = { Text(g.title) }
-                    )
-                }
-            }
-            Spacer(Modifier.size(4.dp))
-        }
-
-        LazyColumn(Modifier.fillMaxSize()) {
-            if (favouritesFirst && query.isBlank() && groupFilter < 0 && favourites.isNotEmpty()) {
-                item {
-                    Text(
-                        text = stringResource(R.string.favourites),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp)
-                    )
-                }
-                item {
-                    LazyRow(
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(favourites.take(20)) { c ->
-                            Column(
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clickable { onOpenContact(c.id) },
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Avatar(
-                                    initials = c.initials,
-                                    colour = colourFor(c, styles),
-                                    size = 52
-                                )
-                                Text(
-                                    text = c.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                item {
-                    Text(
-                        text = stringResource(R.string.tab_contacts),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 4.dp)
-                    )
-                }
-            }
-
-            items(filtered, key = { it.id }) { c ->
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (selected.isEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenContact(c.id) }
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Avatar(initials = c.initials, colour = colourFor(c, styles), size = 44)
-                    Spacer(Modifier.size(14.dp))
-                    Column(Modifier.weight(1f)) {
+                    FilterChip(
+                        selected = !showGroupsTab,
+                        onClick = { showGroupsTab = false },
+                        label = { Text(stringResource(R.string.numbers)) }
+                    )
+                    FilterChip(
+                        selected = showGroupsTab,
+                        onClick = { showGroupsTab = true },
+                        label = { Text(stringResource(R.string.groups)) }
+                    )
+                }
+            } else {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { selected = emptySet() }) {
+                            Icon(Icons.Filled.Close, contentDescription = null)
+                        }
                         Text(
-                            text = c.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "${selected.size}",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
-                        val primaryNumber = c.primary
-                        if (primaryNumber != null) {
+                        IconButton(onClick = { pickingGroup = true }) {
+                            Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.add_to_group))
+                        }
+                        IconButton(onClick = { confirmingDelete = true }) {
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
+                        }
+                    }
+                }
+            }
+
+            if (undo.isNotEmpty()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.deleted_count, undo.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            for ((name, number) in undo) {
+                                ContactsWriter.add(context, name, number)
+                            }
+                            undo = emptyList()
+                            model.refreshContacts()
+                        }) { Text(stringResource(R.string.undo)) }
+                    }
+                }
+            }
+
+            if (showGroupsTab) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(systemGroups) { g ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    groupFilter = g.id
+                                    showGroupsTab = false
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(g.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                             Text(
-                                text = Phones.format(primaryNumber.number),
+                                localizeDigits(g.count.toString(), arabicDigits),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    if (c.starred) {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    items(myGroups) { g ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(g.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            Text(
+                                localizeDigits(g.count.toString(), arabicDigits),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    placeholder = { Text(stringResource(R.string.search_contacts)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+                )
+
+                if (showGroups && systemGroups.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = groupFilter == -1L,
+                                onClick = { groupFilter = -1L },
+                                label = { Text(stringResource(R.string.all)) }
+                            )
+                        }
+                        items(systemGroups) { g ->
+                            FilterChip(
+                                selected = groupFilter == g.id,
+                                onClick = { groupFilter = if (groupFilter == g.id) -1L else g.id },
+                                label = { Text(g.title) }
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(Modifier.fillMaxSize()) {
+                    if (favouritesFirst && query.isBlank() && groupFilter < 0 && favourites.isNotEmpty()) {
+                        item {
+                            Text(
+                                stringResource(R.string.favourites),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp)
+                            )
+                        }
+                        item {
+                            LazyRow(
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(favourites.take(20)) { c ->
+                                    Column(
+                                        modifier = Modifier
+                                            .size(74.dp)
+                                            .clickable { onOpenContact(c.id) },
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        PhotoAvatar(
+                                            photoUri = c.photoUri,
+                                            initials = c.initials,
+                                            colour = colourFor(c, styles),
+                                            size = 52
+                                        )
+                                        Text(
+                                            c.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(filtered, key = { it.id }) { c ->
+                        val isSelected = selected.contains(c.lookupKey)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selected.isEmpty()) onOpenContact(c.id)
+                                        else selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
+                                    },
+                                    onLongClick = {
+                                        selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
+                                    }
+                                )
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PhotoAvatar(
+                                photoUri = c.photoUri,
+                                initials = c.initials,
+                                colour = colourFor(c, styles),
+                                size = 44
+                            )
+                            Spacer(Modifier.size(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = c.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                c.primary?.let { p ->
+                                    Text(
+                                        text = localizeDigits(Phones.format(p.number), arabicDigits),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (c.starred) {
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
+        if (selected.isEmpty() && !showGroupsTab) {
+            FloatingActionButton(
+                onClick = { adding = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp),
+                containerColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+            }
+        }
+    }
+
+    if (pickingGroup) {
+        AlertDialog(
+            onDismissRequest = { pickingGroup = false },
+            title = { Text(stringResource(R.string.add_to_group)) },
+            text = {
+                Column {
+                    if (myGroups.isEmpty()) {
+                        Text(stringResource(R.string.no_groups_yet))
+                    }
+                    myGroups.forEach { g ->
+                        TextButton(onClick = {
+                            selected.forEach { key -> model.setMember(g.id, key, true) }
+                            selected = emptySet()
+                            pickingGroup = false
+                        }) { Text(g.title) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickingGroup = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text(stringResource(R.string.delete_contacts_title)) },
+            text = { Text(stringResource(R.string.delete_contacts_body, selected.size)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val doomed = contacts.filter { selected.contains(it.lookupKey) }
+                    val snapshot = doomed.map { it.name to (it.primary?.number ?: "") }
+                    for (c in doomed) ContactsWriter.delete(context, c.lookupKey)
+                    undo = snapshot
+                    selected = emptySet()
+                    confirmingDelete = false
+                    model.refreshContacts()
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    if (adding) {
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            title = { Text(stringResource(R.string.add_contact)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text(stringResource(R.string.code_label)) },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newNumber,
+                        onValueChange = { newNumber = it },
+                        label = { Text(stringResource(R.string.code_value)) },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newName.isNotBlank()) {
+                        ContactsWriter.add(context, newName.trim(), newNumber.trim())
+                        newName = ""
+                        newNumber = ""
+                        adding = false
+                        model.refreshContacts()
+                    }
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { adding = false }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
     }
 }
 
 fun colourFor(contact: Contact, styles: Map<String, com.lephono.bisto.core.ContactStyle>): Color {
     val index = styles[contact.lookupKey]?.colour ?: 0
-    return com.lephono.bisto.ui.ContactColours[
-        Math.floorMod(index, com.lephono.bisto.ui.ContactColours.size)
-    ]
+    return ContactColours[Math.floorMod(index, ContactColours.size)]
 }

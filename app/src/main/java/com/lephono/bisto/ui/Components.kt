@@ -18,11 +18,16 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+
+val LocalDigits = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 @Composable
 fun Avatar(
@@ -142,4 +147,47 @@ fun toArabicDigits(input: String): String {
         if (c in '0'..'9') sb.append(map[c - '0']) else sb.append(c)
     }
     return sb.toString()
+}
+
+fun localizeDigits(text: String, arabic: Boolean): String =
+    if (arabic) toArabicDigits(text) else text
+
+@Composable
+fun PhotoAvatar(
+    photoUri: String?,
+    initials: String,
+    colour: Color,
+    size: Int = 44
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bitmap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        key1 = photoUri
+    ) {
+        value = com.lephono.bisto.data.PhotoLoader.load(context, photoUri)
+    }
+    Box(
+        modifier = Modifier
+            .size(size.dp)
+            .background(colour, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .size(size.dp)
+                    .clip(CircleShape)
+            )
+        } else {
+            Text(
+                text = initials,
+                color = Color(0xFFE8EAEF),
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+    }
 }

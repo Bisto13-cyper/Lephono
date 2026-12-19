@@ -30,16 +30,22 @@ fun LephonoTheme(
     val dark = theme != "light"
     val bg = when (theme) {
         "amoled" -> Color(0xFF000000)
+        "darkblue" -> Color(0xFF0A1020)
+        "midnight" -> Color(0xFF05070F)
         "light" -> Color(0xFFF5F6F8)
         else -> Color(0xFF0B0C0E)
     }
     val surface = when (theme) {
         "amoled" -> Color(0xFF0C0C0C)
+        "darkblue" -> Color(0xFF111A2E)
+        "midnight" -> Color(0xFF0C1226)
         "light" -> Color(0xFFFFFFFF)
         else -> Color(0xFF15171C)
     }
     val surfaceVariant = when (theme) {
         "amoled" -> Color(0xFF141414)
+        "darkblue" -> Color(0xFF18233C)
+        "midnight" -> Color(0xFF141C33)
         "light" -> Color(0xFFECEEF2)
         else -> Color(0xFF1D2027)
     }
