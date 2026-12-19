@@ -8,7 +8,7 @@ data class Settings(
     val theme: String = THEME_DARK,
     val accent: Int = 0,
     val density: String = "comfortable",
-    val arabicDigits: Boolean = false,
+    val arabicDigits: Boolean = java.util.Locale.getDefault().language == "ar",
     val showGroups: Boolean = true,
     val favouritesFirst: Boolean = true,
     val keepAwake: Boolean = true,

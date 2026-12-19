@@ -3,7 +3,22 @@ package com.lephono.bisto.core
 object Phones {
     private const val DEFAULT_CC = "+20"
 
-    fun digits(s: String): String = s.filter { it.isDigit() }
+    /**
+     * Arabic-Indic (٠-٩) and Persian (۰-۹) digits are Unicode digits, so a plain
+     * isDigit() filter kept them as they were and every number typed on an Arabic
+     * keyboard fell through: no match in search, and a tel: URI the dialer refuses.
+     * Everything is reduced to ASCII here, once, for the whole app.
+     */
+    fun digits(s: String): String = buildString(s.length) {
+        for (c in s) {
+            val ascii = when (c) {
+                in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
+                in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+                else -> c
+            }
+            if (ascii in '0'..'9') append(ascii)
+        }
+    }
 
     fun normalize(raw: String): String {
         val t = raw.trim()

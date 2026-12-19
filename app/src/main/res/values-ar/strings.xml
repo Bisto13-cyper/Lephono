@@ -195,4 +195,20 @@
     <string name="diag_call_log">إذن سجل المكالمات مسموح</string>
     <string name="tab_theme_here">ثيم التاب دي</string>
     <string name="actions">إجراءات</string>
+    <string name="role_card_title">ليفونو لسه مش تطبيق التليفون بتاعك</string>
+    <string name="role_card_body">المكالمات شغالة عادي: ليفونو بيفتحها في تطبيق التليفون اللي عندك. الدور هو اللي بيخلي ليفونو يرسم شاشة المكالمة بنفسه، بأزراره وسجل المكالمات اللي بيكتبه.</string>
+    <string name="role_open_settings">التطبيقات الافتراضية</string>
+<string name="members">عضو</string>
+    <string name="add_members">ضيف أعضاء</string>
+    <string name="no_members">مفيش أعضاء لسه. ضيف أول واحد.</string>
+    <string name="all_threads">الكل</string>
+    <string name="conversations">محادثة</string>
+    <string name="messages_groups_body">الجروپس هنا هي نفس جروپس جهات الاتصال. اضغط مطوّل على محادثة تحطها في واحد.</string>
+    <string name="group_no_threads">مفيش حد في الجروب ده ليه محادثة لسه.</string>
+    <string name="group_needs_contact">احفظ الرقم كجهة اتصال الأول، وبعدها يقدر ينضم لجروب.</string>
+    <string name="settings_groups">الجروپس</string>
+    <string name="settings_groups_body">تاب الجروپس ليه ثيمه وحده وبيتفتح من التاب دي. افتح جروب تشوف أعضائه، وجروپاتك انت بتضيف لها أعضاء من هنا.</string>
+    <string name="settings_messages_groups">جروپات الرسايل</string>
+    <string name="share_contact">مشاركة</string>
+    <string name="favourite">مفضّل</string>
 </resources>

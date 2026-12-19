@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +95,8 @@ private fun AppRoot(model: AppModel) {
     var showCodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf<String?>(null) }
+    var contactsGroups by rememberSaveable { mutableStateOf(false) }
+    var messagesGroups by rememberSaveable { mutableStateOf(false) }
     var permsTick by remember { mutableStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -116,6 +119,9 @@ private fun AppRoot(model: AppModel) {
 
     fun granted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    val roleHeld = model.roleHeld.collectAsState().value
+    val roleAvailable = model.roleAvailable.collectAsState().value
 
     val contactsGranted = remember(permsTick) { granted(Manifest.permission.READ_CONTACTS) }
     val callsGranted = remember(permsTick) { granted(Manifest.permission.READ_CALL_LOG) }
@@ -158,7 +164,16 @@ private fun AppRoot(model: AppModel) {
     androidx.compose.runtime.CompositionLocalProvider(
         com.lephono.bisto.ui.LocalDigits provides settings.arabicDigits
     ) {
-    LephonoTheme(theme = settings.themeFor(tab.key), accentIndex = settings.accent) {
+    LephonoTheme(
+        theme = settings.themeFor(
+            when {
+                tab == Tab.Contacts && contactsGroups -> "groups"
+                tab == Tab.Messages && messagesGroups -> "messages_groups"
+                else -> tab.key
+            }
+        ),
+        accentIndex = settings.accent
+    ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -230,7 +245,11 @@ private fun AppRoot(model: AppModel) {
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = {
-                            settingsSection = tab.key
+                            settingsSection = when {
+                                tab == Tab.Contacts && contactsGroups -> "groups"
+                                tab == Tab.Messages && messagesGroups -> "messages_groups"
+                                else -> tab.key
+                            }
                             showSettings = true
                         }) {
                             Icon(
@@ -245,7 +264,15 @@ private fun AppRoot(model: AppModel) {
                             model = model,
                             useArabicDigits = settings.arabicDigits,
                             onOpenCodes = { showCodes = true },
-                            onCallNumber = { call(it) }
+                            onCallNumber = { call(it) },
+                            roleHeld = roleHeld,
+                            roleAvailable = roleAvailable,
+                            onRequestRole = {
+                                val intent = Role.requestIntent(context)
+                                if (intent != null) roleLauncher.launch(intent)
+                                else Role.openDefaultApps(context)
+                            },
+                            onOpenRoleSettings = { Role.openDefaultApps(context) }
                         )
 
                         Tab.Contacts -> if (contactsGranted) {
@@ -253,6 +280,8 @@ private fun AppRoot(model: AppModel) {
                                 model = model,
                                 showGroups = settings.showGroups,
                                 favouritesFirst = settings.favouritesFirst,
+                                groupsTab = contactsGroups,
+                                onGroupsTab = { contactsGroups = it },
                                 onOpenContact = { openContact = it },
                                 onAddContact = { addingContact = true }
                             )
@@ -272,6 +301,8 @@ private fun AppRoot(model: AppModel) {
                         Tab.Messages -> if (smsGranted) {
                             MessagesScreen(
                                 model = model,
+                                groupsTab = messagesGroups,
+                                onGroupsTab = { messagesGroups = it },
                                 onOpenThread = { id, title, address ->
                                     openThread = Triple(id, title, address)
                                 }

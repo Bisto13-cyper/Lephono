@@ -195,4 +195,20 @@
     <string name="diag_call_log">Call log permission is allowed</string>
     <string name="tab_theme_here">This tab\'s theme</string>
     <string name="actions">Actions</string>
+    <string name="role_card_title">Lephono is not your phone app yet</string>
+    <string name="role_card_body">Calls already work: Lephono opens them in the phone app you have now. The role is what makes Lephono draw the call screen itself, with its own buttons and the call history it records.</string>
+    <string name="role_open_settings">Default apps</string>
+<string name="members">members</string>
+    <string name="add_members">Add members</string>
+    <string name="no_members">No members yet. Add the first one.</string>
+    <string name="all_threads">All</string>
+    <string name="conversations">conversations</string>
+    <string name="messages_groups_body">Groups here are the same groups as Contacts. Long-press a conversation to put it in one.</string>
+    <string name="group_no_threads">Nobody in this group has a conversation yet.</string>
+    <string name="group_needs_contact">Save this number as a contact first, then it can join a group.</string>
+    <string name="settings_groups">Groups</string>
+    <string name="settings_groups_body">The Groups tab keeps its own theme and opens from this tab. Open a group to see its members; your own groups take members from here.</string>
+    <string name="settings_messages_groups">Message groups</string>
+    <string name="share_contact">Share</string>
+    <string name="favourite">Favourite</string>
 </resources>

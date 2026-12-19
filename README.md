@@ -196,6 +196,32 @@ is a mechanical change.
 - **The in-call screen has a dialpad and hold.** Digits send real DTMF tones, and the hold
   button holds and unholds the call.
 
+## What is new in 1.4.0
+
+- **The contact page looks like the phone's own contacts app.** A full-width header with a
+  116dp photo, the name in a large line and the primary number under it, then a row of round
+  actions: Call, Message, Edit, Share (a vCard file), with WhatsApp and Telegram beside them.
+  Tapping the photo still picks a new one.
+- **The Groups tab stays in the Groups tab.** It keeps its own state, a group opens its
+  members in place instead of jumping back to Numbers, your own groups take members from
+  inside the group, and the gear in that tab opens the Groups settings with its own theme.
+- **Arabic digits work.** `٠١٢٣` and the Persian forms are now read as digits everywhere:
+  the dialpad, the search, the call log and the `tel:` URI. The dialpad shows Arabic digits
+  when the digit style is Arabic, and an Arabic phone starts with that style already on.
+  Before this, an Arabic numeral survived as a numeral, so the number never matched a
+  contact and the dialer refused the call.
+- **The phone role is on the Phone tab, not buried in Settings.** A card at the top says
+  whether Lephono is the phone app, with the request button, a Default apps button for phones
+  that hide the role prompt, and the requirement list (dial intent, in-call service, the three
+  permissions) marked one by one. The role request now falls back from the role prompt to the
+  default-dialer screen to the default-apps screen instead of failing silently.
+- **Messages has groups and organisation.** All and Groups sub-tabs; the groups are the same
+  groups as Contacts, each showing how many conversations it holds; opening a group lists its
+  conversations in place; long-press a conversation to put it in a group or take it out.
+- **Calls no longer depend on the role or the permission.** The number is reduced to ASCII
+  digits before the intent, the first tap asks for the call permission, and a refusal still
+  opens the stock dialer with the number filled in.
+
 ## Known gaps
 
 - No MMS, no swipe-to-delete, no per-contact ringtone (needs the role to ring).

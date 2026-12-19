@@ -3,6 +3,10 @@ package com.lephono.bisto.ui.screens
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -147,55 +151,87 @@ fun ContactDetailScreen(
             Text(stringResource(R.string.contact_detail), style = MaterialTheme.typography.titleMedium)
         }
 
-        Column(
+        Box(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(vertical = 22.dp)
         ) {
-            Box(Modifier.clickable { photoLauncher.launch("image/*") }) {
-                PhotoAvatar(
-                    photoUri = contact.photoUri,
-                    initials = contact.initials,
-                    colour = ContactColours[Math.floorMod(colour, ContactColours.size)],
-                    size = 88
-                )
-            }
-            Text(
-                stringResource(R.string.photo),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(Modifier.size(8.dp))
-            Text(contact.name, style = MaterialTheme.typography.headlineSmall)
-            contact.primary?.let {
-                Text(
-                    localizeDigits(Phones.format(it.number), arabicDigits),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(
-                modifier = Modifier.padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Button(onClick = { contact.primary?.let { onCall(it.number) } }) {
-                    Icon(Icons.Filled.Call, contentDescription = null)
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.call_contact))
+                Box(Modifier.clickable { photoLauncher.launch("image/*") }) {
+                    PhotoAvatar(
+                        photoUri = contact.photoUri,
+                        initials = contact.initials,
+                        colour = ContactColours[Math.floorMod(colour, ContactColours.size)],
+                        size = 116
+                    )
                 }
-                TextButton(onClick = { contact.primary?.let { Share.whatsapp(context, it.number) } }) {
-                    Text("WhatsApp")
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    contact.name,
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+                contact.primary?.let {
+                    Text(
+                        localizeDigits(Phones.format(it.number), arabicDigits),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                TextButton(onClick = { contact.primary?.let { Share.telegram(context, it.number) } }) {
-                    Text("Telegram")
-                }
-            }
-            TextButton(onClick = { renaming = true }) {
-                Text(stringResource(R.string.rename_contact))
             }
         }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            QuickAction(
+                icon = Icons.Filled.Call,
+                label = stringResource(R.string.call_contact)
+            ) { contact.primary?.let { onCall(it.number) } }
+            QuickAction(
+                icon = Icons.Filled.Send,
+                label = stringResource(R.string.send_a_message)
+            ) { contact.primary?.let { com.lephono.bisto.platform.SmsCompose.open(context, it.number) } }
+            QuickAction(
+                icon = Icons.Filled.Edit,
+                label = stringResource(R.string.rename_contact)
+            ) { renaming = true }
+            QuickAction(
+                icon = Icons.Filled.Share,
+                label = stringResource(R.string.share_contact)
+            ) { exportLauncher.launch(contact.name.replace(" ", "-") + ".vcf") }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AssistChip(
+                onClick = { contact.primary?.let { Share.whatsapp(context, it.number) } },
+                label = { Text("WhatsApp") }
+            )
+            AssistChip(
+                onClick = { contact.primary?.let { Share.telegram(context, it.number) } },
+                label = { Text("Telegram") }
+            )
+            if (contact.starred) {
+                AssistChip(
+                    onClick = { },
+                    label = { Text(stringResource(R.string.favourite)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(10.dp))
 
         SectionCard {
             Text(
@@ -548,4 +584,33 @@ private fun typeLabel(row: PhoneRow): String = when (row.type) {
     Phone.TYPE_MOBILE -> "Mobile"
     Phone.TYPE_FAX_WORK -> "Fax"
     else -> if (row.label.isNotBlank()) row.label else "Other"
+}
+
+@Composable
+private fun QuickAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(78.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .background(MaterialTheme.colorScheme.surface, CircleShape)
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary)
+        }
+        Spacer(Modifier.size(4.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+    }
 }

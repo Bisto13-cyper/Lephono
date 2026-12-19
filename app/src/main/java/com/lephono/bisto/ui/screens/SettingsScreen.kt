@@ -304,6 +304,52 @@ fun SettingsScreen(
             }
         }
 
+        if (section == "groups") {
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.settings_groups_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("groups", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "groups" else st.tabThemes + ("groups" to v))
+                    }
+                }
+            }
+        }
+
+        if (section == "messages_groups") {
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_messages_groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.messages_groups_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("messages_groups", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages_groups" else st.tabThemes + ("messages_groups" to v))
+                    }
+                }
+            }
+        }
+
         if (section == "messages") {
             SectionCard {
                 Text(

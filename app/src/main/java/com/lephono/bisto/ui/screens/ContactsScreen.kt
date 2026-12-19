@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.data.ContactsWriter
@@ -70,12 +72,16 @@ fun ContactsScreen(
     model: AppModel,
     showGroups: Boolean,
     favouritesFirst: Boolean,
+    groupsTab: Boolean,
+    onGroupsTab: (Boolean) -> Unit,
     onOpenContact: (Long) -> Unit,
     onAddContact: () -> Unit
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    var showGroupsTab by rememberSaveable { mutableStateOf(false) }
+    var openGroup by remember { mutableStateOf<Group?>(null) }
+    var addingMembersTo by remember { mutableStateOf<Group?>(null) }
+    var memberDraft by remember { mutableStateOf("") }
     var groupFilter by rememberSaveable { mutableStateOf(-1L) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pickingGroup by remember { mutableStateOf(false) }
@@ -123,13 +129,13 @@ fun ContactsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = !showGroupsTab,
-                        onClick = { showGroupsTab = false },
+                        selected = !groupsTab,
+                        onClick = { onGroupsTab(false) },
                         label = { Text(stringResource(R.string.numbers)) }
                     )
                     FilterChip(
-                        selected = showGroupsTab,
-                        onClick = { showGroupsTab = true },
+                        selected = groupsTab,
+                        onClick = { onGroupsTab(true) },
                         label = { Text(stringResource(R.string.groups)) }
                     )
                 }
@@ -183,7 +189,84 @@ fun ContactsScreen(
                 }
             }
 
-            if (showGroupsTab) {
+            if (groupsTab && openGroup != null) {
+                val open = openGroup!!
+                val membershipNow = model.myMembership.collectAsState().value
+                val memberKeys = if (open.system) {
+                    contacts.filter { it.groupIds.contains(open.id) }.map { it.lookupKey }.toSet()
+                } else {
+                    membershipNow[open.id] ?: emptySet()
+                }
+                val members = contacts.filter { memberKeys.contains(it.lookupKey) }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 12.dp, top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { openGroup = null }) {
+                                Icon(
+                                    Icons.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.back)
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(open.title, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    localizeDigits(members.size.toString(), arabicDigits) + " " +
+                                        stringResource(R.string.members),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!open.system) {
+                                TextButton(onClick = { addingMembersTo = open }) {
+                                    Text(stringResource(R.string.add_members))
+                                }
+                            }
+                        }
+                    }
+                    if (members.isEmpty()) {
+                        item {
+                            Text(
+                                stringResource(R.string.no_members),
+                                modifier = Modifier.padding(20.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(members, key = { it.lookupKey }) { c ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenContact(c.id) }
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PhotoAvatar(
+                                photoUri = c.photoUri,
+                                initials = c.initials,
+                                colour = colourFor(c, styles),
+                                size = 44
+                            )
+                            Spacer(Modifier.size(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                                c.primary?.let { p2 ->
+                                    Text(
+                                        localizeDigits(Phones.format(p2.number), arabicDigits),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (groupsTab) {
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize(),
@@ -199,14 +282,7 @@ fun ContactsScreen(
                             count = g.count,
                             image = g.image,
                             mine = mine,
-                            onClick = {
-                                if (mine) {
-                                    groupFilter = -1L
-                                } else {
-                                    groupFilter = g.id
-                                    showGroupsTab = false
-                                }
-                            }
+                            onClick = { openGroup = g }
                         )
                     }
                 }
@@ -344,7 +420,19 @@ fun ContactsScreen(
             }
         }
 
-        if (showGroupsTab) {
+        if (groupsTab && openGroup != null && openGroup!!.system.not()) {
+            FloatingActionButton(
+                onClick = { addingMembersTo = openGroup },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp),
+                containerColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+            }
+        }
+
+        if (groupsTab && openGroup == null) {
             FloatingActionButton(
                 onClick = { creatingGroup = true },
                 modifier = Modifier
@@ -356,7 +444,7 @@ fun ContactsScreen(
             }
         }
 
-        if (selected.isEmpty() && !showGroupsTab) {
+        if (selected.isEmpty() && !groupsTab) {
             FloatingActionButton(
                 onClick = onAddContact,
                 modifier = Modifier
@@ -367,6 +455,57 @@ fun ContactsScreen(
                 Icon(Icons.Filled.Add, contentDescription = null)
             }
         }
+    }
+
+    val target = addingMembersTo
+    if (target != null) {
+        val membershipNow = model.myMembership.collectAsState().value
+        val current = membershipNow[target.id] ?: emptySet()
+        val pool = remember(memberDraft, contacts) { Search.contacts(contacts, memberDraft) }
+        AlertDialog(
+            onDismissRequest = { addingMembersTo = null; memberDraft = "" },
+            title = { Text(stringResource(R.string.add_members)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = memberDraft,
+                        onValueChange = { memberDraft = it },
+                        placeholder = { Text(stringResource(R.string.search_contacts)) },
+                        singleLine = true
+                    )
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.padding(top = 6.dp)) {
+                        items(pool.take(200), key = { it.lookupKey }) { c ->
+                            val isIn = current.contains(c.lookupKey)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { model.setMember(target.id, c.lookupKey, !isIn) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    c.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isIn) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { addingMembersTo = null; memberDraft = "" }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
     }
 
     if (pickingGroup) {

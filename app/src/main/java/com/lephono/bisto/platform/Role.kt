@@ -36,19 +36,47 @@ object Role {
         }
     }
 
+    /** Some OEM builds hide the role prompt; the default-apps screen always exists. */
+    fun openDefaultApps(context: Context) {
+        val tries = listOf(
+            Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(android.provider.Settings.ACTION_SETTINGS)
+        )
+        for (intent in tries) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (t: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * The role prompt is an Intent the system has to resolve. When it cannot be resolved
+     * the old default-dialer screen is used, and when that is missing too the caller
+     * falls back to the default-apps screen.
+     */
     fun requestIntent(context: Context): Intent? {
-        return try {
+        val candidates = ArrayList<Intent>(2)
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val rm = context.getSystemService(RoleManager::class.java)
-                rm?.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-            } else {
-                @Suppress("DEPRECATION")
-                Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
-                    .putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
+                rm?.createRequestRoleIntent(RoleManager.ROLE_DIALER)?.let { candidates.add(it) }
             }
+            @Suppress("DEPRECATION")
+            candidates.add(
+                Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+                    .putExtra(
+                        TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                        context.packageName
+                    )
+            )
         } catch (t: Throwable) {
-            null
         }
+        for (intent in candidates) {
+            if (intent.resolveActivity(context.packageManager) != null) return intent
+        }
+        return candidates.firstOrNull()
     }
 
     fun isDefaultSms(context: Context): Boolean {

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.imePadding
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,12 +74,17 @@ fun PhoneScreen(
     model: AppModel,
     useArabicDigits: Boolean,
     onOpenCodes: () -> Unit,
-    onCallNumber: (String) -> Unit
+    onCallNumber: (String) -> Unit,
+    roleHeld: Boolean,
+    roleAvailable: Boolean,
+    onRequestRole: () -> Unit,
+    onOpenRoleSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val contacts = model.contacts.collectAsState().value
     var number by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    var showDiag by remember { mutableStateOf(false) }
     val isArabic = LocalConfiguration.current.locales[0].language == "ar"
     val keys = if (isArabic) KEYS_AR else KEYS
 
@@ -87,6 +93,15 @@ fun PhoneScreen(
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
+        if (!roleHeld) {
+            RoleCard(
+                available = roleAvailable,
+                showDiag = showDiag,
+                onToggleDiag = { showDiag = !showDiag },
+                onRequestRole = onRequestRole,
+                onOpenSettings = onOpenRoleSettings
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,6 +189,7 @@ fun PhoneScreen(
 
         DialpadGrid(
             keys = keys,
+            useArabicDigits = useArabicDigits,
             onDigit = { number = number + it },
             onLongZero = { number = number + "+" }
         )
@@ -236,6 +252,7 @@ fun PhoneScreen(
 private fun DialKey(
     digit: String,
     letters: String,
+    useArabicDigits: Boolean,
     modifier: Modifier = Modifier,
     onDigit: (String) -> Unit,
     onLongZero: () -> Unit
@@ -252,7 +269,11 @@ private fun DialKey(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(digit, fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                if (useArabicDigits) toArabicDigits(digit) else digit,
+                fontSize = 24.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             if (letters.isNotEmpty()) {
                 Text(
                     letters,
@@ -271,6 +292,7 @@ private fun DialKey(
 @Composable
 private fun DialpadGrid(
     keys: List<Pair<String, String>>,
+    useArabicDigits: Boolean,
     onDigit: (String) -> Unit,
     onLongZero: () -> Unit
 ) {
@@ -289,6 +311,7 @@ private fun DialpadGrid(
                         DialKey(
                             digit = key.first,
                             letters = key.second,
+                            useArabicDigits = useArabicDigits,
                             modifier = Modifier.weight(1f),
                             onDigit = onDigit,
                             onLongZero = onLongZero
@@ -298,4 +321,87 @@ private fun DialpadGrid(
             }
         }
     }
+}
+
+/**
+ * The role card sits at the top of the Phone tab, not inside Settings, because a dialer
+ * that cannot become the dialer is the one thing a person needs to see first.
+ */
+@Composable
+private fun RoleCard(
+    available: Boolean,
+    showDiag: Boolean,
+    onToggleDiag: () -> Unit,
+    onRequestRole: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val context = LocalContext.current
+    androidx.compose.material3.Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                stringResource(R.string.role_card_title),
+                style = MaterialTheme.typography.titleSmall
+            )
+            Text(
+                stringResource(R.string.role_card_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.Button(onClick = onRequestRole) {
+                    Text(stringResource(R.string.role_request))
+                }
+                androidx.compose.material3.TextButton(onClick = onOpenSettings) {
+                    Text(stringResource(R.string.role_open_settings))
+                }
+            }
+            Text(
+                stringResource(R.string.diag_check),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable { onToggleDiag() }
+                    .padding(top = 6.dp)
+            )
+            if (showDiag) {
+                val report = com.lephono.bisto.platform.Role.diagnose(context)
+                Text(
+                    stringResource(R.string.diag_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                RoleLine(R.string.diag_available, report.available)
+                RoleLine(R.string.diag_handles_dial, report.handlesDial)
+                RoleLine(R.string.diag_incall, report.hasInCallService)
+                RoleLine(R.string.diag_call_perm, report.callPermission)
+                RoleLine(R.string.diag_phone_state, report.phoneStatePermission)
+                RoleLine(R.string.diag_call_log, report.callLogPermission)
+                if (!available) {
+                    Text(
+                        stringResource(R.string.role_not_available),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoleLine(label: Int, ok: Boolean) {
+    Text(
+        text = (if (ok) "\u2713 " else "\u2717 ") + stringResource(label),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (ok) MaterialTheme.colorScheme.onSurface
+        else MaterialTheme.colorScheme.error
+    )
 }
