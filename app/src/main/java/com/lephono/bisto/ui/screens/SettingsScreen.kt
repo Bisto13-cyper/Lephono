@@ -386,6 +386,100 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            // 1.9: post-call bar + fast reconnect (see data/PostCall, ui/PostCallBar).
+            SectionCard {
+                Text(
+                    stringResource(R.string.post_call_bar_setting),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                SettingsRow(
+                    title = stringResource(R.string.post_call_bar_setting),
+                    trailing = {
+                        Switch(
+                            checked = settings.postCallBar,
+                            onCheckedChange = { v -> set { it.copy(postCallBar = v) } }
+                        )
+                    }
+                )
+                if (settings.postCallBar) {
+                    Text(
+                        stringResource(R.string.post_call_dismiss),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 12, 20, 30, 0).forEach { seconds ->
+                            FilterChip(
+                                selected = settings.postCallDismissSec == seconds,
+                                onClick = { set { it.copy(postCallDismissSec = seconds) } },
+                                label = {
+                                    Text(
+                                        if (seconds == 0) {
+                                            stringResource(R.string.post_call_never)
+                                        } else {
+                                            seconds.toString() + "s"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    SettingsRow(
+                        title = stringResource(R.string.skip_short_calls),
+                        trailing = {
+                            Switch(
+                                checked = settings.postCallSkipShort,
+                                onCheckedChange = { v -> set { it.copy(postCallSkipShort = v) } }
+                            )
+                        }
+                    )
+                    SettingsRow(
+                        title = stringResource(R.string.skip_blocked_calls),
+                        trailing = {
+                            Switch(
+                                checked = settings.postCallSkipBlocked,
+                                onCheckedChange = { v -> set { it.copy(postCallSkipBlocked = v) } }
+                            )
+                        }
+                    )
+                }
+                SettingsRow(
+                    title = stringResource(R.string.reconnect_prompt_setting),
+                    trailing = {
+                        Switch(
+                            checked = settings.reconnectPrompt,
+                            onCheckedChange = { v -> set { it.copy(reconnectPrompt = v) } }
+                        )
+                    }
+                )
+                if (settings.reconnectPrompt) {
+                    Text(
+                        stringResource(R.string.reconnect_countdown),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 10, 15, 30, 0).forEach { seconds ->
+                            FilterChip(
+                                selected = settings.reconnectCountdownSec == seconds,
+                                onClick = { set { it.copy(reconnectCountdownSec = seconds) } },
+                                label = {
+                                    Text(
+                                        if (seconds == 0) {
+                                            stringResource(
+                                                R.string.reconnect_manual_only
+                                            )
+                                        } else {
+                                            seconds.toString() + "s"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
             CallScreenSection(onOpenBlocked = onOpenBlocked)
         }
 

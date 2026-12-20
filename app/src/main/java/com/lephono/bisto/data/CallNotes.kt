@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.lephono.bisto.R
 
 /**
  * Notes attached to single call-log rows, plus one-shot call reminders.
@@ -64,10 +65,16 @@ object CallNotes {
 object CallReminders {
 
     const val ACTION = "com.lephono.bisto.CALL_REMINDER"
+    const val ACTION_SNOOZE = "com.lephono.bisto.CALL_REMINDER_SNOOZE"
+    const val ACTION_DISMISS = "com.lephono.bisto.CALL_REMINDER_DISMISS"
     const val CHANNEL_ID = "call_reminders"
     const val EXTRA_NUMBER = "number"
     const val EXTRA_TITLE = "title"
     const val EXTRA_BODY = "body"
+    const val EXTRA_NOTIFICATION_ID = "notification_id"
+
+    /** Snooze length for the notification's Snooze action. */
+    const val SNOOZE_MINUTES = 10
 
     fun schedule(
         context: Context,
@@ -116,8 +123,13 @@ object CallReminders {
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_ID, "Call reminders", NotificationManager.IMPORTANCE_DEFAULT
-                ).apply { description = "Reminders to call someone back" }
+                    CHANNEL_ID,
+                    context.getString(R.string.call_reminder_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description =
+                        context.getString(R.string.call_reminder_channel_desc)
+                }
             )
         }
     }
@@ -128,8 +140,38 @@ class CallReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val number = intent.getStringExtra(CallReminders.EXTRA_NUMBER) ?: ""
-        val title = intent.getStringExtra(CallReminders.EXTRA_TITLE) ?: "Call reminder"
+        val title = intent.getStringExtra(CallReminders.EXTRA_TITLE)
+            ?: context.getString(R.string.remind_me)
         val body = intent.getStringExtra(CallReminders.EXTRA_BODY) ?: number
+        val notificationId = intent.getIntExtra(
+            CallReminders.EXTRA_NOTIFICATION_ID, (number + title).hashCode()
+        )
+        val manager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        // Notification actions: Snooze re-arms the same reminder in
+        // SNOOZE_MINUTES, Dismiss just clears it. Neither posts anything.
+        when (intent.action) {
+            CallReminders.ACTION_SNOOZE -> {
+                CallReminders.scheduleInMinutes(
+                    context, number, title, body,
+                    CallReminders.SNOOZE_MINUTES, notificationId
+                )
+                try {
+                    manager.cancel(notificationId)
+                } catch (t: Throwable) {
+                }
+                return
+            }
+            CallReminders.ACTION_DISMISS -> {
+                try {
+                    manager.cancel(notificationId)
+                } catch (t: Throwable) {
+                }
+                return
+            }
+        }
+
         CallReminders.ensureChannel(context)
 
         val openIntent = Intent().apply {
@@ -157,15 +199,43 @@ class CallReminderReceiver : BroadcastReceiver() {
                 context, number.hashCode() + 1, dialIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(android.R.drawable.sym_action_call, "Call", dialPending)
+            builder.addAction(
+                android.R.drawable.sym_action_call,
+                context.getString(R.string.call),
+                dialPending
+            )
         }
 
-        val manager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Snooze (+10 min, same reminder) and Dismiss, broadcast back to
+        // this receiver. Extras carry everything needed to re-arm/cancel.
+        fun actionPending(action: String, requestCode: Int): PendingIntent {
+            val actionIntent = Intent(context, CallReminderReceiver::class.java).apply {
+                this.action = action
+                putExtra(CallReminders.EXTRA_NUMBER, number)
+                putExtra(CallReminders.EXTRA_TITLE, title)
+                putExtra(CallReminders.EXTRA_BODY, body)
+                putExtra(CallReminders.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            return PendingIntent.getBroadcast(
+                context, requestCode, actionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+        builder.addAction(
+            android.R.drawable.ic_lock_idle_alarm,
+            context.getString(R.string.reminder_snooze),
+            actionPending(CallReminders.ACTION_SNOOZE, number.hashCode() + 2)
+        )
+        builder.addAction(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            context.getString(R.string.reminder_dismiss),
+            actionPending(CallReminders.ACTION_DISMISS, number.hashCode() + 3)
+        )
+
         // If POST_NOTIFICATIONS was never granted (Android 13+) this is dropped
         // silently by the system; there is nothing useful to do about it here.
         try {
-            manager.notify((number + title).hashCode(), builder.build())
+            manager.notify(notificationId, builder.build())
         } catch (t: Throwable) {
         }
     }

@@ -2,6 +2,7 @@ package com.lephono.bisto.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,7 +65,14 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.NumberKnowledge
 import com.lephono.bisto.core.Search
+import com.lephono.bisto.core.SmartSearch
+import com.lephono.bisto.data.CallExtras
+import com.lephono.bisto.data.CallNotes
+import com.lephono.bisto.data.PostCall
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.lephono.bisto.ui.toArabicDigits
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Ussd
@@ -212,8 +221,103 @@ fun PhoneScreen(
     val isArabic = LocalConfiguration.current.locales[0].language == "ar"
     val keys = if (isArabic) KEYS_AR else KEYS
 
+    val calls = model.calls.collectAsState().value
+    val settings = model.settings.collectAsState().value
+    // Existing T9 contact search, kept as a safety net under SmartSearch.
     val results: List<Contact> = remember(number, contacts) {
         if (number.length >= 2) Search.contacts(contacts, number).take(8) else emptyList()
+    }
+    // 1.9 smart search: contacts + recents + notes + unknown numbers, ranked
+    // by core/SmartSearch. Notes are (callId, text): the per-call notes from
+    // CallNotes, plus timed notes from CallExtras mapped to their call.
+    var searchFilter by rememberSaveable { mutableStateOf(0) }
+    var callNotes by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    // (callStart, number, text) for every timed note; mapped to a call-log
+    // id below so SmartSearch can attach the hit to that call's number.
+    var timedNotes by remember {
+        mutableStateOf<List<Triple<Long, String, String>>>(emptyList())
+    }
+    LaunchedEffect(number) {
+        if (number.length >= 2) {
+            callNotes = withContext(Dispatchers.IO) {
+                runCatching { CallNotes.all(context) }.getOrDefault(emptyMap())
+            }
+            timedNotes = withContext(Dispatchers.IO) {
+                runCatching { CallExtras.allTimedNotes(context) }
+                    .getOrDefault(emptyList())
+                    .map { Triple(it.callStart, it.number, it.text) }
+            }
+        }
+    }
+    val smartHits = remember(number, contacts, calls, callNotes, timedNotes) {
+        if (number.length < 2) {
+            emptyList()
+        } else {
+            val noteNumbers = HashMap<Long, String>()
+            val notes = callNotes.entries.map { it.key to it.value } +
+                timedNotes.mapIndexed { index, (callStart, noteNumber, text) ->
+                    val callId = calls.firstOrNull { row ->
+                        Phones.tail(row.normalized) ==
+                            Phones.tail(Phones.normalize(noteNumber)) &&
+                            kotlin.math.abs(row.date - callStart) <= 5 * 60_000L
+                    }?.id ?: (-2L - index).also { noteNumbers[it] = noteNumber }
+                    callId to text
+                }
+            runCatching {
+                SmartSearch.search(number, contacts, calls, notes, noteNumbers = noteNumbers)
+            }
+                .getOrDefault(emptyList())
+        }
+    }
+    val visibleHits = remember(smartHits, searchFilter) {
+        when (searchFilter) {
+            1 -> smartHits.filter { it.kind == SmartSearch.Kind.CONTACT }
+            2 -> smartHits.filter { it.kind == SmartSearch.Kind.RECENT }
+            3 -> smartHits.filter { it.kind == SmartSearch.Kind.NOTE }
+            4 -> smartHits.filter { it.kind == SmartSearch.Kind.UNKNOWN }
+            else -> smartHits
+        }
+    }
+    // T9 contacts SmartSearch did not already surface (by lookup or number).
+    val extraT9 = remember(results, smartHits, searchFilter) {
+        if (searchFilter != 0 && searchFilter != 1) {
+            emptyList()
+        } else {
+            val hitLookups = smartHits.map { it.contactLookup }.filter { it.isNotBlank() }.toSet()
+            val hitNumbers = smartHits.map { Phones.normalize(it.number) }.toSet()
+            results.filter { c ->
+                c.lookupKey !in hitLookups &&
+                    c.numbers.none { it.normalized in hitNumbers }
+            }
+        }
+    }
+    // Fast reconnect: the last call (number + SIM it ran on), refreshed
+    // whenever the call log reloads.
+    var lastCall by remember { mutableStateOf<PostCall.Info?>(null) }
+    LaunchedEffect(calls) {
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { PostCall.lastCall(context) }.getOrNull()
+        }
+        // Fall back to (or prefer, when newer) the latest call-log row, so
+        // redial-last also works for calls Lephono did not handle. That
+        // path has no SIM to reuse, so it dials on the selected line.
+        val latest = calls.maxByOrNull { it.date }
+        lastCall = when {
+            saved == null && latest != null -> PostCall.Info(
+                number = latest.number,
+                name = latest.name.orEmpty(),
+                startedAt = latest.date
+            )
+            saved != null && latest != null &&
+                latest.date > maxOf(saved.startedAt, saved.endedAt) + 60_000L &&
+                Phones.normalize(latest.number) != Phones.normalize(saved.number) ->
+                PostCall.Info(
+                    number = latest.number,
+                    name = latest.name.orEmpty(),
+                    startedAt = latest.date
+                )
+            else -> saved
+        }
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -265,39 +369,203 @@ fun PhoneScreen(
                 .weight(1f)
                 .padding(horizontal = 20.dp)
         ) {
-            if (results.isNotEmpty()) {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(results, key = { it.id }) { c ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            if (number.length >= 2) {
+                Column(Modifier.fillMaxSize()) {
+                    // Smart-search filter chips: All / Contacts / Recents /
+                    // Notes / Unknown.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val chipLabels = listOf(
+                            R.string.search_all,
+                            R.string.tab_contacts,
+                            R.string.search_recents,
+                            R.string.search_notes,
+                            R.string.search_unknown
+                        )
+                        chipLabels.forEachIndexed { index, label ->
+                            FilterChip(
+                                selected = searchFilter == index,
+                                onClick = { searchFilter = index },
+                                label = { Text(stringResource(label)) }
+                            )
+                        }
+                    }
+                    if (visibleHits.isEmpty() && extraT9.isEmpty()) {
+                        Column(
+                            Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(
-                                Modifier
-                                    .size(38.dp)
-                                    .background(
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(c.initials, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = stringResource(R.string.t9_no_results),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            )
+                        }
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            items(
+                                visibleHits,
+                                key = {
+                                    it.kind.name + "|" + it.number + "|" +
+                                        it.callId + "|" + it.title
+                                }
+                            ) { hit ->
+                                val hitNumber = hit.number.ifBlank { number }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { number = hitNumber }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(38.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.surfaceVariant,
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            hit.title.ifBlank { hitNumber }.take(2),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                    Spacer(Modifier.size(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            hit.title.ifBlank {
+                                                Phones.format(hitNumber)
+                                            },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val kindLabel = stringResource(
+                                            when (hit.kind) {
+                                                SmartSearch.Kind.CONTACT ->
+                                                    R.string.tab_contacts
+                                                SmartSearch.Kind.RECENT ->
+                                                    R.string.search_recents
+                                                SmartSearch.Kind.NOTE ->
+                                                    R.string.search_notes
+                                                SmartSearch.Kind.UNKNOWN ->
+                                                    R.string.search_unknown
+                                            }
+                                        )
+                                        Text(
+                                            listOf(kindLabel, hit.subtitle)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (hit.kind == SmartSearch.Kind.UNKNOWN) {
+                                            val knowledge = remember(hitNumber, calls) {
+                                                val mine = calls.filter {
+                                                    Phones.tail(it.normalized) ==
+                                                        Phones.tail(
+                                                            Phones.normalize(hitNumber)
+                                                        )
+                                                }
+                                                NumberKnowledge.analyze(
+                                                    hitNumber,
+                                                    knownContact = false,
+                                                    callCount = mine.size,
+                                                    missedCount = mine.count {
+                                                        it.type ==
+                                                            android.provider.CallLog.Calls
+                                                                .MISSED_TYPE
+                                                    }
+                                                )
+                                            }
+                                            val riskLabel = stringResource(
+                                                when {
+                                                    knowledge.riskScore >= 66 ->
+                                                        R.string.risk_high
+                                                    knowledge.riskScore >= 33 ->
+                                                        R.string.risk_medium
+                                                    else -> R.string.risk_low
+                                                }
+                                            )
+                                            Text(
+                                                listOf(
+                                                    knowledge.carrier,
+                                                    knowledge.region,
+                                                    knowledge.country,
+                                                    stringResource(R.string.spam_risk) +
+                                                        ": " + riskLabel
+                                                ).filter { it.isNotBlank() }
+                                                    .joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (knowledge.riskScore >= 66) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme
+                                                        .onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { onCallNumber(hitNumber) }) {
+                                        Icon(Icons.Filled.Call, contentDescription = null)
+                                    }
+                                }
                             }
-                            Spacer(Modifier.size(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(c.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    Phones.format(c.primary?.number ?: ""),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = {
-                                c.primary?.let { onCallNumber(it.number) }
-                            }) {
-                                Icon(Icons.Filled.Call, contentDescription = null)
+                            // T9 contacts SmartSearch did not surface.
+                            items(extraT9, key = { "t9|" + it.id }) { c ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            c.primary?.let { number = it.number }
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(38.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.surfaceVariant,
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            c.initials,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                    Spacer(Modifier.size(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(c.name, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            Phones.format(c.primary?.number ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        c.primary?.let { onCallNumber(it.number) }
+                                    }) {
+                                        Icon(Icons.Filled.Call, contentDescription = null)
+                                    }
+                                }
                             }
                         }
                     }
@@ -310,8 +578,7 @@ fun PhoneScreen(
                 ) {
                     Text(
                         text = if (number.isEmpty()) stringResource(R.string.t9_hint)
-                        else if (number.length < 2) stringResource(R.string.dialpad_hint)
-                        else stringResource(R.string.t9_no_results),
+                        else stringResource(R.string.dialpad_hint),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -387,6 +654,47 @@ fun PhoneScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+        }
+
+        // Fast reconnect: one tap redials the last call on the SIM it used.
+        val reconnect = lastCall
+        if (settings.reconnectPrompt && number.isEmpty() && reconnect != null &&
+            reconnect.number.isNotBlank()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                androidx.compose.material3.AssistChip(
+                    onClick = {
+                        onCallNumberOnLine(
+                            reconnect.number,
+                            reconnect.subId.takeIf { it >= 0 }
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Call,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            listOf(
+                                stringResource(R.string.recall),
+                                reconnect.name.takeIf { it.isNotBlank() }
+                                    ?: Phones.format(reconnect.number),
+                                reconnect.simLabel
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+            }
         }
 
         DialpadGrid(

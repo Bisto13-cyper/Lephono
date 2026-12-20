@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,6 +93,7 @@ fun RecentScreen(
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var noteFor by remember { mutableStateOf<CallRow?>(null) }
     var remindFor by remember { mutableStateOf<CallRow?>(null) }
+    var detailsFor by remember { mutableStateOf<CallRow?>(null) }
     var noteDraft by remember { mutableStateOf("") }
     val context = LocalContext.current
     val calls = model.calls.collectAsState().value
@@ -165,6 +168,18 @@ fun RecentScreen(
                 }
             }
         }
+    }
+
+    // Call details replaces the list (internal state; back returns here).
+    val details = detailsFor
+    if (details != null) {
+        CallDetailsScreen(
+            model = model,
+            call = details,
+            onBack = { detailsFor = null },
+            onCall = onCall
+        )
+        return
     }
 
     LazyColumn(Modifier.fillMaxSize().imePadding()) {
@@ -367,9 +382,12 @@ fun RecentScreen(
                 onSwipeCall = { onCall(call.number) },
                 onSwipeMessage = { SmsCompose.open(context, call.number) }
             ) {
+                val rowName = model.nameFor(call.number, call.name)
                 CallRowItem(
                     call = call,
-                    name = model.nameFor(call.number, call.name),
+                    name = rowName,
+                    unknown = rowName == null,
+                    onDetails = { detailsFor = call },
                     selected = selected.contains(call.id),
                     count = group.calls.size,
                     expanded = isExpanded,
@@ -393,9 +411,12 @@ fun RecentScreen(
             }
             if (isExpanded && group.calls.size > 1) {
                 group.calls.drop(1).forEach { sub ->
+                    val subName = model.nameFor(sub.number, sub.name)
                     CallRowItem(
                         call = sub,
-                        name = model.nameFor(sub.number, sub.name),
+                        name = subName,
+                        unknown = subName == null,
+                        onDetails = { detailsFor = sub },
                         selected = selected.contains(sub.id),
                         count = 1,
                         expanded = false,
@@ -433,6 +454,10 @@ fun RecentScreen(
             text = {
                 Column {
                     if (chosen.size == 1) {
+                        TextButton(onClick = {
+                            detailsFor = chosen.first()
+                            selected = emptySet(); showActions = false
+                        }) { Text(stringResource(R.string.details)) }
                         TextButton(onClick = {
                             val n = chosen.first().number
                             selected = emptySet(); showActions = false
@@ -574,8 +599,17 @@ fun RecentScreen(
                         remind(System.currentTimeMillis() + 15 * 60_000L)
                     }) { Text(stringResource(R.string.remind_15m)) }
                     TextButton(onClick = {
+                        remind(System.currentTimeMillis() + 5 * 60_000L)
+                    }) { Text(stringResource(R.string.remind_5m)) }
+                    TextButton(onClick = {
+                        remind(System.currentTimeMillis() + 30 * 60_000L)
+                    }) { Text(stringResource(R.string.remind_30m)) }
+                    TextButton(onClick = {
                         remind(System.currentTimeMillis() + 60 * 60_000L)
                     }) { Text(stringResource(R.string.remind_1h)) }
+                    TextButton(onClick = {
+                        remind(System.currentTimeMillis() + 2 * 60 * 60_000L)
+                    }) { Text(stringResource(R.string.remind_2h)) }
                     TextButton(onClick = {
                         val cal = Calendar.getInstance().apply {
                             add(Calendar.DAY_OF_YEAR, 1)
@@ -611,6 +645,8 @@ fun RecentScreen(
 private fun CallRowItem(
     call: CallRow,
     name: String?,
+    unknown: Boolean = false,
+    onDetails: (() -> Unit)? = null,
     selected: Boolean,
     count: Int = 1,
     expanded: Boolean = false,
@@ -655,12 +691,29 @@ private fun CallRowItem(
         )
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = display,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = display,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (unknown) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.call_unknown),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .background(
+                                MaterialTheme.colorScheme.errorContainer,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = label, style = MaterialTheme.typography.bodySmall, color = labelColour)
                 if (call.duration > 0) {
@@ -702,6 +755,15 @@ private fun CallRowItem(
                         .padding(top = 4.dp)
                         .size(8.dp)
                         .background(MaterialTheme.colorScheme.primary, CircleShape)
+                )
+            }
+        }
+        if (onDetails != null) {
+            IconButton(onClick = onDetails) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = stringResource(R.string.details),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

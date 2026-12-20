@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.DisconnectCause
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.VideoProfile
@@ -22,6 +23,8 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.lephono.bisto.data.CallExtras
+import com.lephono.bisto.data.PostCall
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
@@ -113,6 +116,30 @@ class LephonoInCallService : InCallService() {
     )
     private var foregroundStarted = false
 
+    /**
+     * Per-call facts the post-call bar needs, accumulated while the call is
+     * live because Telecom may drop the details the moment it is removed:
+     * start/connect times, direction, SIM, whether it ever rang / was active,
+     * whether it was a conference child, and the final disconnect cause.
+     */
+    private class TrackedCall(val firstSeenAt: Long) {
+        var number: String = ""
+        var name: String = ""
+        var simLabel: String = ""
+        var subId: Int = -1
+        var startedAt: Long = 0L
+        var connectAt: Long = 0L
+        var direction: Int = Call.Details.DIRECTION_UNKNOWN
+        var isConference: Boolean = false
+        var hasParentEver: Boolean = false
+        var sawRinging: Boolean = false
+        var sawActiveOrDialing: Boolean = false
+        var disconnectCode: Int = DisconnectCause.UNKNOWN
+        var postCallHandled: Boolean = false
+    }
+
+    private val tracked = HashMap<Call, TrackedCall>()
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -153,7 +180,16 @@ class LephonoInCallService : InCallService() {
             } catch (t: Throwable) {
             }
         }
+        // Final details (above all the disconnect cause) may only be readable
+        // now; capture them before refresh() decides on the post-call bar.
+        trackCall(call, snapshotOf(call))
         refresh()
+        if (_snapshots.value.isNotEmpty()) {
+            tracked[call]?.postCallHandled = true
+        }
+        maybeShowPostCall()
+        tracked.remove(call)
+        localDisconnectIds.remove(idOf(call))
         super.onCallRemoved(call)
     }
 
@@ -216,6 +252,20 @@ class LephonoInCallService : InCallService() {
         for (call in visible) register(call)
         _calls.value = visible
         _snapshots.value = visible.map { snapshotOf(it) }
+        for ((call, snapshot) in visible.zip(_snapshots.value)) {
+            trackCall(call, snapshot)
+        }
+        // A disconnected call Telecom has not removed yet still carries its
+        // disconnect cause; record it so the post-call bar can be built even
+        // if onCallRemoved arrives after the UI has already finished.
+        for (call in live) {
+            if (call.state == Call.STATE_DISCONNECTED) {
+                trackCall(call, snapshotOf(call))
+                if (visible.isNotEmpty()) {
+                    tracked[call]?.postCallHandled = true
+                }
+            }
+        }
         current = primaryOf(visible)
         try {
             _audioState.value = callAudioState
@@ -232,9 +282,164 @@ class LephonoInCallService : InCallService() {
                 lastRecordingPath = file.absolutePath
                 lastRecordingNumber = CallMicRecorder.lastNumber
             }
+            maybeShowPostCall()
         }
         refreshNotification()
         maybeRunPendingRedial()
+    }
+
+
+    /** Fold one observation of [call] into its [TrackedCall] record. */
+    private fun trackCall(call: Call, snapshot: CallSnapshot) {
+        val record = tracked.getOrPut(call) { TrackedCall(System.currentTimeMillis()) }
+        if (snapshot.number.isNotBlank()) record.number = snapshot.number
+        val name = snapshot.contactName.ifBlank { snapshot.displayName }
+        if (name.isNotBlank()) record.name = name
+        if (snapshot.lineLabel.isNotBlank()) record.simLabel = snapshot.lineLabel
+        if (snapshot.simSubId >= 0) record.subId = snapshot.simSubId
+        if (record.startedAt <= 0L) {
+            record.startedAt = when {
+                snapshot.creationTimeMillis > 0L -> snapshot.creationTimeMillis
+                snapshot.connectTimeMillis > 0L -> snapshot.connectTimeMillis
+                else -> record.firstSeenAt
+            }
+        }
+        if (snapshot.connectTimeMillis > 0L) {
+            record.connectAt = snapshot.connectTimeMillis
+        }
+        if (snapshot.direction != Call.Details.DIRECTION_UNKNOWN) {
+            record.direction = snapshot.direction
+        }
+        if (snapshot.isConference) record.isConference = true
+        try {
+            if (call.parent != null) record.hasParentEver = true
+        } catch (t: Throwable) {
+        }
+        when (snapshot.state) {
+            Call.STATE_RINGING -> record.sawRinging = true
+            Call.STATE_ACTIVE, Call.STATE_DIALING, Call.STATE_CONNECTING,
+            Call.STATE_HOLDING -> record.sawActiveOrDialing = true
+        }
+        if (snapshot.state == Call.STATE_ACTIVE && record.connectAt <= 0L) {
+            record.connectAt = System.currentTimeMillis()
+        }
+        try {
+            call.details?.disconnectCause?.code?.let { code ->
+                if (code != DisconnectCause.UNKNOWN ||
+                    record.disconnectCode == DisconnectCause.UNKNOWN
+                ) {
+                    record.disconnectCode = code
+                }
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    /**
+     * When the last call has gone, hand its summary to [PostCall] (which owns
+     * the skip-short / skip-blocked / bar-enabled settings and the
+     * notification). Skipped here, where only the service can know: a
+     * conference child leaving, a change-SIM redial about to place the next
+     * call, a ringing call the owner rejected themselves, and calls with no
+     * number to act on (conference parent, private number). A missed incoming
+     * call does show, subject to PostCall's own settings.
+     */
+    private fun maybeShowPostCall() {
+        if (_snapshots.value.isNotEmpty()) return
+        if (hasPendingRedial()) return
+        val ended = tracked.entries
+            .filter { !it.value.postCallHandled }
+            .maxByOrNull { it.value.startedAt }
+            ?: return
+        val record = ended.value
+        record.postCallHandled = true
+        if (record.hasParentEver) return
+        if (record.number.isBlank()) return
+        val localHangup = consumeLocalDisconnect(ended.key)
+        val wasIncoming = record.direction == Call.Details.DIRECTION_INCOMING ||
+            (record.direction == Call.Details.DIRECTION_UNKNOWN && record.sawRinging)
+        // Rejected by the owner while ringing: not a missed call, no bar.
+        if (localHangup && wasIncoming && record.sawRinging &&
+            !record.sawActiveOrDialing
+        ) {
+            return
+        }
+        val endedAt = System.currentTimeMillis()
+        val durationSec = if (record.connectAt > 0L) {
+            ((endedAt - record.connectAt) / 1000L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        // Dropped = it was up (or dialling) and died of an explicit error
+        // cause, not the owner hanging up (LOCAL, tracked in disconnect()),
+        // not the other side ending it normally (REMOTE/BUSY/REJECTED…),
+        // and not UNKNOWN (OEMs report that for ordinary remote hangups;
+        // treating it as a drop would auto-redial after normal calls).
+        val dropped = PostCall.isDropped(
+            record.sawActiveOrDialing, localHangup, record.disconnectCode
+        )
+        val recordingPath = recordingPathFor(record.number)
+        if (!recordingPath.isNullOrBlank()) {
+            // Backfill callmarks taken while the file was still being written.
+            try {
+                CallExtras.setRecordingForCall(
+                    applicationContext, record.number, record.startedAt, recordingPath
+                )
+            } catch (t: Throwable) {
+            }
+        }
+        // Skip-blocked setting: a blocked number gets no bar, no
+        // notification and does not become the redial-last call.
+        if (PostCall.skipBlocked(applicationContext)) {
+            val blocked = try {
+                com.lephono.bisto.data.BlocklistRepo(
+                    com.lephono.bisto.data.Db(applicationContext)
+                ).all()
+            } catch (t: Throwable) {
+                emptySet()
+            }
+            if (com.lephono.bisto.core.Phones.normalize(record.number) in blocked) {
+                return
+            }
+        }
+        try {
+            PostCall.show(
+                applicationContext,
+                PostCall.Info(
+                    number = record.number,
+                    name = record.name,
+                    simLabel = record.simLabel,
+                    subId = record.subId,
+                    startedAt = record.startedAt,
+                    endedAt = endedAt,
+                    durationSec = durationSec,
+                    dropped = dropped,
+                    recordingPath = recordingPath.orEmpty(),
+                    wasIncoming = wasIncoming,
+                    disconnectCode = record.disconnectCode
+                )
+            )
+        } catch (t: Throwable) {
+        }
+    }
+
+    /** Recording already handed to a post-call summary; never reuse it
+     *  for a later call to the same number. */
+    private var handedRecordingPath: String? = null
+
+    /** Finished recording for [number], from the recorder stop or the UI. */
+    private fun recordingPathFor(number: String): String? {
+        fun fresh(path: String?, owner: String): String? =
+            path?.takeIf {
+                it.isNotBlank() && it != handedRecordingPath &&
+                    (owner.isBlank() ||
+                        com.lephono.bisto.core.Phones.normalize(owner) ==
+                        com.lephono.bisto.core.Phones.normalize(number))
+            }
+        val found = fresh(stoppedRecordingPath, stoppedRecordingNumber)
+            ?: fresh(lastRecordingPath, lastRecordingNumber)
+        if (found != null) handedRecordingPath = found
+        return found
     }
 
     private fun snapshotOf(call: Call): CallSnapshot {
@@ -587,6 +792,7 @@ class LephonoInCallService : InCallService() {
 
         fun reject(call: Call? = ringingCall() ?: current, withMessage: String? = null): Boolean {
             val target = call ?: return false
+            markLocalDisconnect(target)
             return act {
                 if (target.state == Call.STATE_RINGING) {
                     target.reject(!withMessage.isNullOrBlank(), withMessage)
@@ -601,8 +807,29 @@ class LephonoInCallService : InCallService() {
 
         fun disconnect(call: Call? = current): Boolean {
             val target = call ?: return false
+            markLocalDisconnect(target)
             return act { target.disconnect() }
         }
+
+        /**
+         * Calls the owner ended from Lephono itself (end button, notification,
+         * reject, change-SIM), by call id. The post-call logic uses this to
+         * tell a deliberate hangup/rejection from a dropped call even when
+         * Telecom reports the cause as UNKNOWN. Entries are consumed when the
+         * call's post-call summary is built, or dropped on removal.
+         */
+        private val localDisconnectIds: MutableSet<String> =
+            java.util.Collections.synchronizedSet(HashSet<String>())
+
+        private fun markLocalDisconnect(call: Call) {
+            try {
+                localDisconnectIds.add(idOf(call))
+            } catch (t: Throwable) {
+            }
+        }
+
+        private fun consumeLocalDisconnect(call: Call): Boolean =
+            localDisconnectIds.remove(idOf(call))
 
         fun disconnectById(id: String?): Boolean = disconnect(callById(id))
 
@@ -965,6 +1192,24 @@ class LephonoInCallService : InCallService() {
         var lastRecordingNumber: String = ""
             private set
 
+        /**
+         * Recording the UI stopped mid-call (so [lastRecordingPath], which is
+         * only set when the service stops the recorder at call end, never
+         * sees it). The post-call bar's recording button reads this.
+         */
+        @Volatile
+        private var stoppedRecordingPath: String? = null
+
+        @Volatile
+        private var stoppedRecordingNumber: String = ""
+
+        /** UI hook: a recording for [number] finished at [path]. */
+        fun noteRecordingFinished(number: String, path: String) {
+            if (path.isBlank()) return
+            stoppedRecordingPath = path
+            stoppedRecordingNumber = number
+        }
+
         /** Take (and clear) the finished recording path + its call's number. */
         fun consumeLastRecording(): Pair<String, String>? {
             val path = lastRecordingPath ?: return null
@@ -1032,6 +1277,11 @@ object CallMicRecorder {
     private var recorder: AudioRecord? = null
     private var thread: Thread? = null
     private var outputFile: File? = null
+
+    /** File currently being written, or null; callmarks link to it live. */
+    @Volatile
+    var currentPath: String? = null
+        private set
     @Volatile
     private var stopRequested = false
 
@@ -1066,6 +1316,7 @@ object CallMicRecorder {
             }
             recorder = audio
             outputFile = file
+            currentPath = file.absolutePath
             lastNumber = number
             stopRequested = false
             audio.startRecording()
@@ -1109,6 +1360,7 @@ object CallMicRecorder {
         recorder = null
         thread = null
         outputFile = null
+        currentPath = null
         isRecording = false
     }
 

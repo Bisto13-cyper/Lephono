@@ -220,6 +220,12 @@
             android:name=".platform.CallActionReceiver"
             android:exported="false" />
 
+        <!-- 1.9 post-call bar actions (recall / block / remind / close) from
+             the post-call notification; see ui/PostCallBar.kt. -->
+        <receiver
+            android:name=".ui.PostCallReceiver"
+            android:exported="false" />
+
         <!-- 1.8 scheduled backup alarm target (data/Backup.kt). -->
         <receiver
             android:name=".data.ScheduledBackupReceiver"

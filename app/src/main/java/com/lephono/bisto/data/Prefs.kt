@@ -72,7 +72,14 @@ class Prefs(context: Context) {
             appLockContacts = sp.getBoolean("app_lock_contacts", true),
             appLockMessages = sp.getBoolean("app_lock_messages", true),
             appLockVault = sp.getBoolean("app_lock_vault", true),
-            hideContacts = sp.getBoolean("hide_contacts", false)
+            hideContacts = sp.getBoolean("hide_contacts", false),
+            // 1.9 post-call bar + fast reconnect.
+            postCallBar = sp.getBoolean("post_call_bar", true),
+            postCallDismissSec = sp.getInt("post_call_dismiss_sec", 12).coerceIn(0, 60),
+            postCallSkipShort = sp.getBoolean("post_call_skip_short", true),
+            postCallSkipBlocked = sp.getBoolean("post_call_skip_blocked", true),
+            reconnectPrompt = sp.getBoolean("reconnect_prompt", true),
+            reconnectCountdownSec = sp.getInt("reconnect_countdown_sec", 10).coerceIn(0, 60)
         )
     }
 
@@ -197,6 +204,13 @@ class Prefs(context: Context) {
         e.putBoolean("app_lock_messages", s.appLockMessages)
         e.putBoolean("app_lock_vault", s.appLockVault)
         e.putBoolean("hide_contacts", s.hideContacts)
+        // 1.9 post-call bar + fast reconnect.
+        e.putBoolean("post_call_bar", s.postCallBar)
+        e.putInt("post_call_dismiss_sec", s.postCallDismissSec.coerceIn(0, 60))
+        e.putBoolean("post_call_skip_short", s.postCallSkipShort)
+        e.putBoolean("post_call_skip_blocked", s.postCallSkipBlocked)
+        e.putBoolean("reconnect_prompt", s.reconnectPrompt)
+        e.putInt("reconnect_countdown_sec", s.reconnectCountdownSec.coerceIn(0, 60))
         e.apply()
     }
 

@@ -48,7 +48,9 @@ import androidx.core.content.ContextCompat
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.Role
 import com.lephono.bisto.ui.LephonoTheme
+import com.lephono.bisto.data.PostCall
 import com.lephono.bisto.ui.PermissionCard
+import com.lephono.bisto.ui.PostCallBarOverlay
 import com.lephono.bisto.ui.screens.BlockedScreen
 import com.lephono.bisto.ui.screens.CodesScreen
 import com.lephono.bisto.ui.screens.ContactDetailScreen
@@ -209,6 +211,18 @@ private fun AppRoot(
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     val missedNew = model.calls.collectAsState().value.count { it.type == 3 && it.isNew }
+    // 1.9 post-call bar state (filled by the in-call service / PostCall).
+    val postCallInfo = PostCall.state.collectAsState().value
+    var hadPostCall by remember { mutableStateOf(false) }
+    LaunchedEffect(postCallInfo) {
+        if (postCallInfo != null) {
+            hadPostCall = true
+        } else if (hadPostCall) {
+            // Bar dismissed: the call it described is in the log by now.
+            hadPostCall = false
+            model.refreshCalls()
+        }
+    }
     val roleHeld = model.roleHeld.collectAsState().value
     val roleAvailable = model.roleAvailable.collectAsState().value
 
@@ -289,7 +303,17 @@ private fun AppRoot(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+            Column {
+                // Post-call bar sits directly above the tab bar while a
+                // just-ended call is present; recall reuses the normal
+                // place-call path (blocked check + permission + SIM).
+                if (postCallInfo != null) {
+                    PostCallBarOverlay(
+                        model = model,
+                        onCall = { number, subId -> call(number, subId) }
+                    )
+                }
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 Tab.values().forEach { t ->
                     NavigationBarItem(
                         selected = tab == t && openContact == null && openThread == null &&
@@ -319,6 +343,7 @@ private fun AppRoot(
                         },
                         label = { Text(stringResource(t.label)) }
                     )
+                }
                 }
             }
         }

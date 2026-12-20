@@ -82,7 +82,21 @@ data class Settings(
      * ContactsScreen): gate the contacts tab behind AppLockGateScreen
      * (CONTACTS) even if [appLockContacts] is off, or hide the tab.
      */
-    val hideContacts: Boolean = false
+    val hideContacts: Boolean = false,
+
+    // ---- 1.9 post-call bar + fast reconnect --------------------------------
+    /** Show the post-call bar (call again / message / note) after a call ends. */
+    val postCallBar: Boolean = true,
+    /** Seconds before the post-call bar dismisses itself. */
+    val postCallDismissSec: Int = 12,
+    /** Do not show the post-call bar for very short calls. */
+    val postCallSkipShort: Boolean = true,
+    /** Do not show the post-call bar for blocked numbers. */
+    val postCallSkipBlocked: Boolean = true,
+    /** Offer one-tap reconnect (redial last call, same SIM) after a drop/end. */
+    val reconnectPrompt: Boolean = true,
+    /** Seconds the reconnect prompt counts down before it goes away. */
+    val reconnectCountdownSec: Int = 10
 ) {
     fun themeFor(tab: String): String = tabThemes[tab] ?: theme
 

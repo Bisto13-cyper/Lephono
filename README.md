@@ -7,6 +7,50 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.0
+
+Post-call bar: when a call ends, a bar above the tab bar offers recall (same
+SIM), close, block, notes/bookmarks (tap one to play the recording from that
+offset), the mic recording, return-to-app and remind-me, then dismisses
+itself (Settings → Phone: on/off, dismiss after 5/12/20/30s or never, skip
+very short calls, skip blocked numbers; opening a dialog pauses the
+dismiss). The same actions ride a notification (recall / block / remind /
+close) when you have already left the app.
+Fast reconnect: a call that dies of an explicit network/error cause (not an
+ordinary hangup) arms a reconnect prompt with a countdown (5/10/15/30s, or
+manual-only) that redials the same number on the same SIM unless cancelled —
+it shows even when the post-call bar itself is off. The Phone tab also shows
+a one-tap "recall last call" chip (name/number/SIM) above the keypad,
+falling back to the latest call-log row when Lephono did not handle the call.
+In-call More gains Add callmark (bookmark at this second, linked to the
+recording offset when recording) and Write note (Save stamps the offset,
+number and SIM; several notes per call are all kept).
+Smart search on the dialpad: typing 2+ digits searches contacts (T9),
+recents, call notes (including timed notes taken during a call) and unknown
+numbers in one ranked list, with All / Contacts / Recents / Notes / Unknown
+filter chips; tap a hit to fill the number, tap the phone icon to call.
+Unknown numbers carry a local knowledge line (original carrier, region,
+country, spam risk) — computed on-device from prefix tables and call history,
+no network.
+Call details: the ⓘ on a Recent row (or Details in its long-press menu)
+opens the full call — unknown-number knowledge card (country, region,
+original carrier, type, spam risk with reasons, first seen, times called,
+block / save-contact-with-name / copy / search suggestions),
+start/end/duration/type/SIM-used/carrier, that call's own notes, timed
+notes and bookmarks (tap to play the mic-side recording from the linked
+recording offset; a mark dropped before recording started cannot seek),
+and the recording player when one was kept for that call.
+Recent rows for unknown numbers get an Unknown badge, and the reminder
+dialog gains 5m / 30m / 2h choices next to 15m / 1h / tomorrow; the
+reminder notification itself carries Call / Snooze 10 min / Dismiss.
+
+Device checklist: end a call and use the post-call bar (recall keeps the
+SIM; bar auto-dismisses; short/blocked calls skip it when set), drop a call
+and reconnect inside the countdown, redial-last chip on the Phone tab,
+smart-search each filter chip including a note word and an unknown number,
+open call details for a known and an unknown number, play a recording from
+a bookmark, add/delete a note and a bookmark, reminder snooze choices fire.
+
 ## 1.8.0
 
 Contacts: emails everywhere, VCF export/import (single + all, duplicate merge/skip),

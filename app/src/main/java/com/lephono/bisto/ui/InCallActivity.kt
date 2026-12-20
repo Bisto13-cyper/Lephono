@@ -9,6 +9,7 @@ import android.provider.CallLog
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallNotes
+import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.platform.CallMicRecorder
 import com.lephono.bisto.platform.CallSnapshot
@@ -157,6 +160,12 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
     var showRecordDisclosure by remember { mutableStateOf(false) }
     var simTarget by remember { mutableStateOf<Lines.LineBadge?>(null) }
     var showSimPicker by remember { mutableStateOf(false) }
+    // Timed notes saved during this call (offset seconds -> text), listed in
+    // the notes panel; the durable copy is CallExtras.addNote.
+    var savedTimedNotes by remember {
+        mutableStateOf<List<Pair<Long, String>>>(emptyList())
+    }
+    var showRemindPicker by remember { mutableStateOf(false) }
 
     val primary = snapshots.firstOrNull { it.isRinging }
         ?: snapshots.firstOrNull { it.state == Call.STATE_SELECT_PHONE_ACCOUNT }
@@ -291,10 +300,150 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                 PendingCallArtifacts.saveRecording(
                     context, lastNumber, file.absolutePath
                 )
+                LephonoInCallService.noteRecordingFinished(
+                    lastNumber, file.absolutePath
+                )
             }
         } else {
             showRecordDisclosure = true
         }
+    }
+
+    // ---- Callmarks, timed notes, remind-me (1.9) ------------------------------
+    // callStart is the same key the service files the post-call summary and
+    // recording under (creation time), so marks/notes line up afterwards.
+    fun callStartOf(snapshot: CallSnapshot?): Long = when {
+        snapshot == null -> System.currentTimeMillis()
+        snapshot.creationTimeMillis > 0L -> snapshot.creationTimeMillis
+        snapshot.connectTimeMillis > 0L -> snapshot.connectTimeMillis
+        else -> System.currentTimeMillis()
+    }
+
+    /** Seconds into the conversation (from connect, else from creation). */
+    fun offsetSecOf(snapshot: CallSnapshot?): Long {
+        if (snapshot == null) return 0L
+        val base = when {
+            snapshot.connectTimeMillis > 0L -> snapshot.connectTimeMillis
+            snapshot.creationTimeMillis > 0L -> snapshot.creationTimeMillis
+            else -> return 0L
+        }
+        return ((System.currentTimeMillis() - base) / 1000L).coerceAtLeast(0L)
+    }
+
+    /** Seconds into the live recording file, or -1 when not recording. */
+    fun recordingOffsetSec(): Long =
+        if (recording && CallMicRecorder.startedAtMillis > 0L) {
+            ((System.currentTimeMillis() - CallMicRecorder.startedAtMillis) / 1000L)
+                .coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+
+    fun onCallmark() {
+        val snapshot = primary ?: return
+        val number = snapshot.number.ifBlank { lastNumber }
+        if (number.isBlank()) return
+        val offset = offsetSecOf(snapshot)
+        try {
+            CallExtras.addMark(
+                context, number, callStartOf(snapshot), offset, "",
+                // Live recording file if there is one; blank otherwise and
+                // the service backfills it via setRecordingForCall at the end.
+                if (recording) CallMicRecorder.currentPath.orEmpty() else "",
+                recordingOffsetSec()
+            )
+        } catch (t: Throwable) {
+        }
+        Toast.makeText(
+            context,
+            context.getString(R.string.callmark_saved) + " · " +
+                formatDuration(offset),
+            Toast.LENGTH_SHORT
+        ).show()
+        panel = CallPanel.NONE
+    }
+
+    fun onSaveTimedNote() {
+        val snapshot = primary ?: return
+        val number = snapshot.number.ifBlank { lastNumber }
+        val text = callNote.trim()
+        if (number.isBlank() || text.isBlank()) return
+        val offset = offsetSecOf(snapshot)
+        try {
+            CallExtras.addNote(
+                context, number, callStartOf(snapshot), offset, text,
+                snapshot.lineLabel, offset, recordingOffsetSec()
+            )
+        } catch (t: Throwable) {
+        }
+        savedTimedNotes = savedTimedNotes + (offset to text)
+        // Keep the existing pending-note filing (Recents) working too.
+        PendingCallArtifacts.saveNote(context, number, text)
+        callNote = ""
+        Toast.makeText(
+            context,
+            context.getString(R.string.note_saved_at, formatDuration(offset)),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun scheduleReminder(triggerAtMillis: Long, minutes: Int?) {
+        val snapshot = primary ?: return
+        val number = snapshot.number.ifBlank { lastNumber }
+        if (number.isBlank()) return
+        val who = snapshot.headline
+        val body = if (who.isNotBlank() && who != number) "$who · $number" else number
+        val requestCode = ("incall-remind" + number + triggerAtMillis).hashCode()
+        val ok = if (minutes != null) {
+            CallReminders.scheduleInMinutes(
+                context, number, context.getString(R.string.remind_me), body,
+                minutes, requestCode
+            )
+        } else {
+            CallReminders.schedule(
+                context, number, context.getString(R.string.remind_me), body,
+                triggerAtMillis, requestCode
+            )
+        }
+        Toast.makeText(
+            context,
+            context.getString(
+                if (ok) R.string.reminder_set else R.string.reminder_failed
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+        showRemindPicker = false
+        panel = CallPanel.NONE
+    }
+
+    if (showRemindPicker) {
+        AlertDialog(
+            onDismissRequest = { showRemindPicker = false },
+            title = { Text(stringResource(R.string.remind_me)) },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        scheduleReminder(
+                            System.currentTimeMillis() + 15 * 60_000L, 15
+                        )
+                    }) { Text(stringResource(R.string.remind_in_15)) }
+                    TextButton(onClick = {
+                        scheduleReminder(
+                            System.currentTimeMillis() + 60 * 60_000L, 60
+                        )
+                    }) { Text(stringResource(R.string.remind_in_60)) }
+                    TextButton(onClick = {
+                        scheduleReminder(tomorrowMorningMillis(), null)
+                    }) { Text(stringResource(R.string.remind_tomorrow)) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showRemindPicker = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showRecordDisclosure) {
@@ -602,14 +751,17 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                     CallPanel.NOTES -> {
                         Spacer(Modifier.height(18.dp))
                         NotesPanel(
+                            details = listOf(
+                                primary.headline,
+                                primary.number,
+                                primary.lineLabel
+                            ).filter { it.isNotBlank() }.distinct()
+                                .joinToString(" · "),
                             value = callNote,
                             onChange = { callNote = it },
-                            onSave = {
-                                PendingCallArtifacts.saveNote(
-                                    context, lastNumber, callNote
-                                )
-                                panel = CallPanel.NONE
-                            }
+                            savedNotes = savedTimedNotes,
+                            onSave = { onSaveTimedNote() },
+                            onClose = { panel = CallPanel.NONE }
                         )
                     }
                     CallPanel.MORE -> {
@@ -639,6 +791,8 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                                 showSimPicker = true
                             },
                             onNotes = { panel = CallPanel.NOTES },
+                            onCallmark = { onCallmark() },
+                            onRemind = { showRemindPicker = true },
                             onRoutes = { panel = CallPanel.ROUTES }
                         )
                     }
@@ -889,6 +1043,8 @@ private fun MorePanel(
     onSwap: () -> Unit,
     onChangeSim: () -> Unit,
     onNotes: () -> Unit,
+    onCallmark: () -> Unit,
+    onRemind: () -> Unit,
     onRoutes: () -> Unit
 ) {
     Card(
@@ -919,7 +1075,9 @@ private fun MorePanel(
             if (canChangeSim) {
                 MoreRow(CallGlyph.SIM, stringResource(R.string.change_sim), onChangeSim)
             }
+            MoreRow(CallGlyph.NOTE, stringResource(R.string.add_callmark), onCallmark)
             MoreRow(CallGlyph.NOTE, stringResource(R.string.notes), onNotes)
+            MoreRow(CallGlyph.HOLD, stringResource(R.string.remind_me), onRemind)
             MoreRow(CallGlyph.ROUTE, stringResource(R.string.audio_route), onRoutes)
         }
     }
@@ -941,7 +1099,14 @@ private fun MoreRow(glyph: CallGlyph, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NotesPanel(value: String, onChange: (String) -> Unit, onSave: () -> Unit) {
+private fun NotesPanel(
+    details: String,
+    value: String,
+    onChange: (String) -> Unit,
+    savedNotes: List<Pair<Long, String>>,
+    onSave: () -> Unit,
+    onClose: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -951,10 +1116,44 @@ private fun NotesPanel(value: String, onChange: (String) -> Unit, onSave: () -> 
         )
     ) {
         Column(Modifier.padding(16.dp)) {
+            if (details.isNotBlank()) {
+                Text(
+                    text = details,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            if (savedNotes.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.notes_at_time),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Spacer(Modifier.height(6.dp))
+                for ((offsetSec, text) in savedNotes) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text(
+                            text = formatDuration(offsetSec),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             OutlinedTextField(
                 value = value,
                 onValueChange = onChange,
-                label = { Text(stringResource(R.string.call_note)) },
+                label = { Text(stringResource(R.string.write_note)) },
                 minLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -969,10 +1168,26 @@ private fun NotesPanel(value: String, onChange: (String) -> Unit, onSave: () -> 
                     color = Color.White.copy(alpha = 0.75f),
                     modifier = Modifier.weight(1f)
                 )
-                Button(onClick = onSave) { Text(stringResource(R.string.save)) }
+                TextButton(onClick = onClose) {
+                    Text(stringResource(R.string.close), color = Color.White)
+                }
+                Button(onClick = onSave, enabled = value.isNotBlank()) {
+                    Text(stringResource(R.string.save_note))
+                }
             }
         }
     }
+}
+
+/** Tomorrow at 09:00 local, for the remind-me pickers. */
+private fun tomorrowMorningMillis(): Long {
+    val cal = java.util.Calendar.getInstance()
+    cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 9)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
 }
 
 @Composable
@@ -1279,9 +1494,20 @@ private object PendingCallArtifacts {
 
     fun saveNote(context: Context, number: String, note: String) {
         try {
-            prefs(context).edit()
+            val sp = prefs(context)
+            // Several notes in one call: keep them all, in order, instead
+            // of each Save overwriting the previous one.
+            val existing = sp.getString("note", "").orEmpty()
+            val sameCall = sp.getString("number", "").orEmpty()
+                .let { it.isBlank() || it == number }
+            val merged = if (existing.isNotBlank() && sameCall) {
+                existing + "\n" + note
+            } else {
+                note
+            }
+            sp.edit()
                 .putString("number", number)
-                .putString("note", note)
+                .putString("note", merged)
                 .putLong("ts", System.currentTimeMillis())
                 .apply()
         } catch (t: Throwable) {
