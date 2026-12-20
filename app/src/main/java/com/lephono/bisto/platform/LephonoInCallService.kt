@@ -1,8 +1,14 @@
 package com.lephono.bisto.platform
 
+import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +17,9 @@ import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.VideoProfile
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +50,19 @@ data class CallSnapshot(
     val creationTimeMillis: Long,
     /** "SIM 1 · Vodafone" style label for the account this call is on, or "". */
     val lineLabel: String,
-    val accountHandle: PhoneAccountHandle?
+    val accountHandle: PhoneAccountHandle?,
+    /** ARGB badge colour for the SIM slot this call is on (Lines.colourForSlot). */
+    val lineColourArgb: Int = 0xFF9AA2AE.toInt(),
+    /** Subscription id of the SIM this call is on, or -1 when unknown. */
+    val simSubId: Int = -1,
+    /** Contact lookup key for [number] (per-contact call background), or "". */
+    val contactLookupKey: String = "",
+    /** Contact photo URI for [number], or "" (avatar falls back to initials). */
+    val contactPhotoUri: String = "",
+    /** Contact's display name for [number], or "" when not a saved contact. */
+    val contactName: String = "",
+    /** "Mobile" / "Home" / custom label for this number, or "". */
+    val numberTypeLabel: String = ""
 ) {
     val isRinging: Boolean get() = state == Call.STATE_RINGING
     val isActive: Boolean get() = state == Call.STATE_ACTIVE
@@ -80,6 +101,16 @@ class LephonoInCallService : InCallService() {
     // Account -> "SIM 1 · carrier" is stable for a call's lifetime; resolving it
     // walks subscriptions, so do it once per account, not per snapshot refresh.
     private val lineLabelCache = HashMap<String, String>()
+    private val lineInfoCache = HashMap<String, LineInfo>()
+    private val contactInfoCache = HashMap<String, ContactInfo>()
+
+    private data class LineInfo(val label: String, val colourArgb: Int, val subId: Int)
+    private data class ContactInfo(
+        val lookupKey: String,
+        val photoUri: String,
+        val name: String,
+        val typeLabel: String
+    )
     private var foregroundStarted = false
 
     override fun onCreate() {
@@ -139,7 +170,9 @@ class LephonoInCallService : InCallService() {
 
     override fun onBringToForeground(showDialpad: Boolean) {
         super.onBringToForeground(showDialpad)
-        launchInCallUi()
+        // Telecom explicitly wants the UI in front: always the full screen,
+        // whatever the incoming style says.
+        launchInCallUi(forceFullScreen = true)
     }
 
     override fun onSilenceRinger() {
@@ -192,7 +225,16 @@ class LephonoInCallService : InCallService() {
             _canAddCall.value = canAddCall()
         } catch (t: Throwable) {
         }
+        if (visible.isEmpty()) {
+            // A mic recording must never outlive the call it belongs to, even if
+            // the in-call activity was already destroyed.
+            CallMicRecorder.stop()?.let { file ->
+                lastRecordingPath = file.absolutePath
+                lastRecordingNumber = CallMicRecorder.lastNumber
+            }
+        }
         refreshNotification()
+        maybeRunPendingRedial()
     }
 
     private fun snapshotOf(call: Call): CallSnapshot {
@@ -256,26 +298,126 @@ class LephonoInCallService : InCallService() {
             ),
             connectTimeMillis = details?.connectTimeMillis ?: 0L,
             creationTimeMillis = details?.creationTimeMillis ?: 0L,
-            lineLabel = lineLabelFor(account),
-            accountHandle = account
+            lineLabel = lineInfoFor(account).label,
+            accountHandle = account,
+            lineColourArgb = lineInfoFor(account).colourArgb,
+            simSubId = lineInfoFor(account).subId,
+            contactLookupKey = contactInfoFor(number).lookupKey,
+            contactPhotoUri = contactInfoFor(number).photoUri,
+            contactName = contactInfoFor(number).name,
+            numberTypeLabel = contactInfoFor(number).typeLabel
         )
     }
 
-    private fun lineLabelFor(account: PhoneAccountHandle?): String {
-        if (account == null) return ""
+    private fun lineLabelFor(account: PhoneAccountHandle?): String =
+        lineInfoFor(account).label
+
+    /** Label + badge colour + subId for a call's account, resolved once per account. */
+    private fun lineInfoFor(account: PhoneAccountHandle?): LineInfo {
+        if (account == null) return LineInfo("", Lines.colourForSlot(-1), -1)
         val key = account.toString()
-        lineLabelCache[key]?.let { return it }
-        val label = try {
-            Lines.labelForHandle(applicationContext, account)
+        lineInfoCache[key]?.let { return it }
+        val info = try {
+            val subId = Lines.subIdForHandle(applicationContext, account)
+            val badge = if (subId >= 0) Lines.badge(applicationContext, subId) else null
+            LineInfo(
+                label = Lines.labelForHandle(applicationContext, account),
+                colourArgb = badge?.colourArgb ?: Lines.colourForSlot(-1),
+                subId = subId
+            )
         } catch (t: Throwable) {
-            ""
+            LineInfo("", Lines.colourForSlot(-1), -1)
         }
-        lineLabelCache[key] = label
-        return label
+        lineInfoCache[key] = info
+        lineLabelCache[key] = info.label
+        return info
     }
 
-    private fun launchInCallUi() {
+    /**
+     * Who [number] belongs to (lookup key for the per-contact call background,
+     * photo for the avatar, number type for the "Mobile" label), via PhoneLookup.
+     * Resolved once per number and cached; empty when unknown / no permission.
+     * PhoneLookup is index-backed, so the one-off query on the callback thread
+     * is cheap; every failure path returns empty rather than breaking the call.
+     */
+    private fun contactInfoFor(number: String): ContactInfo {
+        val empty = ContactInfo("", "", "", "")
+        val digits = com.lephono.bisto.core.Phones.digits(number)
+        if (digits.length < 3) return empty
+        contactInfoCache[digits]?.let { return it }
+        val info = try {
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                empty
+            } else {
+                val uri = Uri.withAppendedPath(
+                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)
+                )
+                val projection = arrayOf(
+                    ContactsContract.PhoneLookup.LOOKUP_KEY,
+                    ContactsContract.PhoneLookup.PHOTO_URI,
+                    ContactsContract.PhoneLookup.DISPLAY_NAME,
+                    ContactsContract.PhoneLookup.TYPE,
+                    ContactsContract.PhoneLookup.LABEL
+                )
+                contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        empty
+                    } else {
+                        val type = cursor.getInt(3)
+                        ContactInfo(
+                            lookupKey = cursor.getString(0).orEmpty(),
+                            photoUri = cursor.getString(1).orEmpty(),
+                            name = cursor.getString(2).orEmpty(),
+                            typeLabel = try {
+                                ContactsContract.CommonDataKinds.Phone
+                                    .getTypeLabel(resources, type, cursor.getString(4))
+                                    .toString()
+                            } catch (t: Throwable) {
+                                ""
+                            }
+                        )
+                    }
+                } ?: empty
+            }
+        } catch (t: Throwable) {
+            empty
+        }
+        contactInfoCache[digits] = info
+        return info
+    }
+
+    private fun launchInCallUi(forceFullScreen: Boolean = false) {
         try {
+            // Incoming style (unlocked only; lock screen is always FULL):
+            // TOP leaves the heads-up notification as the UI, SQUARE opens the
+            // centered card, FULL is the in-call activity as before.
+            if (!forceFullScreen && _snapshots.value.any { it.isRinging }) {
+                when (CallNotification.effectiveStyle(applicationContext)) {
+                    com.lephono.bisto.data.IncomingCallStyle.TOP -> {
+                        // Heads-up is the UI; if notifications are off it would
+                        // never appear, so fall through to the full screen.
+                        val nm = getSystemService(
+                            android.app.NotificationManager::class.java
+                        )
+                        if (nm?.areNotificationsEnabled() == true) return
+                    }
+                    com.lephono.bisto.data.IncomingCallStyle.SQUARE -> {
+                        try {
+                            startActivity(
+                                com.lephono.bisto.ui.IncomingSquareActivity
+                                    .intent(applicationContext)
+                            )
+                            return
+                        } catch (t: Throwable) {
+                            // Background-start refused the card: full screen
+                            // (via its full-screen intent) is the fallback.
+                        }
+                    }
+                    com.lephono.bisto.data.IncomingCallStyle.FULL -> Unit
+                }
+            }
             startActivity(inCallIntent(applicationContext))
         } catch (t: Throwable) {
             // Background-start restrictions: the full-screen notification is the
@@ -754,5 +896,279 @@ class LephonoInCallService : InCallService() {
         /** Dial a second number directly (optionally on a specific line). */
         fun addCall(context: Context, number: String, subId: Int? = null): Boolean =
             Dialer.place(context, number, subId = subId)
+
+        // ---- Change SIM (disconnect + auto-redial on the other line) ----------
+        //
+        // Android cannot move a live cellular call between SIMs, so "change SIM"
+        // ends this call and immediately redials the same number on the chosen
+        // subscription. The request is queued here (not in the activity, which
+        // finishes when the call drops) and fired by refresh() once Telecom
+        // reports no calls left.
+
+        private data class PendingRedial(
+            val appContext: Context,
+            val number: String,
+            val subId: Int,
+            val fromCallId: String,
+            val queuedAtMillis: Long
+        )
+
+        @Volatile
+        private var pendingRedial: PendingRedial? = null
+
+        private val redialHandler = Handler(Looper.getMainLooper())
+
+        /** True while a change-SIM redial is waiting for the old call to drop. */
+        fun hasPendingRedial(): Boolean = pendingRedial != null
+
+        fun cancelPendingRedial() {
+            pendingRedial = null
+        }
+
+        /**
+         * Queue [number] to be redialled on [targetSubId] once [fromCallId] (and
+         * any other call) has disconnected, then disconnect [fromCallId].
+         * Returns false when there is nothing sensible to redial.
+         */
+        fun requestSimChange(
+            context: Context,
+            fromCallId: String,
+            number: String,
+            targetSubId: Int
+        ): Boolean {
+            if (number.isBlank() || targetSubId < 0) return false
+            pendingRedial = PendingRedial(
+                appContext = context.applicationContext,
+                number = number,
+                subId = targetSubId,
+                fromCallId = fromCallId,
+                queuedAtMillis = System.currentTimeMillis()
+            )
+            val disconnected = disconnectById(fromCallId)
+            if (!disconnected) {
+                // The call would not drop; do not redial over a live call later.
+                pendingRedial = null
+                return false
+            }
+            // If Telecom already cleared the call, refresh() may have run before
+            // the queue was visible to it; check once more from here.
+            instance?.maybeRunPendingRedial()
+            return true
+        }
+
+        /** Path of the most recent finished mic recording, until the UI files it. */
+        @Volatile
+        var lastRecordingPath: String? = null
+            private set
+
+        @Volatile
+        var lastRecordingNumber: String = ""
+            private set
+
+        /** Take (and clear) the finished recording path + its call's number. */
+        fun consumeLastRecording(): Pair<String, String>? {
+            val path = lastRecordingPath ?: return null
+            lastRecordingPath = null
+            val number = lastRecordingNumber
+            lastRecordingNumber = ""
+            return path to number
+        }
+
+        private const val REDIAL_EXPIRY_MS = 45_000L
+        private const val REDIAL_DELAY_MS = 900L
+    }
+
+    /**
+     * Fire a queued change-SIM redial when the old call is gone. Called from
+     * [refresh]; a short delay lets the radio release the first call before the
+     * second is placed on the other SIM.
+     */
+    private fun maybeRunPendingRedial() {
+        val pending = pendingRedial ?: return
+        if (System.currentTimeMillis() - pending.queuedAtMillis > REDIAL_EXPIRY_MS) {
+            pendingRedial = null
+            return
+        }
+        val snaps = _snapshots.value
+        if (snaps.any { it.id == pending.fromCallId } || snaps.isNotEmpty()) return
+        pendingRedial = null
+        redialHandler.postDelayed({
+            try {
+                Dialer.place(pending.appContext, pending.number, subId = pending.subId)
+            } catch (t: Throwable) {
+            }
+        }, REDIAL_DELAY_MS)
+    }
+}
+
+/**
+ * Mic-side call recording, honestly labelled: since Android 10 a normal app
+ * cannot capture the far side of a cellular call, so this records the
+ * microphone (your voice, plus whatever the earpiece/speaker leaks into it)
+ * to an app-private WAV in `files/recordings/`. The UI must show that
+ * disclosure before starting; see InCallActivity.
+ *
+ * Every failure is swallowed into a null/false return: recording must never
+ * crash or disturb the call. Needs RECORD_AUDIO (runtime permission; the
+ * manifest entry is the integration slice's to add).
+ */
+object CallMicRecorder {
+
+    private const val SAMPLE_RATE = 16_000
+
+    @Volatile
+    var isRecording: Boolean = false
+        private set
+
+    @Volatile
+    var startedAtMillis: Long = 0L
+        private set
+
+    /** Number of the call being recorded (for filing the result afterwards). */
+    @Volatile
+    var lastNumber: String = ""
+        private set
+
+    private var recorder: AudioRecord? = null
+    private var thread: Thread? = null
+    private var outputFile: File? = null
+    @Volatile
+    private var stopRequested = false
+
+    /** Start recording; returns the file being written, or null on any failure. */
+    @Synchronized
+    fun start(context: Context, number: String): File? {
+        if (isRecording) return outputFile
+        return try {
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return null
+            }
+            val minBuffer = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuffer <= 0) return null
+            val dir = File(context.applicationContext.filesDir, "recordings")
+                .apply { mkdirs() }
+            val file = File(dir, "call_${System.currentTimeMillis()}.wav")
+            @Suppress("MissingPermission") // checked above
+            val audio = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, SAMPLE_RATE) // ~0.5s of 16-bit mono
+            )
+            if (audio.state != AudioRecord.STATE_INITIALIZED) {
+                try { audio.release() } catch (t: Throwable) {}
+                return null
+            }
+            recorder = audio
+            outputFile = file
+            lastNumber = number
+            stopRequested = false
+            audio.startRecording()
+            if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                cleanupLocked()
+                return null
+            }
+            isRecording = true
+            startedAtMillis = System.currentTimeMillis()
+            thread = Thread({ writeLoop(audio, file) }, "lephono-call-recorder")
+                .apply { isDaemon = true; start() }
+            file
+        } catch (t: Throwable) {
+            cleanupLocked()
+            null
+        }
+    }
+
+    /** Stop and finalise the WAV header; returns the finished file, or null. */
+    @Synchronized
+    fun stop(): File? {
+        if (!isRecording && recorder == null) return null
+        stopRequested = true
+        val audio = recorder
+        val file = outputFile
+        try { audio?.stop() } catch (t: Throwable) {}
+        try { thread?.join(1500) } catch (t: Throwable) {}
+        cleanupLocked()
+        isRecording = false
+        startedAtMillis = 0L
+        if (file == null || !file.isFile || file.length() <= WAV_HEADER_BYTES) {
+            try { file?.delete() } catch (t: Throwable) {}
+            return null
+        }
+        patchWavHeader(file)
+        return file
+    }
+
+    private fun cleanupLocked() {
+        try { recorder?.release() } catch (t: Throwable) {}
+        recorder = null
+        thread = null
+        outputFile = null
+        isRecording = false
+    }
+
+    private fun writeLoop(audio: AudioRecord, file: File) {
+        try {
+            FileOutputStream(file).use { out ->
+                out.write(ByteArray(WAV_HEADER_BYTES)) // patched on stop
+                val buffer = ByteArray(4096)
+                while (!stopRequested) {
+                    val read = try {
+                        audio.read(buffer, 0, buffer.size)
+                    } catch (t: Throwable) {
+                        -1
+                    }
+                    if (read > 0) {
+                        out.write(buffer, 0, read)
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // Disk full / IO error: keep whatever was written; stop() finalises it.
+        }
+    }
+
+    private const val WAV_HEADER_BYTES = 44
+
+    private fun patchWavHeader(file: File) {
+        try {
+            val dataBytes = (file.length() - WAV_HEADER_BYTES).coerceAtLeast(0)
+            RandomAccessFile(file, "rw").use { raf ->
+                raf.seek(0)
+                raf.writeBytes("RIFF")
+                raf.writeIntLe((36 + dataBytes).toInt())
+                raf.writeBytes("WAVE")
+                raf.writeBytes("fmt ")
+                raf.writeIntLe(16) // PCM fmt chunk
+                raf.writeShortLe(1) // PCM
+                raf.writeShortLe(1) // mono
+                raf.writeIntLe(SAMPLE_RATE)
+                raf.writeIntLe(SAMPLE_RATE * 2) // byte rate (16-bit mono)
+                raf.writeShortLe(2) // block align
+                raf.writeShortLe(16) // bits per sample
+                raf.writeBytes("data")
+                raf.writeIntLe(dataBytes.toInt())
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun RandomAccessFile.writeIntLe(value: Int) {
+        write(value and 0xFF)
+        write((value shr 8) and 0xFF)
+        write((value shr 16) and 0xFF)
+        write((value shr 24) and 0xFF)
+    }
+
+    private fun RandomAccessFile.writeShortLe(value: Int) {
+        write(value and 0xFF)
+        write((value shr 8) and 0xFF)
     }
 }

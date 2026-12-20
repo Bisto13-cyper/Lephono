@@ -71,13 +71,18 @@ class ContactsRepo(private val context: Context) {
             return Result(emptyList(), systemGroups)
         }
 
+        // Contacts with no phone row (name/email-only, as the add form now allows)
+        // must appear in the list exactly like phoned ones; the Phone query above
+        // alone made them invisible everywhere in Lephono.
+        readPhonelessContacts(builder)
+
         val collator = Collator.getInstance(Locale.getDefault())
         val contacts = builder.values.map { m ->
             Contact(
                 id = m.id,
                 lookupKey = m.lookupKey,
                 name = m.name.ifBlank { m.numbers.firstOrNull()?.number ?: "" },
-                numbers = m.numbers.distinctBy { it.normalized },
+                numbers = m.numbers.distinctBy { Triple(it.normalized, it.type, it.label) },
                 starred = m.starred,
                 photoUri = m.photoUri,
                 groupIds = membership[m.id] ?: emptyList(),
@@ -93,6 +98,41 @@ class ContactsRepo(private val context: Context) {
         membership.forEach { (_, gids) -> gids.forEach { counts[it] = (counts[it] ?: 0) + 1 } }
         val groups = systemGroups.map { g -> g.copy(count = counts[g.id] ?: 0) }
         return Result(contacts, groups)
+    }
+
+    /** Merge visible contacts that have no phone number into [builder]. */
+    private fun readPhonelessContacts(builder: LinkedHashMap<Long, MutableContact>) {
+        val projection = arrayOf(
+            ContactsContract.Contacts._ID,
+            ContactsContract.Contacts.LOOKUP_KEY,
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+            ContactsContract.Contacts.STARRED,
+            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI
+        )
+        try {
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                projection,
+                "${ContactsContract.Contacts.HAS_PHONE_NUMBER} = 0 AND " +
+                    "${ContactsContract.Contacts.IN_VISIBLE_GROUP} = 1",
+                null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    if (builder.containsKey(id)) continue
+                    val name = c.getString(2) ?: continue
+                    if (name.isBlank()) continue
+                    builder[id] = MutableContact(
+                        id = id,
+                        lookupKey = c.getString(1) ?: id.toString(),
+                        name = name,
+                        starred = c.getInt(3) == 1,
+                        photoUri = c.getString(4)
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+        }
     }
 
     private fun readSystemGroups(): List<Group> {

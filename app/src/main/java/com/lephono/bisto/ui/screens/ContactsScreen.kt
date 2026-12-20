@@ -6,6 +6,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -62,6 +67,11 @@ import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.Db
+import com.lephono.bisto.data.GroupImages
+import com.lephono.bisto.data.GroupsRepo
+import com.lephono.bisto.platform.Dialer
+import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.localizeDigits
@@ -93,12 +103,22 @@ fun ContactsScreen(
     var newName by remember { mutableStateOf("") }
     var newNumber by remember { mutableStateOf("") }
     var undo by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var confirmingBlockSelected by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<Group?>(null) }
+    var editGroupTitle by remember { mutableStateOf("") }
+    var editGroupImage by remember { mutableStateOf<String?>(null) }
+    var confirmingDeleteGroup by remember { mutableStateOf(false) }
+    var choosingCallFor by remember { mutableStateOf<Group?>(null) }
+    var choosingMessageFor by remember { mutableStateOf<Group?>(null) }
+    var memberNumberDraft by remember { mutableStateOf("") }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
     val systemGroups = model.systemGroups.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
+    val blockedNow = model.blocked.collectAsState().value
+    val myMembership = model.myMembership.collectAsState().value
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     val groupImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -110,6 +130,49 @@ fun ContactsScreen(
                 if (file != null) groupImage = file
             }
         }
+    }
+
+    // SAF pick for an existing group's photo: copied app-private by GroupImages,
+    // applied (and the old file deleted) when the edit dialog saves.
+    val editGroupImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val file = GroupImages.save(context, uri)
+                if (file != null) editGroupImage = file
+            }
+        }
+    }
+
+    fun startEditingGroup(group: Group) {
+        editingGroup = group
+        editGroupTitle = group.title
+        editGroupImage = group.image
+        confirmingDeleteGroup = false
+    }
+
+    /** Contact members + bare-number members of [group], for call/message actions. */
+    fun groupMembers(group: Group): Pair<List<Contact>, List<String>> {
+        val keys = if (group.system) {
+            contacts.filter { it.groupIds.contains(group.id) }.map { it.lookupKey }.toSet()
+        } else {
+            myMembership[group.id] ?: emptySet()
+        }
+        val members = contacts.filter { keys.contains(it.lookupKey) }
+        val numbers = keys.mapNotNull { GroupsRepo.numberFromKey(it) }.sorted()
+        return members to numbers
+    }
+
+    /** (label, number) for every reachable number in [group], primary first. */
+    fun groupNumbers(group: Group): List<Pair<String, String>> {
+        val (members, numbers) = groupMembers(group)
+        val out = ArrayList<Pair<String, String>>()
+        for (member in members) {
+            for (row in member.numbers) out.add(member.name to row.number)
+        }
+        for (number in numbers) out.add(number to number)
+        return out.distinctBy { Phones.normalize(it.second) }
     }
 
     val filtered = remember(query, contacts, groupFilter) {
@@ -155,6 +218,24 @@ fun ContactsScreen(
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
+                        // Block (or unblock) every number of the selected contacts:
+                        // long-press a contact, then Block. Same list as screening/SMS.
+                        val selectedNumbers = contacts
+                            .filter { selected.contains(it.lookupKey) }
+                            .flatMap { c -> c.numbers.map { it.number } }
+                        val allBlocked = selectedNumbers.isNotEmpty() &&
+                            selectedNumbers.all { blockedNow.contains(Phones.normalize(it)) }
+                        TextButton(
+                            enabled = selectedNumbers.isNotEmpty(),
+                            onClick = { confirmingBlockSelected = true }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (allBlocked) R.string.unblock_number
+                                    else R.string.block_number
+                                )
+                            )
+                        }
                         IconButton(onClick = { pickingGroup = true }) {
                             Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.add_to_group))
                         }
@@ -190,14 +271,15 @@ fun ContactsScreen(
             }
 
             if (groupsTab && openGroup != null) {
-                val open = openGroup!!
-                val membershipNow = model.myMembership.collectAsState().value
-                val memberKeys = if (open.system) {
-                    contacts.filter { it.groupIds.contains(open.id) }.map { it.lookupKey }.toSet()
-                } else {
-                    membershipNow[open.id] ?: emptySet()
-                }
-                val members = contacts.filter { memberKeys.contains(it.lookupKey) }
+                // Re-read the group from the flows so a rename / new photo shows
+                // immediately instead of the stale copy that was tapped.
+                val tapped = openGroup!!
+                val open = (myGroups + systemGroups).firstOrNull {
+                    it.id == tapped.id && it.system == tapped.system
+                } ?: tapped
+                val (members, numberMembers) = groupMembers(open)
+                val reachable = groupNumbers(open)
+                val memberCount = members.size + numberMembers.size
                 LazyColumn(Modifier.fillMaxSize()) {
                     item {
                         Row(
@@ -212,14 +294,79 @@ fun ContactsScreen(
                                     contentDescription = stringResource(R.string.back)
                                 )
                             }
+                            // Group photo in the header; tap (own groups) to change it.
+                            Box(
+                                Modifier.clickable(enabled = !open.system) {
+                                    startEditingGroup(open)
+                                }
+                            ) {
+                                PhotoAvatar(
+                                    photoUri = open.image,
+                                    initials = open.title.take(1),
+                                    colour = MaterialTheme.colorScheme.surfaceVariant,
+                                    size = 52
+                                )
+                            }
+                            Spacer(Modifier.size(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(open.title, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    localizeDigits(members.size.toString(), arabicDigits) + " " +
+                                    localizeDigits(memberCount.toString(), arabicDigits) + " " +
                                         stringResource(R.string.members),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            if (!open.system) {
+                                IconButton(onClick = { startEditingGroup(open) }) {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = stringResource(R.string.edit_group)
+                                    )
+                                }
+                            }
+                        }
+                        // Group call / message: first number, or choose; message all.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TextButton(
+                                enabled = reachable.isNotEmpty(),
+                                onClick = {
+                                    reachable.firstOrNull()?.let {
+                                        Dialer.place(context, it.second)
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Filled.Call, contentDescription = null)
+                                Spacer(Modifier.size(4.dp))
+                                Text(stringResource(R.string.call))
+                            }
+                            if (reachable.size > 1) {
+                                TextButton(onClick = { choosingCallFor = open }) {
+                                    Text(stringResource(R.string.call_ellipsis))
+                                }
+                            }
+                            TextButton(
+                                enabled = reachable.isNotEmpty(),
+                                onClick = {
+                                    sendGroupMessage(
+                                        context, reachable.map { it.second }
+                                    )
+                                }
+                            ) {
+                                Icon(Icons.Filled.Send, contentDescription = null)
+                                Spacer(Modifier.size(4.dp))
+                                Text(stringResource(R.string.message_action))
+                            }
+                            if (reachable.size > 1) {
+                                TextButton(onClick = { choosingMessageFor = open }) {
+                                    Text(stringResource(R.string.message_ellipsis))
+                                }
                             }
                             if (!open.system) {
                                 TextButton(onClick = { addingMembersTo = open }) {
@@ -228,7 +375,7 @@ fun ContactsScreen(
                             }
                         }
                     }
-                    if (members.isEmpty()) {
+                    if (members.isEmpty() && numberMembers.isEmpty()) {
                         item {
                             Text(
                                 stringResource(R.string.no_members),
@@ -263,6 +410,80 @@ fun ContactsScreen(
                                     )
                                 }
                             }
+                            c.primary?.let { p2 ->
+                                IconButton(onClick = { Dialer.place(context, p2.number) }) {
+                                    Icon(Icons.Filled.Call, contentDescription = null)
+                                }
+                                IconButton(onClick = { SmsCompose.open(context, p2.number) }) {
+                                    Icon(Icons.Filled.Send, contentDescription = null)
+                                }
+                            }
+                            if (!open.system) {
+                                IconButton(onClick = {
+                                    model.setMember(open.id, c.lookupKey, false)
+                                }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.remove_from_group)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(numberMembers, key = { "number:$it" }) { number ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PhotoAvatar(
+                                photoUri = null,
+                                initials = "#",
+                                colour = MaterialTheme.colorScheme.surfaceVariant,
+                                size = 44
+                            )
+                            Spacer(Modifier.size(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    localizeDigits(Phones.format(number), arabicDigits),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    stringResource(R.string.not_saved_contact),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { Dialer.place(context, number) }) {
+                                Icon(Icons.Filled.Call, contentDescription = null)
+                            }
+                            IconButton(onClick = { SmsCompose.open(context, number) }) {
+                                Icon(Icons.Filled.Send, contentDescription = null)
+                            }
+                            if (!open.system) {
+                                IconButton(onClick = {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        var db: Db? = null
+                                        try {
+                                            db = Db(context.applicationContext)
+                                            GroupsRepo(db).setMemberNumber(
+                                                open.id, number, false
+                                            )
+                                        } catch (t: Throwable) {
+                                        } finally {
+                                            try { db?.close() } catch (t: Throwable) {}
+                                        }
+                                        model.refreshLocal()
+                                    }
+                                }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.remove_from_group)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -282,7 +503,8 @@ fun ContactsScreen(
                             count = g.count,
                             image = g.image,
                             mine = mine,
-                            onClick = { openGroup = g }
+                            onClick = { openGroup = g },
+                            onLongClick = { if (mine) startEditingGroup(g) }
                         )
                     }
                 }
@@ -467,6 +689,71 @@ fun ContactsScreen(
             title = { Text(stringResource(R.string.add_members)) },
             text = {
                 Column {
+                    // Add a bare number that is not a saved contact.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = memberNumberDraft,
+                            onValueChange = { memberNumberDraft = it },
+                            label = { Text(stringResource(R.string.add_by_number)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            enabled = Phones.digits(memberNumberDraft).isNotEmpty(),
+                            onClick = {
+                                val number = memberNumberDraft.trim()
+                                memberNumberDraft = ""
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    var db: Db? = null
+                                    try {
+                                        db = Db(context.applicationContext)
+                                        GroupsRepo(db).setMemberNumber(
+                                            target.id, number, true
+                                        )
+                                    } catch (t: Throwable) {
+                                    } finally {
+                                        try { db?.close() } catch (t: Throwable) {}
+                                    }
+                                    model.refreshLocal()
+                                }
+                            }
+                        ) { Text(stringResource(R.string.add_members)) }
+                    }
+                    val numberMembersNow = current
+                        .mapNotNull { GroupsRepo.numberFromKey(it) }.sorted()
+                    numberMembersNow.forEach { number ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                localizeDigits(Phones.format(number), arabicDigits),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    var db: Db? = null
+                                    try {
+                                        db = Db(context.applicationContext)
+                                        GroupsRepo(db).setMemberNumber(
+                                            target.id, number, false
+                                        )
+                                    } catch (t: Throwable) {
+                                    } finally {
+                                        try { db?.close() } catch (t: Throwable) {}
+                                    }
+                                    model.refreshLocal()
+                                }
+                            }) {
+                                Icon(Icons.Filled.Close, contentDescription = null)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.size(8.dp))
                     OutlinedTextField(
                         value = memberDraft,
                         onValueChange = { memberDraft = it },
@@ -502,6 +789,242 @@ fun ContactsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { addingMembersTo = null; memberDraft = "" }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    if (confirmingBlockSelected) {
+        val chosen = contacts.filter { selected.contains(it.lookupKey) }
+        val numbers = chosen.flatMap { c -> c.numbers.map { it.number } }
+            .distinctBy { Phones.normalize(it) }
+        val allBlocked = numbers.isNotEmpty() &&
+            numbers.all { blockedNow.contains(Phones.normalize(it)) }
+        AlertDialog(
+            onDismissRequest = { confirmingBlockSelected = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (allBlocked) R.string.unblock_number else R.string.block_number
+                    )
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            if (allBlocked) R.string.unblock_again_body
+                            else R.string.blocked_body_long
+                        )
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    chosen.forEach { c ->
+                        Text(
+                            c.name + " · " + c.numbers.joinToString(", ") {
+                                Phones.format(it.number)
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    numbers.forEach { number ->
+                        if (allBlocked) model.unblock(number) else model.block(number)
+                    }
+                    selected = emptySet()
+                    confirmingBlockSelected = false
+                }) {
+                    Text(
+                        stringResource(
+                            if (allBlocked) R.string.unblock_number
+                            else R.string.block_number
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingBlockSelected = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    val editing = editingGroup
+    if (editing != null) {
+        AlertDialog(
+            onDismissRequest = { editingGroup = null },
+            title = { Text(stringResource(R.string.edit_group)) },
+            text = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PhotoAvatar(
+                            photoUri = editGroupImage,
+                            initials = editGroupTitle.take(1).ifBlank { "#" },
+                            colour = MaterialTheme.colorScheme.surfaceVariant,
+                            size = 56
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        Column {
+                            TextButton(onClick = {
+                                editGroupImageLauncher.launch("image/*")
+                            }) {
+                                Text(
+                                    if (editGroupImage == null) {
+                                        stringResource(R.string.pick_image)
+                                    } else {
+                                        stringResource(R.string.change_photo)
+                                    }
+                                )
+                            }
+                            if (editGroupImage != null) {
+                                TextButton(onClick = { editGroupImage = null }) {
+                                    Text(stringResource(R.string.remove_photo))
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = editGroupTitle,
+                        onValueChange = { editGroupTitle = it },
+                        label = { Text(stringResource(R.string.group_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    if (confirmingDeleteGroup) {
+                        Text(
+                            stringResource(R.string.delete_group_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Row {
+                            TextButton(onClick = {
+                                val group = editing
+                                editingGroup = null
+                                if (openGroup?.id == group.id) openGroup = null
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    var db: Db? = null
+                                    try {
+                                        db = Db(context.applicationContext)
+                                        GroupsRepo(db).delete(group.id)
+                                    } catch (t: Throwable) {
+                                    } finally {
+                                        try { db?.close() } catch (t: Throwable) {}
+                                    }
+                                    GroupImages.delete(context, group.image)
+                                    model.refreshLocal()
+                                }
+                            }) { Text(stringResource(R.string.delete)) }
+                            TextButton(onClick = { confirmingDeleteGroup = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                    } else {
+                        TextButton(onClick = { confirmingDeleteGroup = true }) {
+                            Text(
+                                stringResource(R.string.delete),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editGroupTitle.isNotBlank(),
+                    onClick = {
+                        val group = editing
+                        val title = editGroupTitle.trim()
+                        val image = editGroupImage
+                        editingGroup = null
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            var db: Db? = null
+                            try {
+                                db = Db(context.applicationContext)
+                                val repo = GroupsRepo(db)
+                                repo.rename(group.id, title)
+                                repo.setImage(group.id, image)
+                            } catch (t: Throwable) {
+                            } finally {
+                                try { db?.close() } catch (t: Throwable) {}
+                            }
+                            if (group.image != null && group.image != image) {
+                                GroupImages.delete(context, group.image)
+                            }
+                            model.refreshLocal()
+                        }
+                    }
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingGroup = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    val callChoice = choosingCallFor
+    if (callChoice != null) {
+        val options = groupNumbers(callChoice)
+        AlertDialog(
+            onDismissRequest = { choosingCallFor = null },
+            title = { Text(stringResource(R.string.call_from, callChoice.title)) },
+            text = {
+                Column {
+                    options.forEach { (label, number) ->
+                        TextButton(onClick = {
+                            choosingCallFor = null
+                            Dialer.place(context, number)
+                        }) {
+                            Text(
+                                if (label == number) Phones.format(number)
+                                else label + " · " + Phones.format(number)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { choosingCallFor = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    val messageChoice = choosingMessageFor
+    if (messageChoice != null) {
+        val options = groupNumbers(messageChoice)
+        AlertDialog(
+            onDismissRequest = { choosingMessageFor = null },
+            title = { Text(stringResource(R.string.message_person, messageChoice.title)) },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        choosingMessageFor = null
+                        sendGroupMessage(context, options.map { it.second })
+                    }) { Text(stringResource(R.string.message_all, options.size)) }
+                    options.forEach { (label, number) ->
+                        TextButton(onClick = {
+                            choosingMessageFor = null
+                            SmsCompose.open(context, number)
+                        }) {
+                            Text(
+                                if (label == number) Phones.format(number)
+                                else label + " · " + Phones.format(number)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { choosingMessageFor = null }) {
                     Text(stringResource(R.string.close))
                 }
             }
@@ -568,6 +1091,13 @@ fun ContactsScreen(
                     )
                     Spacer(Modifier.size(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        PhotoAvatar(
+                            photoUri = groupImage,
+                            initials = groupTitle.take(1).ifBlank { "#" },
+                            colour = MaterialTheme.colorScheme.surfaceVariant,
+                            size = 44
+                        )
+                        Spacer(Modifier.size(8.dp))
                         TextButton(onClick = { groupImageLauncher.launch("image/*") }) {
                             Text(stringResource(R.string.pick_image))
                         }
@@ -641,16 +1171,21 @@ fun colourFor(contact: Contact, styles: Map<String, com.lephono.bisto.core.Conta
     return ContactColours[Math.floorMod(index, ContactColours.size)]
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderCard(
     title: String,
     count: Int,
     image: String?,
     mine: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
 ) {
     androidx.compose.material3.Card(
-        onClick = onClick,
+        modifier = Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick
+        ),
         shape = RoundedCornerShape(18.dp),
         colors = androidx.compose.material3.CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
@@ -694,6 +1229,37 @@ private fun FolderCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+/**
+ * Group message: one compose screen addressed to every member number.
+ * A single number goes through SmsCompose like everywhere else; several use a
+ * smsto: URI with ';'-separated recipients, which the default messaging app
+ * (Lephono or the system one) opens as a group conversation.
+ */
+fun sendGroupMessage(context: android.content.Context, numbers: List<String>) {
+    val clean = numbers.map { number ->
+        val digits = Phones.digits(number)
+        if (number.trim().startsWith("+")) "+$digits" else digits
+    }.filter { it.isNotEmpty() }.distinct()
+    when {
+        clean.isEmpty() -> Unit
+        clean.size == 1 -> SmsCompose.open(context, clean.first())
+        else -> {
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_SENDTO,
+                android.net.Uri.parse("smsto:" + clean.joinToString(";"))
+            ).apply {
+                putExtra("sms_body", "")
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(intent)
+            } catch (t: Throwable) {
+                SmsCompose.open(context, clean.first())
+            }
         }
     }
 }

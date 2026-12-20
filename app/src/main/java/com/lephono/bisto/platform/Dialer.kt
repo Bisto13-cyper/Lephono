@@ -36,6 +36,14 @@ object Dialer {
         subId: Int? = null,
         speaker: Boolean = false
     ): Boolean {
+        // A USSD/MMI code must never reach the digit-stripping below: *100#
+        // would become a voice call to "100". The dialpad sends codes through
+        // Ussd.send itself; anything code-shaped that still arrives here (a
+        // dial-intent prefill, a saved code) goes to the system dialer, which
+        // can run it as USSD on the picked line.
+        if (com.lephono.bisto.core.Phones.isCode(number)) {
+            return Ussd.openInSystemDialer(context, number, subId)
+        }
         // tel: must carry digits only. A number straight from the provider has spaces and
         // dashes, and a space in a tel: URI makes the dialer refuse the intent, which is
         // what made the call button look dead.

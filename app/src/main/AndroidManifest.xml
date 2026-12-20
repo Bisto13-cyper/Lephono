@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Mic-side call recording only (Record button in a call): Android does
+         not let apps capture the other side; the UI says so before recording
+         and shows a banner while it runs. Runtime permission, asked then. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Required prerequisite for the phoneCall foreground-service type (Android 14+). -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <!-- In-call foreground service (phoneCall type) + full-screen incoming call.
@@ -28,8 +32,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Naming / picking a Bluetooth headset in the audio-route picker (API 31+). -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <!-- Deliberately NOT declared: MANAGE_OWN_CALLS (only for self-managed VoIP
-         ConnectionServices; Lephono places carrier calls through Telecom). -->
+    <!-- MANAGE_OWN_CALLS above is only the Android 14+ prerequisite for the
+         phoneCall foreground-service type; Lephono is not a self-managed VoIP
+         ConnectionService and places carrier calls through Telecom. -->
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
@@ -97,6 +102,18 @@
             android:showOnLockScreen="true"
             android:taskAffinity=""
             android:turnScreenOn="true" />
+
+        <!-- SQUARE incoming style: centered card, unlocked only (no
+             showOnLockScreen / turnScreenOn; lock screen uses InCallActivity).
+             Translucent so the card floats over the current app. -->
+        <activity
+            android:name=".ui.IncomingSquareActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name=".ui.SmsSendActivity"

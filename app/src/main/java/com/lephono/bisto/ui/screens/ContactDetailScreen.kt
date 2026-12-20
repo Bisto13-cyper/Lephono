@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
@@ -47,7 +48,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +62,7 @@ import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.PhoneRow
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactExtras
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.PhotoLoader
@@ -117,6 +122,38 @@ fun ContactDetailScreen(
                 if (jpeg != null) {
                     ContactExtras.setPhoto(context, contact.lookupKey, jpeg)
                     model.refreshContacts()
+                }
+            }
+        }
+    }
+
+    // Per-contact call-screen background (CallScreenPrefs, keyed by lookup key).
+    var callBgPath by remember(contact.lookupKey) {
+        mutableStateOf(CallScreenPrefs.contactBackgroundPath(context, contact.lookupKey))
+    }
+    var callBgPreview by remember(contact.lookupKey) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(callBgPath) {
+        callBgPreview = if (callBgPath == null) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                CallScreenPrefs.loadCenterCropBitmap(callBgPath, 720, 360)
+            }
+        }
+    }
+    val callBgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val path = CallScreenPrefs.importBackground(
+                    context, uri, contactKey = contact.lookupKey
+                )
+                if (path != null) {
+                    callBgPath = path
+                    saved = true
                 }
             }
         }
@@ -408,6 +445,54 @@ fun ContactDetailScreen(
                             label = { Text(line.label) }
                         )
                     }
+                }
+            }
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.call_background),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(
+                    if (callBgPath == null) R.string.call_background_contact_general
+                    else R.string.call_background_contact_own,
+                    contact.name
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            callBgPreview?.let { preview ->
+                Spacer(Modifier.size(10.dp))
+                Image(
+                    bitmap = preview.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .size(120.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { callBgLauncher.launch("image/*") }) {
+                    Text(
+                        stringResource(
+                            if (callBgPath == null) R.string.call_background_set
+                            else R.string.call_background_change
+                        )
+                    )
+                }
+                if (callBgPath != null) {
+                    TextButton(onClick = {
+                        CallScreenPrefs.removeContactBackground(context, contact.lookupKey)
+                        callBgPath = null
+                        saved = true
+                    }) { Text(stringResource(R.string.remove)) }
                 }
             }
         }

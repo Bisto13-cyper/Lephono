@@ -49,6 +49,7 @@ import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.Role
 import com.lephono.bisto.ui.LephonoTheme
 import com.lephono.bisto.ui.PermissionCard
+import com.lephono.bisto.ui.screens.BlockedScreen
 import com.lephono.bisto.ui.screens.CodesScreen
 import com.lephono.bisto.ui.screens.ContactDetailScreen
 import com.lephono.bisto.ui.screens.ContactEditScreen
@@ -132,6 +133,7 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
     var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     var addingContact by remember { mutableStateOf(false) }
     var showCodes by remember { mutableStateOf(false) }
+    var showBlocked by remember { mutableStateOf(false) }
     // Saveable so a language change (which recreates the activity) lands back
     // on the settings screen instead of dropping to the Phone tab.
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -198,9 +200,11 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
     }
 
     BackHandler(
-        enabled = openContact != null || openThread != null || showCodes || showSettings || addingContact
+        enabled = openContact != null || openThread != null || showCodes || showSettings ||
+            addingContact || showBlocked
     ) {
         when {
+            showBlocked -> showBlocked = false
             addingContact -> addingContact = false
             openContact != null -> openContact = null
             openThread != null -> openThread = null
@@ -230,13 +234,14 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                 Tab.values().forEach { t ->
                     NavigationBarItem(
                         selected = tab == t && openContact == null && openThread == null &&
-                            !showCodes && !showSettings,
+                            !showCodes && !showSettings && !showBlocked,
                         onClick = {
                             tab = t
                             openContact = null
                             openThread = null
                             showCodes = false
                             showSettings = false
+                            showBlocked = false
                         },
                         icon = {
                             // CallLog.Calls.MISSED_TYPE is 3 and isNew marks what the owner
@@ -279,6 +284,8 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                     onBack = { openThread = null }
                 )
 
+                showBlocked -> BlockedScreen(model = model, onBack = { showBlocked = false })
+
                 showCodes -> CodesScreen(model = model, onBack = { showCodes = false })
 
                 showSettings -> SettingsScreen(
@@ -297,6 +304,7 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                         if (intent != null) roleLauncher.launch(intent)
                         else Role.openDefaultApps(context)
                     },
+                    onOpenBlocked = { showBlocked = true },
                     onBack = { showSettings = false }
                 )
 
@@ -397,7 +405,8 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                             RecentScreen(
                                 model = model,
                                 onOpenCodes = { showCodes = true },
-                                onCall = { call(it) }
+                                onCall = { call(it) },
+                                onOpenBlocked = { showBlocked = true }
                             )
                         } else {
                             PermissionCard(

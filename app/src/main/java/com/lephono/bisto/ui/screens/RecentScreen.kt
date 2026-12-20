@@ -75,7 +75,9 @@ import java.util.Calendar
 fun RecentScreen(
     model: AppModel,
     onOpenCodes: () -> Unit,
-    onCall: (String) -> Unit
+    onCall: (String) -> Unit,
+    // Integration: wire to BlockedScreen. Null hides the entry point.
+    onOpenBlocked: (() -> Unit)? = null
 ) {
     var filter by rememberSaveable { mutableStateOf(0) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -241,6 +243,31 @@ fun RecentScreen(
                         onClick = { filter = 3 },
                         label = { Text(stringResource(R.string.filter_outgoing)) }
                     )
+                }
+            }
+            if (onOpenBlocked != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                    ) {
+                        // Blocked rows are hidden from this list, so this is the
+                        // way back to unblock / manual entry from Recent.
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenBlocked,
+                            label = {
+                                Text(
+                                    stringResource(R.string.blocked_list) +
+                                        if (blockedNow.isEmpty()) ""
+                                        else " (" + localizeDigits(
+                                            blockedNow.size.toString(), arabic
+                                        ) + ")"
+                                )
+                            }
+                        )
+                    }
                 }
             }
             item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }

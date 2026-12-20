@@ -1,6 +1,13 @@
 package com.lephono.bisto.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,18 +48,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.ui.toArabicDigits
-import com.lephono.bisto.platform.Dialer
+import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Ussd
 import androidx.compose.ui.res.stringResource
 
@@ -89,8 +103,101 @@ fun PhoneScreen(
     val contacts = model.contacts.collectAsState().value
     var number by rememberSaveable(initialNumber) { mutableStateOf(initialNumber) }
     val lines = model.lines.collectAsState().value
-    var selectedSubId by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Dialpad SIM choice, persisted across launches; null is Auto. A saved
+    // subId whose SIM is gone resolves to Auto (and is then cleared below,
+    // once the line list is known to be loaded rather than still empty).
+    var selectedSubId by rememberSaveable { mutableStateOf(model.prefs.dialpadSimSubId()) }
+    val effectiveSubId = Phones.resolveSimSelection(selectedSubId, lines.map { it.subId })
+    fun selectSim(subId: Int?) {
+        selectedSubId = subId
+        model.prefs.setDialpadSimSubId(subId)
+    }
+    LaunchedEffect(lines) {
+        if (lines.isNotEmpty() && selectedSubId != null && effectiveSubId == null) {
+            selectSim(null)
+        }
+    }
     var message by remember { mutableStateOf<String?>(null) }
+    var ussdDialog by remember { mutableStateOf<UssdDialog?>(null) }
+    // Bumped per request so a late answer cannot reopen a dismissed dialog.
+    var ussdSession by remember { mutableStateOf(0) }
+    var pendingUssd by remember { mutableStateOf<String?>(null) }
+
+    fun runUssd(code: String, originalCode: String, isReply: Boolean) {
+        ussdSession += 1
+        val session = ussdSession
+        ussdDialog = UssdDialog.Running(code, originalCode)
+        val onResult: (Ussd.Result) -> Unit = { result ->
+            if (session == ussdSession) {
+                ussdDialog = when (result) {
+                    is Ussd.Result.Response ->
+                        if (result.text.isBlank()) {
+                            UssdDialog.Failed(
+                                originalCode, context.getString(R.string.ussd_failed)
+                            )
+                        } else {
+                            UssdDialog.Response(originalCode, result.text)
+                        }
+                    is Ussd.Result.Failed -> UssdDialog.Failed(
+                        originalCode,
+                        when (result.failure) {
+                            Phones.UssdFailure.RETURN_FAILURE ->
+                                context.getString(R.string.ussd_rejected)
+                            Phones.UssdFailure.SERVICE_UNAVAILABLE ->
+                                context.getString(R.string.ussd_unavailable_line)
+                            Phones.UssdFailure.UNKNOWN ->
+                                context.getString(R.string.ussd_failed)
+                        }
+                    )
+                    Ussd.Result.TimedOut -> UssdDialog.Failed(
+                        originalCode, context.getString(R.string.ussd_timeout)
+                    )
+                    Ussd.Result.PermissionDenied -> UssdDialog.Failed(
+                        originalCode, context.getString(R.string.ussd_permission)
+                    )
+                    Ussd.Result.InvalidCode -> UssdDialog.Failed(
+                        originalCode, context.getString(R.string.ussd_incomplete)
+                    )
+                    Ussd.Result.Unavailable -> UssdDialog.Failed(
+                        originalCode, context.getString(R.string.ussd_failed)
+                    )
+                }
+            }
+        }
+        if (isReply) {
+            Ussd.sendReply(context, code, effectiveSubId, onResult)
+        } else {
+            Ussd.send(context, code, effectiveSubId, onResult)
+        }
+    }
+
+    // Same CALL_PHONE flow MainActivity uses for voice calls: ask once, then
+    // run the pending code either way (refusal lands in the failure dialog,
+    // whose system-dialer fallback needs no permission).
+    val ussdPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val code = pendingUssd
+        pendingUssd = null
+        if (code != null) {
+            if (granted) {
+                runUssd(code, code, isReply = false)
+            } else {
+                ussdDialog = UssdDialog.Failed(
+                    code, context.getString(R.string.ussd_permission)
+                )
+            }
+        }
+    }
+
+    fun startUssd(code: String) {
+        if (Ussd.hasCallPermission(context)) {
+            runUssd(code, code, isReply = false)
+        } else {
+            pendingUssd = code
+            ussdPermissionLauncher.launch(android.Manifest.permission.CALL_PHONE)
+        }
+    }
     var showDiag by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf(false) }
     val clipNumber = remember {
@@ -214,16 +321,46 @@ fun PhoneScreen(
             }
         }
 
-        Text(
-            text = if (useArabicDigits) toArabicDigits(Phones.format(number)) else Phones.format(number),
+        // Backspace lives beside the number now that the SIM selector owns
+        // the bottom row's end slot. Always rendered (disabled when empty)
+        // so the row height never jumps while typing.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            textAlign = TextAlign.Center,
-            fontSize = if (number.length > 12) 24.sp else 32.sp,
-            fontWeight = FontWeight.Light,
-            maxLines = 1
-        )
+                .padding(horizontal = 12.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = if (useArabicDigits) toArabicDigits(Phones.format(number))
+                else Phones.format(number),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 52.dp, vertical = 6.dp)
+                    .align(Alignment.Center),
+                textAlign = TextAlign.Center,
+                fontSize = if (number.length > 12) 24.sp else 32.sp,
+                fontWeight = FontWeight.Light,
+                maxLines = 1
+            )
+            IconButton(
+                onClick = { if (number.isNotEmpty()) number = number.dropLast(1) },
+                enabled = number.isNotEmpty(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .semantics {
+                        contentDescription = context.getString(R.string.delete_digit)
+                    }
+            ) {
+                Text(
+                    "⌫",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (number.isEmpty()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
 
         if (!pasted && number.isEmpty() && clipNumber != null) {
             Row(
@@ -252,26 +389,6 @@ fun PhoneScreen(
             )
         }
 
-        if (lines.size > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                androidx.compose.material3.FilterChip(
-                    selected = selectedSubId == null,
-                    onClick = { selectedSubId = null },
-                    label = { Text("SIM: Auto") }
-                )
-                lines.forEach { line ->
-                    androidx.compose.material3.FilterChip(
-                        selected = selectedSubId == line.subId,
-                        onClick = { selectedSubId = line.subId },
-                        label = { Text("SIM ${line.slot + 1} · " + line.label) }
-                    )
-                }
-            }
-        }
-
         DialpadGrid(
             keys = keys,
             useArabicDigits = useArabicDigits,
@@ -287,56 +404,88 @@ fun PhoneScreen(
             }
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(onClick = onOpenCodes) {
-                Icon(Icons.Filled.Lock, contentDescription = stringResource(R.string.important_codes))
-            }
-            Box(
+        // Bottom row: lock | call | SIM selector. Forced LTR like the grid,
+        // and the side slots carry equal weight so the call button stays
+        // centred whether or not the selector is shown (single SIM: hidden,
+        // the empty slot keeps the layout balanced).
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
                 modifier = Modifier
-                    .size(68.dp)
-                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                    .combinedClickable(
-                        onClick = {
-                            if (number.isBlank()) return@combinedClickable
-                            if (Phones.isCode(number)) {
-                                Ussd.send(context, number) { response ->
-                                    message = if (response.isNullOrBlank())
-                                        context.getString(R.string.ussd_failed)
-                                    else response
-                                }
-                            } else {
-                                onCallNumberOnLine(number, selectedSubId)
-                            }
-                        },
-                        onLongClick = {
-                            if (number.isNotEmpty()) {
-                                number = number.dropLast(1)
-                            }
-                        }
-                    ),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Filled.Call,
-                    contentDescription = stringResource(R.string.call),
-                    tint = MaterialTheme.colorScheme.onPrimary
-                )
-            }
-            IconButton(onClick = { if (number.isNotEmpty()) number = number.dropLast(1) }) {
-                Text(
-                    "⌫",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    IconButton(onClick = onOpenCodes) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = stringResource(R.string.important_codes)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .combinedClickable(
+                            onClick = {
+                                if (number.isBlank()) return@combinedClickable
+                                val code = Phones.ussdCode(number)
+                                when {
+                                    code != null -> startUssd(code)
+                                    Phones.isCode(number) -> {
+                                        // Half-typed code: never voice-dial its digits.
+                                        message =
+                                            context.getString(R.string.ussd_incomplete)
+                                    }
+                                    else -> onCallNumberOnLine(number, effectiveSubId)
+                                }
+                            },
+                            onLongClick = {
+                                if (number.isNotEmpty()) {
+                                    number = number.dropLast(1)
+                                }
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Call,
+                        contentDescription = stringResource(R.string.call),
+                        tint = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    if (lines.size > 1) {
+                        SimSelector(
+                            lines = lines,
+                            selectedSubId = effectiveSubId,
+                            defaultSubId = remember(lines) { Lines.defaultSubId(context) },
+                            onSelect = { selectSim(it) }
+                        )
+                    } else {
+                        Spacer(Modifier.size(width = 88.dp, height = 52.dp))
+                    }
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+
+    ussdDialog?.let { dialog ->
+        UssdDialogView(
+            dialog = dialog,
+            onDismiss = {
+                ussdSession += 1
+                ussdDialog = null
+            },
+            onReply = { reply -> runUssd(reply, dialog.originalCode, isReply = true) },
+            onOpenSystemDialer = {
+                ussdSession += 1
+                ussdDialog = null
+                Ussd.openInSystemDialer(context, dialog.originalCode, effectiveSubId)
+            }
+        )
     }
 }
 
@@ -500,4 +649,245 @@ private fun RoleLine(label: Int, ok: Boolean) {
         color = if (ok) MaterialTheme.colorScheme.onSurface
         else MaterialTheme.colorScheme.error
     )
+}
+
+/**
+ * The SIM selector beside the call button. Tap cycles Auto -> SIM 1 -> SIM 2
+ * (-> SIM 3 …) -> Auto; long-press opens a menu with each line's name and
+ * number. Only shown with more than one line; the caller keeps an empty
+ * slot of the same size otherwise so the call button stays centred.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SimSelector(
+    lines: List<LineInfo>,
+    selectedSubId: Int?,
+    defaultSubId: Int,
+    onSelect: (Int?) -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val selected = lines.firstOrNull { it.subId == selectedSubId }
+    val defaultLine = lines.firstOrNull { it.subId == defaultSubId }
+    // Line names themselves come from the subscription.
+    val autoLabel = stringResource(R.string.sim_auto)
+    val title = if (selected == null) autoLabel else Lines.shortLabelForSlot(selected.slot)
+    val selectorDesc = stringResource(R.string.sim_selector_desc, title)
+    val subtitle = selected?.label ?: defaultLine?.label ?: ""
+
+    Box {
+        Column(
+            modifier = Modifier
+                .width(88.dp)
+                .height(52.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(26.dp)
+                )
+                .combinedClickable(
+                    onClick = {
+                        onSelect(Phones.nextSimSelection(selectedSubId, lines.map { it.subId }))
+                    },
+                    onLongClick = { menuOpen = true }
+                )
+                .semantics {
+                    contentDescription = selectorDesc
+                }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .background(
+                            Color(Lines.colourForSlot(selected?.slot ?: -1)),
+                            CircleShape
+                        )
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1
+                )
+            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false }
+        ) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(autoLabel)
+                        if (defaultLine != null) {
+                            Text(
+                                Lines.shortLabelForSlot(defaultLine.slot) +
+                                    " · " + defaultLine.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                leadingIcon = {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .background(Color(Lines.colourForSlot(-1)), CircleShape)
+                    )
+                },
+                trailingIcon = { if (selected == null) Text("✓") },
+                onClick = {
+                    menuOpen = false
+                    onSelect(null)
+                }
+            )
+            lines.forEach { line ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                Lines.shortLabelForSlot(line.slot) + " · " + line.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (line.number.isNotBlank()) {
+                                Text(
+                                    Phones.format(line.number),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    leadingIcon = {
+                        Box(
+                            Modifier
+                                .size(10.dp)
+                                .background(Color(Lines.colourForSlot(line.slot)), CircleShape)
+                        )
+                    },
+                    trailingIcon = { if (selected?.subId == line.subId) Text("✓") },
+                    onClick = {
+                        menuOpen = false
+                        onSelect(line.subId)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** USSD progress / answer / failure, shown over the dialpad. */
+private sealed class UssdDialog {
+    /** The code the owner originally dialled; the fallback re-runs this one. */
+    abstract val originalCode: String
+
+    data class Running(val code: String, override val originalCode: String) : UssdDialog()
+    data class Response(override val originalCode: String, val text: String) : UssdDialog()
+    data class Failed(override val originalCode: String, val message: String) : UssdDialog()
+}
+
+@Composable
+private fun UssdDialogView(
+    dialog: UssdDialog,
+    onDismiss: () -> Unit,
+    onReply: (String) -> Unit,
+    onOpenSystemDialer: () -> Unit
+) {
+    when (dialog) {
+        is UssdDialog.Running -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.kind_ussd) + "  " + dialog.code) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(stringResource(R.string.ussd_running))
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+
+        is UssdDialog.Response -> {
+            var reply by remember(dialog.originalCode, dialog.text) { mutableStateOf("") }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.kind_ussd) + "  " + dialog.originalCode) },
+                text = {
+                    Column {
+                        Text(
+                            dialog.text,
+                            modifier = Modifier
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        // A menu answer goes out as a new single-shot request
+                        // (see Ussd.sendReply); the system-dialer button below
+                        // is the reliable path when a carrier will not take it.
+                        androidx.compose.material3.OutlinedTextField(
+                            value = reply,
+                            onValueChange = { reply = it },
+                            label = { Text(stringResource(R.string.reply)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        androidx.compose.material3.TextButton(onClick = onOpenSystemDialer) {
+                            Text(stringResource(R.string.open_system_dialer))
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = { onReply(reply.trim()) },
+                        enabled = reply.isNotBlank()
+                    ) {
+                        Text(stringResource(R.string.send))
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            )
+        }
+
+        is UssdDialog.Failed -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.kind_ussd) + "  " + dialog.originalCode) },
+            text = { Text(dialog.message) },
+            confirmButton = {
+                androidx.compose.material3.Button(onClick = onOpenSystemDialer) {
+                    Text(stringResource(R.string.open_system_dialer))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
 }

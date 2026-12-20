@@ -321,3 +321,96 @@ roles properly, without refusing or failing silently:
 Known limits: OEM builds may still refuse roles to third-party apps (the diagnostics card
 shows which requirement fails); conference merge/swap depend on carrier capability flags;
 visual voicemail needs carrier provisioning; in-call labels are English for now.
+
+## What is new in 1.7.0 — SIM/USSD, call screen, contacts & blocking
+
+- **SIM selector + USSD.** With more than one line, the dialpad shows a SIM
+  selector beside the call button (tap cycles Auto → SIM 1 → SIM 2 → Auto,
+  long-press lists each line's name/number; the choice is remembered and a
+  removed SIM falls back to Auto). A code like `*011#` runs as USSD on the
+  selected line through `TelephonyManager.sendUssdRequest` — it never becomes
+  a voice call or a call-log row. Carrier replies (including menus, with a
+  reply field), rejections, timeouts and permission problems each get their
+  own dialog, with an "Open in system dialer" fallback. Half-typed codes are
+  refused with an explanation instead of being dialled.
+- **Call-screen redesign.** Samsung-style in-call screen: full-screen
+  background photo under a dim/blur scrim (per-contact background from the
+  contact page wins over the general one in Phone settings → Call screen;
+  picked images are copied into app-private storage), status/avatar/name at
+  the top, Record/Mute/Bluetooth + Speaker/Keypad/More grid, and a
+  customisable end button (circle or pill, colour swatches or custom hex,
+  size, optional label, phone-down or X icon) with a live preview in
+  Settings. Grid buttons (Record/Bluetooth/More) can be hidden. Incoming
+  calls can present full-screen, as a top popup (heads-up notification with
+  Answer/Reject), or as a centred square card — while unlocked; the lock
+  screen always gets the full screen. Swipe right to answer, left to reject.
+  Change SIM mid-call ends the call and redials the same number on the other
+  SIM (a live call cannot move between SIMs, and the UI says so first).
+- **Mic-side call recording.** The Record button records the microphone only
+  (`RECORD_AUDIO`, asked at that moment, after a disclosure dialog): Android
+  does not let apps capture the other side of a call, so the recording may
+  contain only your voice. A banner stays visible while recording, and the
+  file is saved privately and noted on the call in Recents. Never secret.
+- **Contacts, groups, blocking.** Full new-contact form (name parts, multiple
+  phones/emails with types and custom labels, photo, company/job/address,
+  birthday, website, note, favourite, groups, and which account to save to —
+  the same account as your existing contacts by default, or device-only).
+  Groups get photos (set/change/remove in Edit group), add-by-number, and
+  group call/message that asks which member when there is more than one.
+  Blocked numbers get a real management screen (from Recent, Phone settings
+  → Call screen, or Recent settings): manual entry by number or SMS sender
+  ID, the list with dates and per-number unblock, and unblock-all. One list
+  drives call screening, SMS dropping, Recent hiding and dial refusal.
+- **Languages.** The new screens (in-call, USSD/SIM selector, blocked,
+  contact form, call-screen settings, screening settings, notification
+  actions/channels) are translated in English, العربية and Deutsch — 428
+  strings in each locale.
+
+### 1.7.0 checklist (device test)
+
+1. Install 1.7.0 (versionCode 8) over 1.6.0 — same signing key, data kept.
+   Settings → About shows 1.7.0.
+2. **USSD:** dial `*011#` (or your carrier's balance code) — the carrier
+   reply shows in a dialog, no call is placed, nothing lands in Recents.
+   Try a menu code and reply; try a half-typed code (`*011`) — it should
+   explain, not dial. Deny the call permission once and check the dialog's
+   "Open in system dialer" fallback.
+3. **SIM selector** (dual SIM): tap to cycle Auto/SIM 1/SIM 2, long-press for
+   the list; call and run a USSD code on each choice and confirm the line.
+   Kill and reopen Lephono — the choice is remembered. Mid-call, More →
+   Change SIM → confirm the end-and-redial lands on the other SIM.
+4. **Backgrounds:** Phone settings → Call screen → set a general background,
+   move Dim/Blur and watch the preview; call yourself and check the photo,
+   scrim and readability. Set a different background on one contact's page
+   and confirm that contact's calls use it and others use the general one.
+   Remove both — the gradient returns.
+5. **End button:** switch circle/pill, tap swatches, enter a custom hex
+   (and a bad one — it should refuse), resize, toggle the label, switch
+   phone-down/X; check the preview and a real call. Hide Record/Bluetooth/
+   More and confirm the grid shrinks.
+6. **Incoming styles:** pick Top popup, lock/unlock and call yourself —
+   unlocked shows the heads-up with Answer/Reject, locked shows the full
+   screen. Repeat with Square card (Answer hands over to the full in-call
+   screen; Reject ends it; Back dismisses the card but keeps ringing) and
+   Full screen. Swipe right/left on the full screen to answer/reject.
+7. **Recording:** in a call tap Record → read the disclosure → grant the
+   microphone permission; the red banner shows the timer and the
+   "may capture only your voice" note. End the call and find the recording
+   noted on it in Recents; play it back and confirm what was captured.
+8. **Groups photo:** Contacts → a group → Edit group → set a photo, save,
+   check it shows; change and remove it. Add a member by number; use group
+   Call/Message with several members.
+9. **Block:** Recent → Blocked numbers → add a number (and an SMS sender
+   ID), call/text yourself from it (rejected/dropped/hidden as the roles
+   allow), unblock it, then block two and Unblock all.
+10. **New contact:** add a contact with two phones (different types, one
+    custom label), an email, photo, company and a group; check it appears
+    in the system Contacts app under the account you picked (and that
+    "Device only" stays on the device). Switch the app language to العربية
+    and Deutsch and spot-check the in-call, blocked and settings screens.
+
+Known limits: USSD menu replies are a new single-shot request (some
+carriers will not take them — the system-dialer fallback is there for that);
+recording is microphone-side only and some phones block even that during
+calls; blur below Android 12 is a soft low-resolution approximation; the
+square/top incoming styles never replace the lock-screen full screen.

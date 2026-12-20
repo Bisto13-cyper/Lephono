@@ -23,7 +23,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lephono.bisto.R
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.platform.SmsSender
@@ -74,18 +76,18 @@ private fun ComposeScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("New message", style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.new_message), style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(
             value = address,
             onValueChange = { address = it },
-            label = { Text("To") },
+            label = { Text(stringResource(R.string.message_to)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
             value = body,
             onValueChange = { body = it },
-            label = { Text("Message") },
+            label = { Text(stringResource(R.string.message_body_label)) },
             minLines = 4,
             modifier = Modifier.fillMaxWidth()
         )
@@ -93,8 +95,8 @@ private fun ComposeScreen(
             Button(
                 onClick = { onSend(address.trim(), body.trim()) },
                 enabled = address.isNotBlank() && body.isNotBlank()
-            ) { Text("Send") }
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            ) { Text(stringResource(R.string.send)) }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
         }
         Spacer(Modifier.size(8.dp))
     }

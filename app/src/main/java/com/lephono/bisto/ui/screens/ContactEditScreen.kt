@@ -1,6 +1,13 @@
 package com.lephono.bisto.ui.screens
 
+import android.provider.ContactsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,33 +17,59 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
+import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.PhotoLoader
+import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.SectionCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * A full page for a new contact, not a two-field dialog: name, as many numbers as you
- * want, and it stays open until you save or leave.
+ * Add-new-contact, with the same fields an existing contact has on its detail /
+ * edit surface: photo, name parts, every number with its type/label, emails,
+ * birthday, links, company, address, notes, groups (Lephono's and the system's),
+ * favourite, colour, ring mode and default line. Saving goes through
+ * [ContactsWriter.addFull], so the contact lands in the same account/source as
+ * the existing contacts (shown, and changeable, under "Save to") with the same
+ * provider rows, and appears in list/detail identically — including when it has
+ * no phone number.
+ *
  */
 @Composable
 fun ContactEditScreen(
@@ -44,9 +77,124 @@ fun ContactEditScreen(
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf("") }
-    var numbers by remember { mutableStateOf(listOf("")) }
-    var saved by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    var givenName by remember { mutableStateOf("") }
+    var middleName by remember { mutableStateOf("") }
+    var familyName by remember { mutableStateOf("") }
+    var nickname by remember { mutableStateOf("") }
+    var phones by remember {
+        mutableStateOf(listOf(ContactsWriter.PhoneEntry("")))
+    }
+    var emails by remember {
+        mutableStateOf(listOf(ContactsWriter.EmailEntry("")))
+    }
+    var photoUri by remember { mutableStateOf<String?>(null) }
+    var photoJpeg by remember { mutableStateOf<ByteArray?>(null) }
+    var birthday by remember { mutableStateOf("") }
+    var website by remember { mutableStateOf("") }
+    var company by remember { mutableStateOf("") }
+    var jobTitle by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var starred by remember { mutableStateOf(false) }
+    var colour by remember { mutableStateOf(0) }
+    var ringMode by remember { mutableStateOf(ContactStyle.RING_DEFAULT) }
+    var lineSubId by remember { mutableStateOf(-1) }
+    var myGroupIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var systemGroupIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // null = auto (same source as existing contacts); set only when the owner picks.
+    var chosenAccount by remember {
+        mutableStateOf<ContactsWriter.ContactAccount?>(null)
+    }
+    var accounts by remember {
+        mutableStateOf<List<ContactsWriter.ContactAccount>>(emptyList())
+    }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val myGroups = model.myGroups.collectAsState().value
+    val systemGroups = model.systemGroups.collectAsState().value
+    val lines = model.lines.collectAsState().value
+
+    LaunchedEffect(Unit) {
+        accounts = withContext(Dispatchers.IO) { ContactsWriter.accounts(context) }
+    }
+
+    val photoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val jpeg = PhotoLoader.toJpeg(context, uri)
+                if (jpeg != null) {
+                    photoJpeg = jpeg
+                    photoUri = uri.toString()
+                }
+            }
+        }
+    }
+
+    val displayName = listOf(givenName, middleName, familyName)
+        .map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+    val canSave = !saving && (
+        displayName.isNotBlank() ||
+            phones.any { it.number.isNotBlank() } ||
+            emails.any { it.address.isNotBlank() }
+        )
+
+    val save: () -> Unit = {
+                    saving = true
+                    error = null
+                    val draft = ContactsWriter.NewContact(
+                        givenName = givenName,
+                        middleName = middleName,
+                        familyName = familyName,
+                        nickname = nickname,
+                        phones = phones,
+                        emails = emails,
+                        photoJpeg = photoJpeg,
+                        // The detail screen's note is the Lephono style note; the
+                        // provider Note row is written too so other apps see it.
+                        note = note,
+                        birthday = birthday,
+                        websites = listOf(website),
+                        company = company,
+                        jobTitle = jobTitle,
+                        address = address,
+                        starred = starred,
+                        systemGroupIds = systemGroupIds.toList(),
+                        account = chosenAccount
+                    )
+                    scope.launch {
+                        val created = withContext(Dispatchers.IO) {
+                            ContactsWriter.addFull(context, draft)
+                        }
+                        saving = false
+                        if (created == null) {
+                            error = context.getString(R.string.save_failed_permission)
+                        } else {
+                            val lookupKey = created.lookupKey
+                            if (lookupKey != null) {
+                                for (groupId in myGroupIds) {
+                                    model.setMember(groupId, lookupKey, true)
+                                }
+                                if (note.isNotBlank() || colour != 0 ||
+                                    ringMode != ContactStyle.RING_DEFAULT || lineSubId >= 0
+                                ) {
+                                    model.saveStyle(
+                                        ContactStyle(
+                                            lookupKey, colour, ringMode, lineSubId, note.trim()
+                                        )
+                                    )
+                                }
+                            }
+                            model.refreshContacts()
+                            model.refreshLocal()
+                            onDone()
+                        }
+                    }
+    }
 
     Column(
         Modifier
@@ -65,71 +213,432 @@ fun ContactEditScreen(
             }
             Text(
                 stringResource(R.string.add_contact),
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
             )
+            TextButton(enabled = canSave, onClick = save) {
+                Text(stringResource(R.string.save))
+            }
         }
 
+        // Photo, exactly like the detail header (tap to pick).
         Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.code_label)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            numbers.forEachIndexed { index, value ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = value,
-                        onValueChange = { v ->
-                            numbers = numbers.toMutableList().also { it[index] = v }
-                        },
-                        label = { Text(stringResource(R.string.code_value)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+            Box(Modifier.clickable { photoLauncher.launch("image/*") }) {
+                PhotoAvatar(
+                    photoUri = photoUri,
+                    initials = initialsOf(displayName),
+                    colour = ContactColours[Math.floorMod(colour, ContactColours.size)],
+                    size = 96
+                )
+            }
+            Row {
+                TextButton(onClick = { photoLauncher.launch("image/*") }) {
+                    Text(
+                        stringResource(
+                            if (photoJpeg == null) R.string.add_photo
+                            else R.string.change_photo
+                        )
                     )
-                    if (numbers.size > 1) {
-                        TextButton(onClick = {
-                            numbers = numbers.toMutableList().also { it.removeAt(index) }
-                        }) { Text(stringResource(R.string.delete)) }
+                }
+                if (photoJpeg != null) {
+                    TextButton(onClick = { photoJpeg = null; photoUri = null }) {
+                        Text(stringResource(R.string.delete))
                     }
                 }
             }
+        }
 
-            TextButton(onClick = { numbers = numbers + "" }) {
+        SectionCard {
+            Field(givenName, { givenName = it }, stringResource(R.string.first_name))
+            Field(middleName, { middleName = it }, stringResource(R.string.middle_name))
+            Field(familyName, { familyName = it }, stringResource(R.string.last_name))
+            Field(nickname, { nickname = it }, stringResource(R.string.nickname))
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.numbers),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            phones.forEachIndexed { index, phone ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = phone.number,
+                        onValueChange = { v ->
+                            phones = phones.toMutableList()
+                                .also { it[index] = phone.copy(number = v) }
+                        },
+                        label = { Text(stringResource(R.string.phone_label)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (phones.size > 1) {
+                        IconButton(onClick = {
+                            phones = phones.toMutableList().also { it.removeAt(index) }
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.delete))
+                        }
+                    }
+                }
+                TypeChips(
+                    options = PHONE_TYPES,
+                    selected = phone.type,
+                    onSelect = { type ->
+                        phones = phones.toMutableList()
+                            .also { it[index] = phone.copy(type = type) }
+                    }
+                )
+                if (phone.type == ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM) {
+                    Field(
+                        phone.label,
+                        { v ->
+                            phones = phones.toMutableList()
+                                .also { it[index] = phone.copy(label = v) }
+                        },
+                        stringResource(R.string.label_label)
+                    )
+                }
+            }
+            TextButton(onClick = { phones = phones + ContactsWriter.PhoneEntry("") }) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_number))
             }
+        }
 
-            Button(
-                onClick = {
-                    val clean = numbers.map { it.trim() }.filter { it.isNotBlank() }
-                    if (name.isNotBlank()) {
-                        ContactsWriter.add(context, name.trim(), clean.firstOrNull() ?: "")
-                        for (n in clean.drop(1)) {
-                            // the raw contact exists now; the next sync picks the extra numbers up
+        SectionCard {
+            Text(
+                stringResource(R.string.email_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            emails.forEachIndexed { index, email ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = email.address,
+                        onValueChange = { v ->
+                            emails = emails.toMutableList()
+                                .also { it[index] = email.copy(address = v) }
+                        },
+                        label = { Text(stringResource(R.string.email_label)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (emails.size > 1) {
+                        IconButton(onClick = {
+                            emails = emails.toMutableList().also { it.removeAt(index) }
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.delete))
                         }
-                        saved = true
-                        model.refreshContacts()
-                        onDone()
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(stringResource(R.string.save)) }
+                }
+                TypeChips(
+                    options = EMAIL_TYPES,
+                    selected = email.type,
+                    onSelect = { type ->
+                        emails = emails.toMutableList()
+                            .also { it[index] = email.copy(type = type) }
+                    }
+                )
+                if (email.type == ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM) {
+                    Field(
+                        email.label,
+                        { v ->
+                            emails = emails.toMutableList()
+                                .also { it[index] = email.copy(label = v) }
+                        },
+                        stringResource(R.string.label_label)
+                    )
+                }
+            }
+            TextButton(onClick = { emails = emails + ContactsWriter.EmailEntry("") }) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.add_email))
+            }
+        }
 
-            if (saved) {
+        SectionCard {
+            Field(birthday, { birthday = it }, stringResource(R.string.birthday) + " (YYYY-MM-DD)")
+            Field(website, { website = it }, stringResource(R.string.links))
+            Field(company, { company = it }, stringResource(R.string.company))
+            Field(jobTitle, { jobTitle = it }, stringResource(R.string.job_title))
+            Field(address, { address = it }, stringResource(R.string.address_label))
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                label = { Text(stringResource(R.string.notes)) },
+                minLines = 2
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    stringResource(R.string.saved),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    stringResource(R.string.favourite),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = starred, onCheckedChange = { starred = it })
+            }
+        }
+
+        if (myGroups.isNotEmpty() || systemGroups.isNotEmpty()) {
+            SectionCard {
+                Text(
+                    stringResource(R.string.groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    myGroups.forEach { g ->
+                        FilterChip(
+                            selected = myGroupIds.contains(g.id),
+                            onClick = {
+                                myGroupIds = if (myGroupIds.contains(g.id)) {
+                                    myGroupIds - g.id
+                                } else {
+                                    myGroupIds + g.id
+                                }
+                            },
+                            label = { Text(g.title) }
+                        )
+                    }
+                    systemGroups.forEach { g ->
+                        FilterChip(
+                            selected = systemGroupIds.contains(g.id),
+                            onClick = {
+                                systemGroupIds = if (systemGroupIds.contains(g.id)) {
+                                    systemGroupIds - g.id
+                                } else {
+                                    systemGroupIds + g.id
+                                }
+                            },
+                            label = { Text(g.title) }
+                        )
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.colour),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ContactColours.forEachIndexed { index, c ->
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(c, CircleShape)
+                            .clickable { colour = index },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (index == colour) Text("✓", color = Color(0xFFE8EAEF))
+                    }
+                }
+            }
+            Spacer(Modifier.size(14.dp))
+            Text(
+                stringResource(R.string.ring_mode),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = ringMode == ContactStyle.RING_DEFAULT,
+                    onClick = { ringMode = ContactStyle.RING_DEFAULT },
+                    label = { Text(stringResource(R.string.ring_default)) }
+                )
+                FilterChip(
+                    selected = ringMode == ContactStyle.RING_RING,
+                    onClick = { ringMode = ContactStyle.RING_RING },
+                    label = { Text(stringResource(R.string.ring_ring)) }
+                )
+                FilterChip(
+                    selected = ringMode == ContactStyle.RING_VIBRATE,
+                    onClick = { ringMode = ContactStyle.RING_VIBRATE },
+                    label = { Text(stringResource(R.string.ring_vibrate)) }
+                )
+                FilterChip(
+                    selected = ringMode == ContactStyle.RING_SILENT,
+                    onClick = { ringMode = ContactStyle.RING_SILENT },
+                    label = { Text(stringResource(R.string.ring_silent)) }
                 )
             }
-            Spacer(Modifier.size(24.dp))
+            if (lines.size > 1) {
+                Spacer(Modifier.size(14.dp))
+                Text(
+                    stringResource(R.string.default_line),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = lineSubId < 0,
+                        onClick = { lineSubId = -1 },
+                        label = { Text(stringResource(R.string.line_default)) }
+                    )
+                    lines.forEach { line ->
+                        FilterChip(
+                            selected = lineSubId == line.subId,
+                            onClick = { lineSubId = line.subId },
+                            label = { Text(line.label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.save_to),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(4.dp))
+            Text(
+                stringResource(R.string.save_to_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = chosenAccount == null,
+                    onClick = { chosenAccount = null },
+                    label = {
+                        Text(
+                            stringResource(
+                                R.string.auto_account,
+                                accounts.firstOrNull { !it.isLocal }?.label
+                                    ?.ifBlank { null }
+                                    ?: stringResource(R.string.device_only)
+                            )
+                        )
+                    }
+                )
+                accounts.forEach { account ->
+                    FilterChip(
+                        selected = chosenAccount == account,
+                        onClick = { chosenAccount = account },
+                        label = { Text(account.label.ifBlank { stringResource(R.string.device_only) }) }
+                    )
+                }
+                if (accounts.none { it.isLocal }) {
+                    val local = ContactsWriter.ContactAccount(null, null)
+                    FilterChip(
+                        selected = chosenAccount == local,
+                        onClick = { chosenAccount = local },
+                        label = { Text(stringResource(R.string.device_only)) }
+                    )
+                }
+            }
+        }
+
+        if (error != null) {
+            Text(
+                error ?: "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+        }
+
+        Button(
+            onClick = save,
+            enabled = canSave,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        ) {
+            Text(
+                if (saving) stringResource(R.string.saving) else stringResource(R.string.save)
+            )
+        }
+        Spacer(Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun Field(value: String, onChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun TypeChips(
+    options: List<Pair<Int, Int>>,
+    selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(
+        Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (type, label) ->
+            FilterChip(
+                selected = selected == type,
+                onClick = { onSelect(type) },
+                label = { Text(stringResource(label)) }
+            )
         }
     }
 }
+
+private fun initialsOf(name: String): String {
+    val parts = name.trim().split(" ").filter { it.isNotEmpty() }
+    return when {
+        parts.isEmpty() -> "+"
+        parts.size == 1 -> parts[0].take(1)
+        else -> parts[0].take(1) + parts[1].take(1)
+    }
+}
+
+private val PHONE_TYPES = listOf(
+    ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE to R.string.type_mobile,
+    ContactsContract.CommonDataKinds.Phone.TYPE_HOME to R.string.type_home,
+    ContactsContract.CommonDataKinds.Phone.TYPE_WORK to R.string.type_work,
+    ContactsContract.CommonDataKinds.Phone.TYPE_MAIN to R.string.type_main,
+    ContactsContract.CommonDataKinds.Phone.TYPE_FAX_WORK to R.string.type_fax,
+    ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM to R.string.type_custom
+)
+
+private val EMAIL_TYPES = listOf(
+    ContactsContract.CommonDataKinds.Email.TYPE_HOME to R.string.type_home,
+    ContactsContract.CommonDataKinds.Email.TYPE_WORK to R.string.type_work,
+    ContactsContract.CommonDataKinds.Email.TYPE_MOBILE to R.string.type_mobile,
+    ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM to R.string.type_custom
+)

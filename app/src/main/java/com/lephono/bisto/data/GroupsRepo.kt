@@ -3,6 +3,7 @@ package com.lephono.bisto.data
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.lephono.bisto.core.Group
+import com.lephono.bisto.core.Phones
 
 /** Lephono's own groups. The phone's groups are read from the provider and shown read-only. */
 class GroupsRepo(private val db: Db) {
@@ -35,6 +36,28 @@ class GroupsRepo(private val db: Db) {
             if (image != null) put("image", image)
         }
         return db.writableDatabase.insert("grp", null, values)
+    }
+
+    fun rename(id: Long, title: String): Boolean {
+        if (title.isBlank()) return false
+        val values = ContentValues().apply { put("title", title.trim()) }
+        return db.writableDatabase.update("grp", values, "id = ?", arrayOf(id.toString())) > 0
+    }
+
+    /** [image] is an app-private file:// URI from GroupImages, or null to clear it. */
+    fun setImage(id: Long, image: String?): Boolean {
+        val values = ContentValues()
+        if (image == null) values.putNull("image") else values.put("image", image)
+        return db.writableDatabase.update("grp", values, "id = ?", arrayOf(id.toString())) > 0
+    }
+
+    fun imageOf(id: Long): String? {
+        db.readableDatabase.rawQuery(
+            "SELECT image FROM grp WHERE id = ?", arrayOf(id.toString())
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) return c.getString(0)
+        }
+        return null
     }
 
     fun delete(id: Long) {
@@ -76,5 +99,37 @@ class GroupsRepo(private val db: Db) {
             }
         }
         return out
+    }
+
+    // ---- Members that are bare numbers (not saved contacts) -------------------
+    // grp_member is keyed by lookup_key; a number member uses a synthetic
+    // "number:<normalized>" key so no schema change is needed and existing
+    // membership reads keep working. The UI resolves such keys to a number row,
+    // and group call/message include them alongside contact members.
+
+    fun setMemberNumber(groupId: Long, number: String, member: Boolean) {
+        val key = numberKey(number) ?: return
+        setMember(groupId, key, member)
+    }
+
+    fun memberNumbers(groupId: Long): List<String> =
+        members(groupId).mapNotNull { numberFromKey(it) }.sorted()
+
+    companion object {
+        const val NUMBER_KEY_PREFIX = "number:"
+
+        /** Synthetic membership key for a bare [number], or null when it has no digits. */
+        fun numberKey(number: String): String? {
+            val normalized = Phones.normalize(number)
+            return if (Phones.digits(normalized).isEmpty()) null
+            else NUMBER_KEY_PREFIX + normalized
+        }
+
+        fun isNumberKey(key: String): Boolean = key.startsWith(NUMBER_KEY_PREFIX)
+
+        fun numberFromKey(key: String): String? =
+            if (isNumberKey(key)) key.removePrefix(NUMBER_KEY_PREFIX)
+                .takeIf { it.isNotBlank() }
+            else null
     }
 }

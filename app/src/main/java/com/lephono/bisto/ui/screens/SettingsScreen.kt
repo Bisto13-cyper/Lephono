@@ -2,18 +2,24 @@ package com.lephono.bisto.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -22,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +41,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -41,6 +50,10 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.AccentColor
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.data.CallScreenPrefs
+import com.lephono.bisto.ui.CallEndButton
+import com.lephono.bisto.ui.CallScreenBackground
+import com.lephono.bisto.ui.IncomingStylePreview
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.SettingsRow
 import kotlinx.coroutines.launch
@@ -52,7 +65,8 @@ fun SettingsScreen(
     onRequestRole: () -> Unit,
     onRequestSmsRole: () -> Unit,
     onBack: () -> Unit,
-    onRequestScreeningRole: () -> Unit = {}
+    onRequestScreeningRole: () -> Unit = {},
+    onOpenBlocked: () -> Unit = {}
 ) {
     val settings = model.settings.collectAsState().value
     val roleHeld = model.roleHeld.collectAsState().value
@@ -319,7 +333,7 @@ fun SettingsScreen(
                 )
             }
 
-            // Document-only: no recording, no stealth capture. See the body text.
+            // Mic-side recording only, confirmed + bannered. See the body text.
             SectionCard {
                 Text(
                     stringResource(R.string.recording_title),
@@ -333,23 +347,26 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            CallScreenSection(onOpenBlocked = onOpenBlocked)
         }
 
 
         if (section == "phone") {
             SectionCard {
-                Text("Call screening & spam blocking", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(stringResource(R.string.screening_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.size(6.dp))
                 val screeningActive = com.lephono.bisto.platform.Role.isCallScreeningActive(context)
                 Text(
-                    if (screeningActive) "Screening is active: blocked numbers are rejected before ringing."
-                    else "Grant the Caller ID & spam role (or the dialer role) so blocked/spam calls are stopped before ringing.",
+                    stringResource(
+                        if (screeningActive) R.string.screening_active
+                        else R.string.screening_inactive
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!screeningActive) {
                     Spacer(Modifier.size(8.dp))
-                    Button(onClick = onRequestScreeningRole) { Text("Request screening role") }
+                    Button(onClick = onRequestScreeningRole) { Text(stringResource(R.string.screening_request)) }
                 }
                 var screening by remember { mutableStateOf(com.lephono.bisto.platform.ScreeningPrefs.load(context)) }
                 fun saveScreening(cfg: com.lephono.bisto.platform.ScreeningConfig) {
@@ -361,27 +378,44 @@ fun SettingsScreen(
                     com.lephono.bisto.platform.ScreeningAction.SILENCE -> com.lephono.bisto.platform.ScreeningAction.REJECT
                     com.lephono.bisto.platform.ScreeningAction.REJECT -> com.lephono.bisto.platform.ScreeningAction.ALLOW
                 }
-                SettingsRow(title = "Screening enabled", trailing = {
+                SettingsRow(title = stringResource(R.string.screening_enabled), trailing = {
                     Switch(checked = screening.enabled, onCheckedChange = { saveScreening(screening.copy(enabled = it)) })
                 })
                 listOf(
-                    "Blocked numbers" to screening.blocklistAction,
-                    "Private / withheld" to screening.privateAction,
-                    "Unknown numbers" to screening.unknownAction,
-                    "Spam prefixes" to screening.spamAction,
-                    "International" to screening.internationalAction
+                    R.string.screening_blocked to screening.blocklistAction,
+                    R.string.screening_private to screening.privateAction,
+                    R.string.screening_unknown to screening.unknownAction,
+                    R.string.screening_spam_prefixes to screening.spamAction,
+                    R.string.screening_international to screening.internationalAction
                 ).forEach { (label, action) ->
-                    SettingsRow(title = label, trailing = {
+                    SettingsRow(title = stringResource(label), trailing = {
                         TextButton(onClick = {
                             val next = cycle(action)
                             saveScreening(when (label) {
-                                "Blocked numbers" -> screening.copy(blocklistAction = next)
-                                "Private / withheld" -> screening.copy(privateAction = next)
-                                "Unknown numbers" -> screening.copy(unknownAction = next)
-                                "Spam prefixes" -> screening.copy(spamAction = next)
+                                R.string.screening_blocked ->
+                                    screening.copy(blocklistAction = next)
+                                R.string.screening_private ->
+                                    screening.copy(privateAction = next)
+                                R.string.screening_unknown ->
+                                    screening.copy(unknownAction = next)
+                                R.string.screening_spam_prefixes ->
+                                    screening.copy(spamAction = next)
                                 else -> screening.copy(internationalAction = next)
                             })
-                        }) { Text(action.name) }
+                        }) {
+                            Text(
+                                stringResource(
+                                    when (action) {
+                                        com.lephono.bisto.platform.ScreeningAction.ALLOW ->
+                                            R.string.screening_action_allow
+                                        com.lephono.bisto.platform.ScreeningAction.SILENCE ->
+                                            R.string.screening_action_silence
+                                        com.lephono.bisto.platform.ScreeningAction.REJECT ->
+                                            R.string.screening_action_reject
+                                    }
+                                )
+                            )
+                        }
                     })
                 }
                 var prefixes by remember { mutableStateOf(screening.spamPrefixes.joinToString(", ")) }
@@ -389,22 +423,22 @@ fun SettingsScreen(
                     value = prefixes,
                     onValueChange = { prefixes = it },
                     singleLine = true,
-                    label = { Text("Spam prefixes, comma separated") },
+                    label = { Text(stringResource(R.string.screening_prefixes_label)) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 TextButton(onClick = {
                     saveScreening(screening.copy(spamPrefixes = prefixes.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()))
-                }) { Text("Save prefixes") }
+                }) { Text(stringResource(R.string.screening_save_prefixes)) }
                 val log = com.lephono.bisto.platform.ScreeningPrefs.log(context)
                 if (log.isNotEmpty()) {
                     Spacer(Modifier.size(6.dp))
-                    Text("Recent screening", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.screening_recent), style = MaterialTheme.typography.bodyMedium)
                     log.take(10).forEach { e ->
-                        Text("${e.number.ifBlank { "private" }} · ${e.action} · ${e.reason}",
+                        Text("${e.number.ifBlank { stringResource(R.string.screening_private_short) }} · ${e.action} · ${e.reason}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text("Clear log") }
+                    TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text(stringResource(R.string.screening_clear_log)) }
                 }
             }
         }
@@ -480,6 +514,10 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = onOpenBlocked) {
+                    Text(stringResource(R.string.blocked_open))
                 }
             }
             SectionCard {
@@ -787,7 +825,14 @@ fun SettingsScreen(
             )
             Spacer(Modifier.size(6.dp))
             Text(
-                text = stringResource(R.string.version) + " 1.1.0",
+                text = stringResource(R.string.version) + " " + remember {
+                    try {
+                        context.packageManager
+                            .getPackageInfo(context.packageName, 0).versionName ?: ""
+                    } catch (t: Throwable) {
+                        ""
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -795,6 +840,405 @@ fun SettingsScreen(
         Spacer(Modifier.size(30.dp))
     }
 }
+
+/**
+ * Call-screen customisation (1.7.0): general background + dim/blur, the end
+ * button's shape/colour/size/label/icon with a live preview, grid-button
+ * visibility, the incoming-call style picker with preview, and the way into
+ * blocked-numbers management. State lives in [CallScreenPrefs] / [Prefs],
+ * written through on every change so the next call already uses it.
+ */
+@Composable
+private fun CallScreenSection(onOpenBlocked: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var config by remember { mutableStateOf(CallScreenPrefs.load(context)) }
+    var incomingStyle by remember {
+        mutableStateOf(com.lephono.bisto.data.Prefs(context).incomingStyle())
+    }
+    var bgError by remember { mutableStateOf(false) }
+
+    fun update(next: CallScreenPrefs.Config) {
+        config = next
+        CallScreenPrefs.save(context, next)
+    }
+
+    val bgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val path = CallScreenPrefs.importBackground(context, uri)
+                if (path == null) {
+                    bgError = true
+                } else {
+                    bgError = false
+                    config = CallScreenPrefs.load(context)
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        Text(
+            stringResource(R.string.call_screen),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.call_screen_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(12.dp))
+
+        // Live preview: the real background + end button over it.
+        Text(
+            stringResource(R.string.preview_label),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .clip(RoundedCornerShape(18.dp))
+        ) {
+            CallScreenBackground(contactKey = null, config = config) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        stringResource(R.string.sample_caller),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    Text(
+                        stringResource(R.string.incoming_call),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    CallEndButton(
+                        config = config,
+                        label = stringResource(R.string.end_call),
+                        onClick = {}
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+
+        // General background pick / remove.
+        Text(
+            stringResource(R.string.call_background_general),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (config.generalBackgroundPath == null) {
+            Text(
+                stringResource(R.string.call_background_none),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { bgLauncher.launch(arrayOf("image/*")) }) {
+                Text(
+                    stringResource(
+                        if (config.generalBackgroundPath == null) {
+                            R.string.call_background_set
+                        } else {
+                            R.string.call_background_change
+                        }
+                    )
+                )
+            }
+            if (config.generalBackgroundPath != null) {
+                TextButton(onClick = {
+                    CallScreenPrefs.removeGeneralBackground(context)
+                    config = CallScreenPrefs.load(context)
+                }) { Text(stringResource(R.string.remove)) }
+            }
+        }
+        if (bgError) {
+            Spacer(Modifier.size(4.dp))
+            Text(
+                stringResource(R.string.call_background_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        Spacer(Modifier.size(10.dp))
+
+        // Dim + blur.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.call_dim),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                stringResource(
+                    R.string.call_percent, (config.dim / 0.8f * 100).toInt()
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Slider(
+            value = config.dim,
+            onValueChange = { update(config.copy(dim = it)) },
+            valueRange = 0f..0.8f
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.call_blur),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                stringResource(
+                    R.string.call_percent,
+                    (config.blurRadiusDp / CallScreenPrefs.MAX_BLUR_DP * 100).toInt()
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Slider(
+            value = config.blurRadiusDp,
+            onValueChange = { update(config.copy(blurRadiusDp = it)) },
+            valueRange = 0f..CallScreenPrefs.MAX_BLUR_DP
+        )
+        Spacer(Modifier.size(8.dp))
+
+        // End button: shape, colour swatches + custom hex, size, label, icon.
+        Text(
+            stringResource(R.string.end_button),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.end_style),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = config.endStyle == CallScreenPrefs.EndButtonStyle.CIRCLE,
+                onClick = {
+                    update(config.copy(endStyle = CallScreenPrefs.EndButtonStyle.CIRCLE))
+                },
+                label = { Text(stringResource(R.string.end_style_circle)) }
+            )
+            FilterChip(
+                selected = config.endStyle == CallScreenPrefs.EndButtonStyle.PILL,
+                onClick = {
+                    update(config.copy(endStyle = CallScreenPrefs.EndButtonStyle.PILL))
+                },
+                label = { Text(stringResource(R.string.end_style_pill)) }
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.end_colour),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            END_COLOUR_SWATCHES.forEach { hex ->
+                val selected = config.endColorHex.equals(hex, ignoreCase = true)
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(CallScreenPrefs.parseColorHex(hex)))
+                        .border(
+                            width = if (selected) 3.dp else 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = CircleShape
+                        )
+                        .clickable { update(config.copy(endColorHex = hex)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        var hexText by remember(config.endColorHex) { mutableStateOf(config.endColorHex) }
+        var hexError by remember { mutableStateOf(false) }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            androidx.compose.material3.OutlinedTextField(
+                value = hexText,
+                onValueChange = { hexText = it; hexError = false },
+                singleLine = true,
+                isError = hexError,
+                modifier = Modifier.weight(1f),
+                label = { Text(stringResource(R.string.end_colour_custom)) },
+                placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
+            )
+            Button(onClick = {
+                if (CallScreenPrefs.parseColorHexOrNull(hexText) == null) {
+                    hexError = true
+                } else {
+                    update(config.copy(endColorHex = hexText.trim()))
+                }
+            }) { Text(stringResource(R.string.accent_apply)) }
+        }
+        if (hexError) {
+            Text(
+                stringResource(R.string.accent_invalid),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.end_size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                stringResource(R.string.end_size_dp, config.endSizeDp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Slider(
+            value = config.endSizeDp.toFloat(),
+            onValueChange = { update(config.copy(endSizeDp = it.toInt())) },
+            valueRange = CallScreenPrefs.MIN_END_SIZE_DP.toFloat()..
+                CallScreenPrefs.MAX_END_SIZE_DP.toFloat(),
+            steps = (CallScreenPrefs.MAX_END_SIZE_DP -
+                CallScreenPrefs.MIN_END_SIZE_DP) / 4 - 1
+        )
+        SettingsRow(
+            title = stringResource(R.string.end_show_label),
+            trailing = {
+                Switch(
+                    checked = config.endShowLabel,
+                    onCheckedChange = { update(config.copy(endShowLabel = it)) }
+                )
+            }
+        )
+        Text(
+            stringResource(R.string.end_icon),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = config.endIcon == CallScreenPrefs.EndButtonIcon.PHONE_DOWN,
+                onClick = {
+                    update(config.copy(endIcon = CallScreenPrefs.EndButtonIcon.PHONE_DOWN))
+                },
+                label = { Text(stringResource(R.string.end_icon_phone)) }
+            )
+            FilterChip(
+                selected = config.endIcon == CallScreenPrefs.EndButtonIcon.X,
+                onClick = {
+                    update(config.copy(endIcon = CallScreenPrefs.EndButtonIcon.X))
+                },
+                label = { Text(stringResource(R.string.end_icon_x)) }
+            )
+        }
+        Spacer(Modifier.size(10.dp))
+
+        // Grid-button visibility.
+        Text(
+            stringResource(R.string.call_buttons),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        SettingsRow(
+            title = stringResource(R.string.show_record_button),
+            trailing = {
+                Switch(
+                    checked = config.showRecord,
+                    onCheckedChange = { update(config.copy(showRecord = it)) }
+                )
+            }
+        )
+        SettingsRow(
+            title = stringResource(R.string.show_bluetooth_button),
+            trailing = {
+                Switch(
+                    checked = config.showBluetooth,
+                    onCheckedChange = { update(config.copy(showBluetooth = it)) }
+                )
+            }
+        )
+        SettingsRow(
+            title = stringResource(R.string.show_more_button),
+            trailing = {
+                Switch(
+                    checked = config.showMore,
+                    onCheckedChange = { update(config.copy(showMore = it)) }
+                )
+            }
+        )
+        Spacer(Modifier.size(8.dp))
+
+        // Incoming-call style picker + preview.
+        Text(
+            stringResource(R.string.incoming_style),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            stringResource(R.string.incoming_style_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                com.lephono.bisto.data.IncomingCallStyle.FULL to R.string.incoming_full,
+                com.lephono.bisto.data.IncomingCallStyle.TOP to R.string.incoming_top,
+                com.lephono.bisto.data.IncomingCallStyle.SQUARE to R.string.incoming_square
+            ).forEach { (style, label) ->
+                FilterChip(
+                    selected = incomingStyle == style,
+                    onClick = {
+                        incomingStyle = style
+                        com.lephono.bisto.data.Prefs(context).setIncomingStyle(style)
+                    },
+                    label = { Text(stringResource(label)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        IncomingStylePreview(style = incomingStyle)
+        Spacer(Modifier.size(12.dp))
+
+        Button(onClick = onOpenBlocked) {
+            Text(stringResource(R.string.blocked_open))
+        }
+    }
+}
+
+private val END_COLOUR_SWATCHES = listOf(
+    "#E53935", "#FB8C00", "#D81B60", "#8E24AA",
+    "#1E88E5", "#00897B", "#43A047", "#37474F"
+)
 
 @Composable
 private fun themeName(key: String): String = when (key) {
