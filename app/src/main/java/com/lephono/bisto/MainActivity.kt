@@ -120,6 +120,7 @@ private fun AppRoot(model: AppModel) {
     fun granted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+    val missedNew = model.calls.collectAsState().value.count { it.type == 3 && it.isNew }
     val roleHeld = model.roleHeld.collectAsState().value
     val roleAvailable = model.roleAvailable.collectAsState().value
 
@@ -138,6 +139,12 @@ private fun AppRoot(model: AppModel) {
     }
 
     fun call(number: String) {
+        if (model.isBlocked(number)) {
+            android.widget.Toast.makeText(
+                context, R.string.blocked_number, android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
@@ -189,7 +196,21 @@ private fun AppRoot(model: AppModel) {
                             showCodes = false
                             showSettings = false
                         },
-                        icon = { Icon(t.icon, contentDescription = null) },
+                        icon = {
+                            // CallLog.Calls.MISSED_TYPE is 3 and isNew marks what the owner
+                            // has not opened yet, so the badge counts exactly that.
+                            if (t == Tab.Recent && missedNew > 0) {
+                                androidx.compose.material3.BadgedBox(
+                                    badge = {
+                                        androidx.compose.material3.Badge {
+                                            Text(missedNew.toString())
+                                        }
+                                    }
+                                ) { Icon(t.icon, contentDescription = null) }
+                            } else {
+                                Icon(t.icon, contentDescription = null)
+                            }
+                        },
                         label = { Text(stringResource(t.label)) }
                     )
                 }
@@ -272,7 +293,10 @@ private fun AppRoot(model: AppModel) {
                                 if (intent != null) roleLauncher.launch(intent)
                                 else Role.openDefaultApps(context)
                             },
-                            onOpenRoleSettings = { Role.openDefaultApps(context) }
+                            onOpenRoleSettings = { Role.openDefaultApps(context) },
+                            favourites = model.contacts.collectAsState().value.filter { it.starred }.take(10),
+                            speedDial = settings.speedDial,
+                            voicemail = model.voicemailNumber
                         )
 
                         Tab.Contacts -> if (contactsGranted) {

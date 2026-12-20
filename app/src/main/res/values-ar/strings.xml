@@ -211,4 +211,15 @@
     <string name="settings_messages_groups">جروپات الرسايل</string>
     <string name="share_contact">مشاركة</string>
     <string name="favourite">مفضّل</string>
+    <string name="blocked_number">الرقم ده محظور. شيل الحظر الأول.</string>
+    <string name="paste_number">الصق الرقم المنسوخ</string>
+    <string name="speed_dial_unset">مفيش اختصار على %1$s. ظبطه من إعدادات التاب.</string>
+    <string name="speed_dial">الاتصال السريع</string>
+    <string name="speed_dial_body">اضغط مطوّل على رقم في الكيبورد يتصل بالرقم بتاعه. ١ هو رقم الفويس ميل.</string>
+    <string name="block_number">احظر</string>
+    <string name="unblock_number">شيل الحظر</string>
+    <string name="blocked_list">الأرقام المحظورة</string>
+    <string name="blocked_body">الأرقام المحظورة بتختفي من Recent وبتترفض لو حاولت تتصل. منعها من الرنين محتاج دور التليفون، والنسخة دي مش واخداه.</string>
+    <string name="blocked_count">%1$s محظور</string>
+    <string name="no_blocked">مفيش أرقام محظورة.</string>
 </resources>

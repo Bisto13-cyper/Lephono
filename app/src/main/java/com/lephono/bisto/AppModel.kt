@@ -46,6 +46,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val contactsRepo = ContactsRepo(app)
     private val callsRepo = CallLogRepo(app)
     private val smsRepo = SmsRepo(app)
+    private val blockRepo = com.lephono.bisto.data.BlocklistRepo(db)
 
     val contacts = MutableStateFlow<List<Contact>>(emptyList())
     val systemGroups = MutableStateFlow<List<Group>>(emptyList())
@@ -53,6 +54,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val styles = MutableStateFlow<Map<String, ContactStyle>>(emptyMap())
     val myMembership = MutableStateFlow<Map<Long, Set<String>>>(emptyMap())
     val calls = MutableStateFlow<List<CallRow>>(emptyList())
+    val blocked = MutableStateFlow<Set<String>>(emptySet())
     val threads = MutableStateFlow<List<SmsThread>>(emptyList())
     val codes = MutableStateFlow<List<CodeEntry>>(emptyList())
     val lines = MutableStateFlow<List<LineInfo>>(emptyList())
@@ -91,11 +93,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val g = groupsRepo.all()
             val c = codesRepo.all()
             val m = groupsRepo.membership()
+            val b = blockRepo.all()
             withContext(Dispatchers.Main) {
                 styles.value = s
                 myGroups.value = g
                 codes.value = c
                 myMembership.value = m
+                blocked.value = b
             }
         }
     }
@@ -173,6 +177,31 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             stylesRepo.put(style)
             val s = stylesRepo.all()
             withContext(Dispatchers.Main) { styles.value = s }
+        }
+    }
+
+    /**
+     * Speed dial 1 is the voicemail slot, the way stock dialers do it, but the number is
+     * the owner's to set: the carrier voicemail getter is not usable on every API level.
+     */
+    val voicemailNumber: String?
+        get() = settings.value.speedDial["1"]
+
+    fun isBlocked(number: String): Boolean = blocked.value.contains(Phones.normalize(number))
+
+    fun block(number: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            blockRepo.add(number)
+            val b = blockRepo.all()
+            withContext(Dispatchers.Main) { blocked.value = b }
+        }
+    }
+
+    fun unblock(number: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            blockRepo.remove(number)
+            val b = blockRepo.all()
+            withContext(Dispatchers.Main) { blocked.value = b }
         }
     }
 

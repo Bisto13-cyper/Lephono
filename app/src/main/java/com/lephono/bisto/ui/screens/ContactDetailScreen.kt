@@ -98,6 +98,7 @@ fun ContactDetailScreen(
     val myGroups = model.myGroups.collectAsState().value
     val membership = model.myMembership.collectAsState().value
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
+    val blockedNow = model.blocked.collectAsState().value
 
     LaunchedEffect(contact.id) {
         extras = ContactExtras.load(context, contact.id)
@@ -224,6 +225,21 @@ fun ContactDetailScreen(
                 onClick = { contact.primary?.let { Share.telegram(context, it.number) } },
                 label = { Text("Telegram") }
             )
+            contact.primary?.let { p ->
+                val isBlocked = blockedNow.contains(p.normalized)
+                AssistChip(
+                    onClick = {
+                        if (isBlocked) model.unblock(p.number) else model.block(p.number)
+                    },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (isBlocked) R.string.unblock_number else R.string.block_number
+                            )
+                        )
+                    }
+                )
+            }
             if (contact.starred) {
                 AssistChip(
                     onClick = { },

@@ -12,7 +12,8 @@ data class Settings(
     val showGroups: Boolean = true,
     val favouritesFirst: Boolean = true,
     val keepAwake: Boolean = true,
-    val tabThemes: Map<String, String> = emptyMap()
+    val tabThemes: Map<String, String> = emptyMap(),
+    val speedDial: Map<String, String> = emptyMap()
 ) {
     fun themeFor(tab: String): String = tabThemes[tab] ?: theme
 

@@ -16,12 +16,27 @@ class Prefs(context: Context) {
             theme = sp.getString("theme", Settings.THEME_DARK) ?: Settings.THEME_DARK,
             accent = sp.getInt("accent", 0),
             density = sp.getString("density", "comfortable") ?: "comfortable",
-            arabicDigits = sp.getBoolean("arabic_digits", false),
+            // An Arabic phone starts with Arabic digits: the old default of false is what
+            // made the digit style look broken on his device.
+            arabicDigits = sp.getBoolean(
+                "arabic_digits",
+                java.util.Locale.getDefault().language == "ar"
+            ),
             showGroups = sp.getBoolean("show_groups", true),
             favouritesFirst = sp.getBoolean("favourites_first", true),
             keepAwake = sp.getBoolean("keep_awake", true),
-            tabThemes = tabs
+            tabThemes = tabs,
+            speedDial = loadSpeedDial()
         )
+    }
+
+    private fun loadSpeedDial(): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (d in 1..9) {
+            val v = sp.getString("speed_$d", null)
+            if (!v.isNullOrBlank()) out[d.toString()] = v
+        }
+        return out
     }
 
     fun save(s: Settings) {
@@ -36,6 +51,10 @@ class Prefs(context: Context) {
         for (t in Settings.TABS) {
             val v = s.tabThemes[t]
             if (v == null) e.remove("theme_$t") else e.putString("theme_$t", v)
+        }
+        for (d in 1..9) {
+            val v = s.speedDial[d.toString()]
+            if (v.isNullOrBlank()) e.remove("speed_$d") else e.putString("speed_$d", v)
         }
         e.apply()
     }

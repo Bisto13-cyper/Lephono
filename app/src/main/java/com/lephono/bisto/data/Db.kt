@@ -52,6 +52,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
                )"""
         )
         db.execSQL("CREATE TABLE prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execSQL(
+            """CREATE TABLE blocked(
+                 number TEXT PRIMARY KEY,
+                 added INTEGER NOT NULL DEFAULT 0
+               )"""
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -59,10 +65,18 @@ class Db(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE grp ADD COLUMN image TEXT")
         }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS blocked(
+                     number TEXT PRIMARY KEY,
+                     added INTEGER NOT NULL DEFAULT 0
+                   )"""
+            )
+        }
     }
 
     companion object {
         private const val NAME = "lephono.db"
-        private const val VERSION = 2
+        private const val VERSION = 3
     }
 }

@@ -78,13 +78,26 @@ fun PhoneScreen(
     roleHeld: Boolean,
     roleAvailable: Boolean,
     onRequestRole: () -> Unit,
-    onOpenRoleSettings: () -> Unit
+    onOpenRoleSettings: () -> Unit,
+    favourites: List<Contact>,
+    speedDial: Map<String, String>,
+    voicemail: String?
 ) {
     val context = LocalContext.current
     val contacts = model.contacts.collectAsState().value
     var number by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var showDiag by remember { mutableStateOf(false) }
+    var pasted by remember { mutableStateOf(false) }
+    val clipNumber = remember {
+        try {
+            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+            val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            text?.takeIf { Phones.digits(it).length >= 3 && Phones.digits(it).length <= 18 }
+        } catch (t: Throwable) {
+            null
+        }
+    }
     val isArabic = LocalConfiguration.current.locales[0].language == "ar"
     val keys = if (isArabic) KEYS_AR else KEYS
 
@@ -102,6 +115,39 @@ fun PhoneScreen(
                 onOpenSettings = onOpenRoleSettings
             )
         }
+        if (number.isEmpty() && favourites.isNotEmpty()) {
+            androidx.compose.foundation.lazy.LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(favourites, key = { it.lookupKey }) { c ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable { c.primary?.let { onCallNumber(it.number) } }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        com.lephono.bisto.ui.PhotoAvatar(
+                            photoUri = c.photoUri,
+                            initials = c.initials,
+                            colour = com.lephono.bisto.ui.ContactColours[
+                                Math.floorMod(c.name.hashCode(), com.lephono.bisto.ui.ContactColours.size)
+                            ],
+                            size = 52
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(
+                            c.name.substringBefore(" "),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -175,6 +221,21 @@ fun PhoneScreen(
             maxLines = 1
         )
 
+        if (!pasted && number.isEmpty() && clipNumber != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                androidx.compose.material3.AssistChip(
+                    onClick = {
+                        number = Phones.digits(clipNumber)
+                        pasted = true
+                    },
+                    label = { Text(stringResource(R.string.paste_number)) }
+                )
+            }
+        }
+
         if (message != null) {
             Text(
                 text = message ?: "",
@@ -191,7 +252,15 @@ fun PhoneScreen(
             keys = keys,
             useArabicDigits = useArabicDigits,
             onDigit = { number = number + it },
-            onLongZero = { number = number + "+" }
+            onLongZero = { number = number + "+" },
+            onLongDigit = { d ->
+                val target = if (d == "1") (speedDial["1"] ?: voicemail) else speedDial[d]
+                if (target.isNullOrBlank()) {
+                    message = context.getString(R.string.speed_dial_unset, d)
+                } else {
+                    onCallNumber(target)
+                }
+            }
         )
 
         Row(
@@ -255,7 +324,8 @@ private fun DialKey(
     useArabicDigits: Boolean,
     modifier: Modifier = Modifier,
     onDigit: (String) -> Unit,
-    onLongZero: () -> Unit
+    onLongZero: () -> Unit,
+    onLongDigit: (String) -> Unit
 ) {
     Box(
         modifier = modifier
@@ -264,7 +334,7 @@ private fun DialKey(
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = { onDigit(digit) },
-                onLongClick = { if (digit == "0") onLongZero() }
+                onLongClick = { if (digit == "0") onLongZero() else onLongDigit(digit) }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -294,7 +364,8 @@ private fun DialpadGrid(
     keys: List<Pair<String, String>>,
     useArabicDigits: Boolean,
     onDigit: (String) -> Unit,
-    onLongZero: () -> Unit
+    onLongZero: () -> Unit,
+    onLongDigit: (String) -> Unit
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(
@@ -314,7 +385,8 @@ private fun DialpadGrid(
                             useArabicDigits = useArabicDigits,
                             modifier = Modifier.weight(1f),
                             onDigit = onDigit,
-                            onLongZero = onLongZero
+                            onLongZero = onLongZero,
+                            onLongDigit = onLongDigit
                         )
                     }
                 }

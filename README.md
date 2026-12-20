@@ -222,6 +222,40 @@ is a mechanical change.
   digits before the intent, the first tap asks for the call permission, and a refusal still
   opens the stock dialer with the number filled in.
 
+## What is new in 1.5.0
+
+This round is features taken from the dialers people actually use. Each one says where it
+came from, so it is easy to tell my own ideas from theirs.
+
+- **Favourites on the Phone tab.** Starred contacts sit in a row above the dialpad, one tap
+  to call. *(Phone by Google, Fossify Phone.)*
+- **Speed dial 1-9.** Long-press a digit on the dialpad to call the number assigned to it,
+  and set those numbers in the Phone tab's settings. Slot 1 is the voicemail slot, the way
+  stock dialers do it, but the number is yours to type. *(Fossify Phone, Simple Dialer, and
+  the dialer on One UI and MIUI.)*
+- **Blocked numbers.** Block from a call in Recent or from a contact. A blocked number is
+  hidden from Recent and refused when dialled, with a message that says why. The list is in
+  the Recent tab's settings, with an unblock next to each number. *(Fossify Phone and
+  Truecaller for the block list; the honest limit is mine: stopping a blocked number from
+  ringing needs the phone role, so this build cannot do that part.)*
+- **Missed-call badge.** The Recent tab carries a count of missed calls you have not opened
+  yet, so a missed call is visible from any tab. *(Phone by Google, One UI.)*
+- **Paste a copied number.** When the clipboard holds a number, the dialpad offers it in one
+  tap instead of making you retype it. *(My own idea.)*
+- **Arabic digits on an Arabic phone.** The digit style now starts on for an Arabic phone
+  instead of defaulting to Latin. This is a fix, not a feature: 1.4.0 read the setting but
+  the stored default still said Latin.
+
+Deliberately not in this build, with the reason:
+- Call recording *(ACR, Truecaller)*: recording a call needs the phone role or a capture
+  path the system restricts, and a recorder that records nothing is worse than none.
+- Spam and caller identification *(Truecaller, Phone by Google)*: it needs a lookup over the
+  network, and Lephono asks for no network permission at all. That trade stays.
+- Call screening and automatic blocking of incoming calls *(Phone by Google)*: a separate
+  role the owner has to grant, and this round leaves the role question alone.
+- Missed-call reminders, call-log grouping and swipe-to-call *(Phone by Google, One UI)*:
+  worth doing, but they need their own pass so this one stays green.
+
 ## Known gaps
 
 - No MMS, no swipe-to-delete, no per-contact ringtone (needs the role to ring).

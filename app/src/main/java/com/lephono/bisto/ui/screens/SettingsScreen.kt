@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -199,6 +201,43 @@ fun SettingsScreen(
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.size(4.dp))
+                Spacer(Modifier.size(10.dp))
+                Text(stringResource(R.string.speed_dial), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.speed_dial_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                for (d in 1..9) {
+                    val key = d.toString()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (settings.arabicDigits) com.lephono.bisto.ui.toArabicDigits(key) else key,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.width(30.dp)
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = settings.speedDial[key] ?: "",
+                            onValueChange = { v ->
+                                set { st ->
+                                    st.copy(
+                                        speedDial = if (v.isBlank()) st.speedDial - key
+                                        else st.speedDial + (key to v)
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(stringResource(R.string.code_value)) }
+                        )
+                    }
+                }
+                Spacer(Modifier.size(10.dp))
                 TabThemeRow("phone", settings) { v ->
                     set { st ->
                         st.copy(tabThemes = if (v == null) st.tabThemes - "phone" else st.tabThemes + ("phone" to v))
@@ -277,6 +316,42 @@ fun SettingsScreen(
         }
 
         if (section == "recent") {
+            val blockedNow = model.blocked.collectAsState().value
+            SectionCard {
+                Text(
+                    stringResource(R.string.blocked_list),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.blocked_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (blockedNow.isEmpty()) {
+                    Text(
+                        stringResource(R.string.no_blocked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    blockedNow.sorted().forEach { n ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                com.lephono.bisto.core.Phones.format(n),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { model.unblock(n) }) {
+                                Text(stringResource(R.string.unblock_number))
+                            }
+                        }
+                    }
+                }
+            }
             SectionCard {
                 Text(
                     stringResource(R.string.settings_recent),

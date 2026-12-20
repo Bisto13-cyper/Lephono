@@ -69,14 +69,16 @@ fun RecentScreen(
     var showActions by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val calls = model.calls.collectAsState().value
+    val blockedNow = model.blocked.collectAsState().value
     val arabic = model.settings.collectAsState().value.arabicDigits
 
-    val filtered = remember(calls, filter) {
+    val visible = remember(calls, blockedNow) { calls.filter { !blockedNow.contains(it.normalized) } }
+    val filtered = remember(visible, filter) {
         when (filter) {
             1 -> calls.filter { it.type == CallLog.Calls.MISSED_TYPE }
             2 -> calls.filter { it.type == CallLog.Calls.INCOMING_TYPE }
             3 -> calls.filter { it.type == CallLog.Calls.OUTGOING_TYPE }
-            else -> calls
+            else -> visible
         }
     }
     val withDays = remember(filtered) { filtered.map { it to Format.dayLabel(it.date) } }
@@ -292,6 +294,11 @@ fun RecentScreen(
                         message = context.getString(R.string.copied)
                         selected = emptySet(); showActions = false
                     }) { Text(stringResource(R.string.copy_numbers)) }
+                    TextButton(onClick = {
+                        chosen.forEach { model.block(it.number) }
+                        message = context.getString(R.string.blocked_count, chosen.size)
+                        selected = emptySet(); showActions = false
+                    }) { Text(stringResource(R.string.block_number)) }
                     TextButton(onClick = {
                         var removed = 0
                         for (c in chosen) {

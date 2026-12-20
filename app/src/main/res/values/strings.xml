@@ -211,4 +211,15 @@
     <string name="settings_messages_groups">Message groups</string>
     <string name="share_contact">Share</string>
     <string name="favourite">Favourite</string>
+    <string name="blocked_number">This number is blocked. Unblock it first.</string>
+    <string name="paste_number">Paste the copied number</string>
+    <string name="speed_dial_unset">No speed dial on %1$s. Set one in the Phone settings.</string>
+    <string name="speed_dial">Speed dial</string>
+    <string name="speed_dial_body">Long-press a digit on the dialpad to call its number. 1 is the voicemail number.</string>
+    <string name="block_number">Block</string>
+    <string name="unblock_number">Unblock</string>
+    <string name="blocked_list">Blocked numbers</string>
+    <string name="blocked_body">Blocked numbers are hidden from Recent and refused when dialled. Stopping them from ringing needs the phone role, which this build does not have.</string>
+    <string name="blocked_count">%1$s blocked</string>
+    <string name="no_blocked">No blocked numbers.</string>
 </resources>
