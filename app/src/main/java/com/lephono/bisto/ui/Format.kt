@@ -24,6 +24,19 @@ object Format {
         }
     }
 
+    /** Talk-time totals: "2h 14m", "14m", "40s". */
+    fun talkTime(seconds: Long): String {
+        if (seconds <= 0) return "0s"
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val sec = seconds % 60
+        return when {
+            h > 0 -> "${h}h ${m}m"
+            m > 0 -> "${m}m"
+            else -> "${sec}s"
+        }
+    }
+
     fun duration(seconds: Long): String {
         if (seconds <= 0) return ""
         val m = seconds / 60

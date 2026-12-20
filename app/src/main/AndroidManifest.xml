@@ -17,6 +17,19 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Required prerequisite for the phoneCall foreground-service type (Android 14+). -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- In-call foreground service (phoneCall type) + full-screen incoming call.
+         Holding the dialer role is what qualifies both on Android 14+. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Proximity screen-off while the phone is at the owner's ear. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Naming / picking a Bluetooth headset in the audio-route picker (API 31+). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Deliberately NOT declared: MANAGE_OWN_CALLS (only for self-managed VoIP
+         ConnectionServices; Lephono places carrier calls through Telecom). -->
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
@@ -27,6 +40,9 @@
         </intent>
         <intent>
             <action android:name="android.telecom.InCallService" />
+        </intent>
+        <intent>
+            <action android:name="android.telecom.CallScreeningService" />
         </intent>
     </queries>
 
@@ -54,6 +70,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="tel" />
             </intent-filter>
+            <!-- No-data DIAL: role qualification on several OEM builds checks this too. -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CALL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -64,10 +90,12 @@
 
         <activity
             android:name=".ui.InCallActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
             android:showOnLockScreen="true"
+            android:taskAffinity=""
             android:turnScreenOn="true" />
 
         <activity
@@ -127,9 +155,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".data.CallReminderReceiver"
+            android:exported="false" />
+
         <service
             android:name=".platform.LephonoInCallService"
             android:exported="true"
+            android:foregroundServiceType="phoneCall"
             android:permission="android.permission.BIND_INCALL_SERVICE">
             <intent-filter>
                 <action android:name="android.telecom.InCallService" />
@@ -138,5 +171,21 @@
                 android:name="android.telecom.IN_CALL_SERVICE_UI"
                 android:value="true" />
         </service>
+
+        <!-- True blocking: Telecom binds this for the ROLE_CALL_SCREENING holder
+             and for the default dialer. -->
+        <service
+            android:name=".platform.LephonoCallScreeningService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+
+        <!-- Answer / Reject / End / Mute / Speaker from the call notification. -->
+        <receiver
+            android:name=".platform.CallActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

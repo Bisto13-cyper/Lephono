@@ -70,11 +70,50 @@ class MainActivity : ComponentActivity() {
 
     private val model: AppModel by viewModels()
 
+    /**
+     * The in-app language (Settings.language) is applied by wrapping the base
+     * context before any resources load. "system" — and anything unrecognised —
+     * leaves the phone's locale alone. Changing it in Settings recreates the
+     * activity, which re-runs this with the new value.
+     */
+    override fun attachBaseContext(newBase: android.content.Context) {
+        val language = com.lephono.bisto.core.Settings.sanitizedLanguage(
+            newBase.getSharedPreferences("lephono", android.content.Context.MODE_PRIVATE)
+                .getString("language", com.lephono.bisto.core.Settings.LANG_SYSTEM)
+        )
+        if (language == com.lephono.bisto.core.Settings.LANG_SYSTEM) {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = java.util.Locale.forLanguageTag(language)
+        java.util.Locale.setDefault(locale)
+        val config = android.content.res.Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        config.setLayoutDirection(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
+
+    private val dialPrefill = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dialPrefill.value = telFromIntent(intent)
         setContent {
-            AppRoot(model = model)
+            AppRoot(model = model, dialPrefill = dialPrefill.value)
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dialPrefill.value = telFromIntent(intent)
+    }
+
+    private fun telFromIntent(intent: android.content.Intent?): String? {
+        val data = intent?.data ?: return null
+        if (data.scheme != "tel" && data.scheme != "voicemail") return null
+        val raw = android.net.Uri.decode(data.schemeSpecificPart ?: return null)
+        return raw.takeIf { it.isNotBlank() }
     }
 
     override fun onResume() {
@@ -84,7 +123,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppRoot(model: AppModel) {
+private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
     val context = LocalContext.current
     val settings = model.settings.collectAsState().value
 
@@ -93,8 +132,10 @@ private fun AppRoot(model: AppModel) {
     var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
     var addingContact by remember { mutableStateOf(false) }
     var showCodes by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var settingsSection by remember { mutableStateOf<String?>(null) }
+    // Saveable so a language change (which recreates the activity) lands back
+    // on the settings screen instead of dropping to the Phone tab.
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
     var contactsGroups by rememberSaveable { mutableStateOf(false) }
     var messagesGroups by rememberSaveable { mutableStateOf(false) }
     var permsTick by remember { mutableStateOf(0) }
@@ -107,14 +148,14 @@ private fun AppRoot(model: AppModel) {
         ActivityResultContracts.StartActivityForResult()
     ) { model.refreshRole() }
 
-    var pendingCall by remember { mutableStateOf<String?>(null) }
+    var pendingCall by remember { mutableStateOf<Pair<String, Int?>?>(null) }
     val callPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val number = pendingCall
+        val pending = pendingCall
         pendingCall = null
         // Refused or not, the call still has to happen: place() falls back to ACTION_DIAL.
-        if (number != null) Dialer.place(context, number)
+        if (pending != null) Dialer.place(context, pending.first, subId = pending.second)
     }
 
     fun granted(permission: String): Boolean =
@@ -138,7 +179,7 @@ private fun AppRoot(model: AppModel) {
         }
     }
 
-    fun call(number: String) {
+    fun call(number: String, subId: Int? = null) {
         if (model.isBlocked(number)) {
             android.widget.Toast.makeText(
                 context, R.string.blocked_number, android.widget.Toast.LENGTH_SHORT
@@ -149,9 +190,9 @@ private fun AppRoot(model: AppModel) {
             context, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            Dialer.place(context, number)
+            Dialer.place(context, number, subId = subId)
         } else {
-            pendingCall = number
+            pendingCall = number to subId
             callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
         }
     }
@@ -179,7 +220,8 @@ private fun AppRoot(model: AppModel) {
                 else -> tab.key
             }
         ),
-        accentIndex = settings.accent
+        accentIndex = settings.accent,
+        customAccent = settings.customAccent
     ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -226,7 +268,7 @@ private fun AppRoot(model: AppModel) {
                     model = model,
                     contact = contact,
                     onBack = { openContact = null },
-                    onCall = { call(it) }
+                    onCall = { call(it, model.styleFor(contact.lookupKey).lineSubId.takeIf { s -> s >= 0 }) }
                 )
 
                 openThread != null -> ThreadScreen(
@@ -249,6 +291,11 @@ private fun AppRoot(model: AppModel) {
                     onRequestSmsRole = {
                         val intent = Role.smsRoleIntent(context)
                         if (intent != null) roleLauncher.launch(intent)
+                    },
+                    onRequestScreeningRole = {
+                        val intent = Role.callScreeningRequestIntent(context)
+                        if (intent != null) roleLauncher.launch(intent)
+                        else Role.openDefaultApps(context)
                     },
                     onBack = { showSettings = false }
                 )
@@ -286,6 +333,8 @@ private fun AppRoot(model: AppModel) {
                             useArabicDigits = settings.arabicDigits,
                             onOpenCodes = { showCodes = true },
                             onCallNumber = { call(it) },
+                            initialNumber = dialPrefill ?: "",
+                            onCallNumberOnLine = { n, sub -> call(n, sub) },
                             roleHeld = roleHeld,
                             roleAvailable = roleAvailable,
                             onRequestRole = {

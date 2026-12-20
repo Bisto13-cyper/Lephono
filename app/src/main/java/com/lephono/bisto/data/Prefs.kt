@@ -15,6 +15,8 @@ class Prefs(context: Context) {
         return Settings(
             theme = sp.getString("theme", Settings.THEME_DARK) ?: Settings.THEME_DARK,
             accent = sp.getInt("accent", 0),
+            customAccent = sp.getInt("custom_accent", 0),
+            language = Settings.sanitizedLanguage(sp.getString("language", Settings.LANG_SYSTEM)),
             density = sp.getString("density", "comfortable") ?: "comfortable",
             // An Arabic phone starts with Arabic digits: the old default of false is what
             // made the digit style look broken on his device.
@@ -26,7 +28,13 @@ class Prefs(context: Context) {
             favouritesFirst = sp.getBoolean("favourites_first", true),
             keepAwake = sp.getBoolean("keep_awake", true),
             tabThemes = tabs,
-            speedDial = loadSpeedDial()
+            speedDial = loadSpeedDial(),
+            flashOnIncoming = sp.getBoolean("flash_on_incoming", false),
+            flipToSilence = sp.getBoolean("flip_to_silence", false),
+            shakeToAnswer = sp.getBoolean("shake_to_answer", false),
+            missedCallReminder = sp.getBoolean("missed_call_reminder", false),
+            missedReminderMinutes = sp.getInt("missed_reminder_minutes", 15),
+            groupRecents = sp.getBoolean("group_recents", true)
         )
     }
 
@@ -43,6 +51,8 @@ class Prefs(context: Context) {
         val e = sp.edit()
         e.putString("theme", s.theme)
         e.putInt("accent", s.accent)
+        e.putInt("custom_accent", s.customAccent)
+        e.putString("language", Settings.sanitizedLanguage(s.language))
         e.putString("density", s.density)
         e.putBoolean("arabic_digits", s.arabicDigits)
         e.putBoolean("show_groups", s.showGroups)
@@ -56,6 +66,12 @@ class Prefs(context: Context) {
             val v = s.speedDial[d.toString()]
             if (v.isNullOrBlank()) e.remove("speed_$d") else e.putString("speed_$d", v)
         }
+        e.putBoolean("flash_on_incoming", s.flashOnIncoming)
+        e.putBoolean("flip_to_silence", s.flipToSilence)
+        e.putBoolean("shake_to_answer", s.shakeToAnswer)
+        e.putBoolean("missed_call_reminder", s.missedCallReminder)
+        e.putInt("missed_reminder_minutes", s.missedReminderMinutes)
+        e.putBoolean("group_recents", s.groupRecents)
         e.apply()
     }
 }

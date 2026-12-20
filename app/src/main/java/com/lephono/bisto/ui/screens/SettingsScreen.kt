@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
+import com.lephono.bisto.core.AccentColor
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.SettingsRow
@@ -50,7 +51,8 @@ fun SettingsScreen(
     section: String?,
     onRequestRole: () -> Unit,
     onRequestSmsRole: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRequestScreeningRole: () -> Unit = {}
 ) {
     val settings = model.settings.collectAsState().value
     val roleHeld = model.roleHeld.collectAsState().value
@@ -277,6 +279,134 @@ fun SettingsScreen(
                     }
                 }
             }
+            SectionCard {
+                Text(
+                    stringResource(R.string.gestures_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.gestures_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SettingsRow(
+                    title = stringResource(R.string.flash_on_incoming),
+                    trailing = {
+                        Switch(
+                            checked = settings.flashOnIncoming,
+                            onCheckedChange = { v -> set { it.copy(flashOnIncoming = v) } }
+                        )
+                    }
+                )
+                SettingsRow(
+                    title = stringResource(R.string.flip_to_silence),
+                    trailing = {
+                        Switch(
+                            checked = settings.flipToSilence,
+                            onCheckedChange = { v -> set { it.copy(flipToSilence = v) } }
+                        )
+                    }
+                )
+                SettingsRow(
+                    title = stringResource(R.string.shake_to_answer),
+                    trailing = {
+                        Switch(
+                            checked = settings.shakeToAnswer,
+                            onCheckedChange = { v -> set { it.copy(shakeToAnswer = v) } }
+                        )
+                    }
+                )
+            }
+
+            // Document-only: no recording, no stealth capture. See the body text.
+            SectionCard {
+                Text(
+                    stringResource(R.string.recording_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    stringResource(R.string.recording_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+
+        if (section == "phone") {
+            SectionCard {
+                Text("Call screening & spam blocking", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(6.dp))
+                val screeningActive = com.lephono.bisto.platform.Role.isCallScreeningActive(context)
+                Text(
+                    if (screeningActive) "Screening is active: blocked numbers are rejected before ringing."
+                    else "Grant the Caller ID & spam role (or the dialer role) so blocked/spam calls are stopped before ringing.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!screeningActive) {
+                    Spacer(Modifier.size(8.dp))
+                    Button(onClick = onRequestScreeningRole) { Text("Request screening role") }
+                }
+                var screening by remember { mutableStateOf(com.lephono.bisto.platform.ScreeningPrefs.load(context)) }
+                fun saveScreening(cfg: com.lephono.bisto.platform.ScreeningConfig) {
+                    screening = cfg
+                    com.lephono.bisto.platform.ScreeningPrefs.save(context, cfg)
+                }
+                fun cycle(a: com.lephono.bisto.platform.ScreeningAction) = when (a) {
+                    com.lephono.bisto.platform.ScreeningAction.ALLOW -> com.lephono.bisto.platform.ScreeningAction.SILENCE
+                    com.lephono.bisto.platform.ScreeningAction.SILENCE -> com.lephono.bisto.platform.ScreeningAction.REJECT
+                    com.lephono.bisto.platform.ScreeningAction.REJECT -> com.lephono.bisto.platform.ScreeningAction.ALLOW
+                }
+                SettingsRow(title = "Screening enabled", trailing = {
+                    Switch(checked = screening.enabled, onCheckedChange = { saveScreening(screening.copy(enabled = it)) })
+                })
+                listOf(
+                    "Blocked numbers" to screening.blocklistAction,
+                    "Private / withheld" to screening.privateAction,
+                    "Unknown numbers" to screening.unknownAction,
+                    "Spam prefixes" to screening.spamAction,
+                    "International" to screening.internationalAction
+                ).forEach { (label, action) ->
+                    SettingsRow(title = label, trailing = {
+                        TextButton(onClick = {
+                            val next = cycle(action)
+                            saveScreening(when (label) {
+                                "Blocked numbers" -> screening.copy(blocklistAction = next)
+                                "Private / withheld" -> screening.copy(privateAction = next)
+                                "Unknown numbers" -> screening.copy(unknownAction = next)
+                                "Spam prefixes" -> screening.copy(spamAction = next)
+                                else -> screening.copy(internationalAction = next)
+                            })
+                        }) { Text(action.name) }
+                    })
+                }
+                var prefixes by remember { mutableStateOf(screening.spamPrefixes.joinToString(", ")) }
+                androidx.compose.material3.OutlinedTextField(
+                    value = prefixes,
+                    onValueChange = { prefixes = it },
+                    singleLine = true,
+                    label = { Text("Spam prefixes, comma separated") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = {
+                    saveScreening(screening.copy(spamPrefixes = prefixes.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()))
+                }) { Text("Save prefixes") }
+                val log = com.lephono.bisto.platform.ScreeningPrefs.log(context)
+                if (log.isNotEmpty()) {
+                    Spacer(Modifier.size(6.dp))
+                    Text("Recent screening", style = MaterialTheme.typography.bodyMedium)
+                    log.take(10).forEach { e ->
+                        Text("${e.number.ifBlank { "private" }} · ${e.action} · ${e.reason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text("Clear log") }
+                }
+            }
         }
 
         if (section == "contacts") {
@@ -376,6 +506,38 @@ fun SettingsScreen(
                         st.copy(tabThemes = if (v == null) st.tabThemes - "recent" else st.tabThemes + ("recent" to v))
                     }
                 }
+                Spacer(Modifier.size(8.dp))
+                SettingsRow(
+                    title = stringResource(R.string.group_recents),
+                    subtitle = stringResource(R.string.group_recents_body),
+                    trailing = {
+                        Switch(
+                            checked = settings.groupRecents,
+                            onCheckedChange = { v -> set { it.copy(groupRecents = v) } }
+                        )
+                    }
+                )
+                SettingsRow(
+                    title = stringResource(R.string.missed_reminder),
+                    subtitle = stringResource(R.string.missed_reminder_body),
+                    trailing = {
+                        Switch(
+                            checked = settings.missedCallReminder,
+                            onCheckedChange = { v -> set { it.copy(missedCallReminder = v) } }
+                        )
+                    }
+                )
+                if (settings.missedCallReminder) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 15, 30, 60).forEach { minutes ->
+                            FilterChip(
+                                selected = settings.missedReminderMinutes == minutes,
+                                onClick = { set { it.copy(missedReminderMinutes = minutes) } },
+                                label = { Text(minutes.toString() + "m") }
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -455,6 +617,34 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.language), style = MaterialTheme.typography.bodyMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Language names are autonyms: each is written in its own language
+                // in every locale, so they are deliberately not string resources.
+                listOf(
+                    Settings.LANG_SYSTEM to stringResource(R.string.language_system),
+                    Settings.LANG_EN to "English",
+                    Settings.LANG_AR to "العربية",
+                    Settings.LANG_DE to "Deutsch"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = settings.language == key,
+                        onClick = {
+                            if (settings.language != key) {
+                                set { it.copy(language = key) }
+                                // Locale is applied in attachBaseContext, so the
+                                // activity has to restart to pick the new one up.
+                                (context as? android.app.Activity)?.recreate()
+                            }
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Spacer(Modifier.size(10.dp))
             Text(stringResource(R.string.theme), style = MaterialTheme.typography.bodyMedium)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -470,12 +660,61 @@ fun SettingsScreen(
             }
             Spacer(Modifier.size(10.dp))
             Text(stringResource(R.string.accent), style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 for (i in 0 until 5) {
                     FilterChip(
                         selected = settings.accent == i,
                         onClick = { set { it.copy(accent = i) } },
                         label = { Text("${i + 1}") }
+                    )
+                }
+                FilterChip(
+                    selected = settings.accent == Settings.ACCENT_CUSTOM,
+                    onClick = { set { it.copy(accent = Settings.ACCENT_CUSTOM) } },
+                    label = { Text(stringResource(R.string.accent_custom)) }
+                )
+            }
+            if (settings.accent == Settings.ACCENT_CUSTOM) {
+                var hexText by remember(settings.customAccent) {
+                    mutableStateOf(
+                        if (settings.customAccent != 0) AccentColor.formatHex(settings.customAccent)
+                        else ""
+                    )
+                }
+                var hexError by remember { mutableStateOf(false) }
+                Spacer(Modifier.size(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = hexText,
+                        onValueChange = { hexText = it; hexError = false },
+                        singleLine = true,
+                        isError = hexError,
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
+                    )
+                    Button(onClick = {
+                        val parsed = AccentColor.parseHex(hexText)
+                        if (parsed == null) {
+                            hexError = true
+                        } else {
+                            set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = parsed) }
+                        }
+                    }) {
+                        Text(stringResource(R.string.accent_apply))
+                    }
+                }
+                if (hexError) {
+                    Text(
+                        stringResource(R.string.accent_invalid),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }

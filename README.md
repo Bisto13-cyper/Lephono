@@ -1,7 +1,7 @@
 # Lephono
 
 A phone app for one person: contacts, a dialpad, the lines, the messages that arrive,
-and the codes you keep needing. Dark first, Arabic and English, everything on the
+and the codes you keep needing. Dark first, Arabic, English and Deutsch, everything on the
 device.
 
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
@@ -265,3 +265,59 @@ Deliberately not in this build, with the reason:
 - The in-call screen has no conference view and no call waiting controls yet.
 - A contact with no photo still shows initials on a per-contact colour; a photo appears only
   once you pick one.
+
+
+## What is new in 1.6.0 — default dialer completion
+
+Lephono now meets the documented Android default-phone requirements and asks for the
+roles properly, without refusing or failing silently:
+
+- **Default dialer (ROLE_DIALER).** Handles `ACTION_DIAL` with and without a `tel:` number,
+  `ACTION_CALL`/`VIEW tel:` (the number is prefilled on the dialpad), and declares a full
+  `InCallService` (`BIND_INCALL_SERVICE` + `IN_CALL_SERVICE_UI`, phoneCall foreground type,
+  full-screen incoming notification with Answer/Reject). In-call: call waiting
+  (answer-and-hold / reject second call), conference merge/swap/split, hold, DTMF keypad,
+  add-call, SIM account picker, audio routes (earpiece/speaker/wired/Bluetooth), proximity
+  screen-off at the ear. Emergency calls still go through `TelecomManager.placeCall`, so the
+  system dialer handles them as Android requires.
+- **Call screening (ROLE_CALL_SCREENING).** True incoming blocking before ringing:
+  blocklist reject, private/unknown/spam-prefix/international rules (allow / silence /
+  reject), contacts always ring, repeat-caller bypass, and a screening log — all local,
+  no network. Request it in Phone settings; holding the dialer role also activates it.
+- **Dual SIM.** Per-call SIM chips on the dialpad, per-contact remembered line honoured when
+  calling from the contact, SIM labels/colours. If a line cannot be mapped to a phone
+  account, Lephono omits the account instead of dialling on the wrong SIM.
+- **Recents.** Same-number/same-day grouping with expand, swipe to call/message, call notes,
+  call-back reminders, missed-call repeat reminders, talk-time statistics.
+- **Voicemail.** Visual voicemail is carrier/signature-restricted on Android, so Lephono
+  shows the list only if the provider serves it, and otherwise offers call-voicemail
+  (carrier number or speed-dial 1) with the limit explained in-app.
+- **Gestures (opt-in, off by default).** Flash torch on incoming, flip face-down to silence,
+  shake to answer.
+- **QR contact share** (vCard QR, ZXing), **Deutsch** UI + in-app language picker
+  (System/English/العربية/Deutsch), custom accent colour by hex.
+- **Call recording is deliberately omitted**: Android 10+ blocks third-party call-audio
+  capture for non-system dialers on most devices, and consent law varies; a recorder that
+  captures only your own voice or nothing would mislead. The settings card says this plainly.
+  No stealth recording, ever.
+
+### Default-dialer checklist (device test)
+
+1. Install 1.6.0 over 1.5.0 (same signing key, data kept).
+2. Phone tab → request the phone role → accept. If the prompt is hidden, use
+   Default apps → Phone app → Lephono. The diagnostics list marks each requirement.
+3. Phone settings → request the screening role (Caller ID & spam) if you want blocking
+   without/with the dialer role; block a test number and call yourself from it — it should
+   be rejected before ringing and appear in the screening log.
+4. Incoming call: full-screen UI over lock screen, Answer/Reject from notification,
+   flip-to-silence / shake-to-answer if enabled, flash if enabled.
+5. During a call: hold, DTMF, speaker/Bluetooth route, add call, second incoming call
+   (answer & hold, then swap/merge), proximity blanking at the ear.
+6. Dual SIM: pick SIM 2 on the dialpad and call; set a contact's line and call from the
+   contact — both should leave on the chosen SIM.
+7. Tap a `tel:` link in another app — Lephono opens with the number prefilled.
+8. Recents grouping/swipe/notes/reminder, QR share from a contact, Deutsch + custom accent.
+
+Known limits: OEM builds may still refuse roles to third-party apps (the diagnostics card
+shows which requirement fails); conference merge/swap depend on carrier capability flags;
+visual voicemail needs carrier provisioning; in-call labels are English for now.

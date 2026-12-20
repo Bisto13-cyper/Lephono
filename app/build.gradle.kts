@@ -23,7 +23,7 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
-        resourceConfigurations += listOf("en", "ar")
+        resourceConfigurations += listOf("en", "ar", "de")
     }
 
     signingConfigs {
@@ -80,5 +80,6 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.core)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.zxing.core)
     testImplementation("junit:junit:4.13.2")
 }

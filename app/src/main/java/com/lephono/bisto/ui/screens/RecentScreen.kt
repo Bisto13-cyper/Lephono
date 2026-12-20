@@ -23,6 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -31,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,13 +56,19 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.CallRow
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.data.CallNotes
+import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.VoicemailRepo
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.localizeDigits
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -67,21 +81,70 @@ fun RecentScreen(
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var message by remember { mutableStateOf<String?>(null) }
     var showActions by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var noteFor by remember { mutableStateOf<CallRow?>(null) }
+    var remindFor by remember { mutableStateOf<CallRow?>(null) }
+    var noteDraft by remember { mutableStateOf("") }
     val context = LocalContext.current
     val calls = model.calls.collectAsState().value
     val blockedNow = model.blocked.collectAsState().value
-    val arabic = model.settings.collectAsState().value.arabicDigits
+    val settings = model.settings.collectAsState().value
+    val arabic = settings.arabicDigits
+    var notes by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        notes = withContext(Dispatchers.IO) { CallNotes.all(context) }
+    }
 
     val visible = remember(calls, blockedNow) { calls.filter { !blockedNow.contains(it.normalized) } }
     val filtered = remember(visible, filter) {
         when (filter) {
-            1 -> calls.filter { it.type == CallLog.Calls.MISSED_TYPE }
-            2 -> calls.filter { it.type == CallLog.Calls.INCOMING_TYPE }
-            3 -> calls.filter { it.type == CallLog.Calls.OUTGOING_TYPE }
+            1 -> visible.filter { it.type == CallLog.Calls.MISSED_TYPE }
+            2 -> visible.filter { it.type == CallLog.Calls.INCOMING_TYPE }
+            3 -> visible.filter { it.type == CallLog.Calls.OUTGOING_TYPE }
             else -> visible
         }
     }
-    val withDays = remember(filtered) { filtered.map { it to Format.dayLabel(it.date) } }
+    val groups = remember(filtered, settings.groupRecents) {
+        if (!settings.groupRecents) {
+            filtered.map { CallGroup(it.normalized.ifBlank { it.number } + "|" + it.id, listOf(it)) }
+        } else {
+            // Same number, same calendar day -> one row. Order follows the
+            // newest call in each group because the log arrives newest-first.
+            val byKey = LinkedHashMap<String, MutableList<CallRow>>()
+            for (call in filtered) {
+                val day = Calendar.getInstance().apply { timeInMillis = call.date }
+                val key = (call.normalized.ifBlank { call.number }) + "|" +
+                    day.get(Calendar.YEAR) + "-" + day.get(Calendar.DAY_OF_YEAR)
+                byKey.getOrPut(key) { ArrayList() }.add(call)
+            }
+            byKey.map { (key, rows) -> CallGroup(key, rows) }
+        }
+    }
+    val withDays = remember(groups) { groups.map { it to Format.dayLabel(it.latest.date) } }
+
+    // Missed-call repeat reminder: once per missed call (watermark in
+    // CallNotes), scheduled when Recent is opened. The in-call service could
+    // schedule this at ring time instead; see CallReminders.
+    LaunchedEffect(calls, settings.missedCallReminder, settings.missedReminderMinutes) {
+        if (!settings.missedCallReminder) return@LaunchedEffect
+        val missed = calls.firstOrNull {
+            it.type == CallLog.Calls.MISSED_TYPE && it.isNew &&
+                !blockedNow.contains(it.normalized)
+        } ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            if (CallNotes.lastMissedReminded(context) != missed.id) {
+                val who = model.nameFor(missed.number, missed.name) ?: missed.number
+                val ok = CallReminders.scheduleInMinutes(
+                    context, missed.number,
+                    context.getString(R.string.missed_reminder),
+                    who + " · " + Phones.format(missed.number),
+                    settings.missedReminderMinutes,
+                    ("missed" + missed.id).hashCode()
+                )
+                if (ok) CallNotes.markMissedReminded(context, missed.id)
+            }
+        }
+    }
 
     LazyColumn(Modifier.fillMaxSize().imePadding()) {
         if (selected.isNotEmpty()) {
@@ -180,6 +243,16 @@ fun RecentScreen(
                     )
                 }
             }
+            item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }
+            item { VoicemailCard(model = model, onCall = onCall, arabic = arabic) }
+            item {
+                Text(
+                    stringResource(R.string.swipe_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                )
+            }
         } else {
             item {
                 Row(
@@ -212,8 +285,9 @@ fun RecentScreen(
             }
         }
 
-        itemsIndexed(withDays, key = { _, item -> item.first.id }) { index, item ->
-            val call = item.first
+        itemsIndexed(withDays, key = { _, item -> item.first.key }) { index, item ->
+            val group = item.first
+            val call = group.latest
             val day = item.second
             if (index == 0 || withDays[index - 1].second != day) {
                 Text(
@@ -223,23 +297,62 @@ fun RecentScreen(
                     modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp)
                 )
             }
-            CallRowItem(
-                call = call,
-                name = model.nameFor(call.number, call.name),
-                selected = selected.contains(call.id),
-                onClick = {
-                    if (selected.isEmpty()) {
-                        onCall(call.number)
-                    } else {
+            val isExpanded = expanded.contains(group.key)
+            SwipeCallRow(
+                enabled = selected.isEmpty(),
+                onSwipeCall = { onCall(call.number) },
+                onSwipeMessage = { SmsCompose.open(context, call.number) }
+            ) {
+                CallRowItem(
+                    call = call,
+                    name = model.nameFor(call.number, call.name),
+                    selected = selected.contains(call.id),
+                    count = group.calls.size,
+                    expanded = isExpanded,
+                    note = notes[call.id],
+                    onToggleExpand = {
+                        expanded = if (isExpanded) expanded - group.key else expanded + group.key
+                    },
+                    onClick = {
+                        if (selected.isEmpty()) {
+                            onCall(call.number)
+                        } else {
+                            selected = if (selected.contains(call.id)) selected - call.id
+                            else selected + call.id
+                        }
+                    },
+                    onLongClick = {
                         selected = if (selected.contains(call.id)) selected - call.id
                         else selected + call.id
                     }
-                },
-                onLongClick = {
-                    selected = if (selected.contains(call.id)) selected - call.id
-                    else selected + call.id
+                )
+            }
+            if (isExpanded && group.calls.size > 1) {
+                group.calls.drop(1).forEach { sub ->
+                    CallRowItem(
+                        call = sub,
+                        name = model.nameFor(sub.number, sub.name),
+                        selected = selected.contains(sub.id),
+                        count = 1,
+                        expanded = false,
+                        note = notes[sub.id],
+                        indent = true,
+                        onToggleExpand = { },
+                        onClick = {
+                            if (selected.isEmpty()) {
+                                onCall(sub.number)
+                            } else {
+                                selected = if (selected.contains(sub.id)) selected - sub.id
+                                else selected + sub.id
+                            }
+                        },
+                        onLongClick = {
+                            selected = if (selected.contains(sub.id)) selected - sub.id
+                            else selected + sub.id
+                        }
+                    )
                 }
-            )
+            }
         }
     }
 
@@ -261,6 +374,15 @@ fun RecentScreen(
                             selected = emptySet(); showActions = false
                             onCall(n)
                         }) { Text(stringResource(R.string.call_again)) }
+                        TextButton(onClick = {
+                            noteFor = chosen.first()
+                            noteDraft = notes[chosen.first().id] ?: ""
+                            showActions = false
+                        }) { Text(stringResource(R.string.add_note)) }
+                        TextButton(onClick = {
+                            remindFor = chosen.first()
+                            showActions = false
+                        }) { Text(stringResource(R.string.remind_me)) }
                     }
                     TextButton(onClick = {
                         var saved = 0
@@ -327,6 +449,84 @@ fun RecentScreen(
         )
     }
 
+    noteFor?.let { target ->
+        AlertDialog(
+            onDismissRequest = { noteFor = null; selected = emptySet() },
+            title = { Text(stringResource(R.string.call_note)) },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    label = {
+                        Text(model.nameFor(target.number, target.name) ?: Phones.format(target.number))
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CallNotes.setNote(context, target.id, noteDraft)
+                    notes = CallNotes.all(context)
+                    noteFor = null; selected = emptySet()
+                    message = context.getString(R.string.saved)
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteFor = null; selected = emptySet() }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    remindFor?.let { target ->
+        val who = model.nameFor(target.number, target.name) ?: Phones.format(target.number)
+        fun remind(triggerAt: Long) {
+            val ok = CallReminders.schedule(
+                context, target.number,
+                context.getString(R.string.remind_me),
+                who + " · " + Phones.format(target.number) +
+                    (notes[target.id]?.let { "\n" + it } ?: ""),
+                triggerAt,
+                ("remind" + target.id + triggerAt).hashCode()
+            )
+            message = context.getString(
+                if (ok) R.string.reminder_set else R.string.reminder_failed
+            )
+            remindFor = null; selected = emptySet()
+        }
+        AlertDialog(
+            onDismissRequest = { remindFor = null; selected = emptySet() },
+            title = { Text(stringResource(R.string.remind_me)) },
+            text = {
+                Column {
+                    Text(who, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        remind(System.currentTimeMillis() + 15 * 60_000L)
+                    }) { Text(stringResource(R.string.remind_15m)) }
+                    TextButton(onClick = {
+                        remind(System.currentTimeMillis() + 60 * 60_000L)
+                    }) { Text(stringResource(R.string.remind_1h)) }
+                    TextButton(onClick = {
+                        val cal = Calendar.getInstance().apply {
+                            add(Calendar.DAY_OF_YEAR, 1)
+                            set(Calendar.HOUR_OF_DAY, 9)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                        }
+                        remind(cal.timeInMillis)
+                    }) { Text(stringResource(R.string.remind_tomorrow)) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { remindFor = null; selected = emptySet() }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
     if (message != null) {
         AlertDialog(
             onDismissRequest = { message = null },
@@ -344,6 +544,11 @@ private fun CallRowItem(
     call: CallRow,
     name: String?,
     selected: Boolean,
+    count: Int = 1,
+    expanded: Boolean = false,
+    note: String? = null,
+    indent: Boolean = false,
+    onToggleExpand: () -> Unit = { },
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -372,7 +577,7 @@ private fun CallRowItem(
                 if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 18.dp, vertical = 9.dp),
+            .padding(start = if (indent) 72.dp else 18.dp, end = 18.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(
@@ -397,6 +602,24 @@ private fun CallRowItem(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (count > 1) {
+                    Text(
+                        text = "  (" + localizeDigits(count.toString(), arabic) + ") " +
+                            if (expanded) "\u25B2" else "\u25BC",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { onToggleExpand() }
+                    )
+                }
+            }
+            if (!note.isNullOrBlank()) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Column(horizontalAlignment = Alignment.End) {
@@ -411,6 +634,228 @@ private fun CallRowItem(
                         .padding(top = 4.dp)
                         .size(8.dp)
                         .background(MaterialTheme.colorScheme.primary, CircleShape)
+                )
+            }
+        }
+    }
+}
+
+/** Same number on the same day, newest first; [latest] is the visible row. */
+private data class CallGroup(val key: String, val calls: List<CallRow>) {
+    val latest: CallRow get() = calls.first()
+}
+
+/**
+ * Swipe one way to call, the other to message. The row is never actually
+ * dismissed (confirmValueChange returns false), it just snaps back after
+ * firing the action. SwipeToDismissBox ships in Material3 1.2+, and the
+ * Compose BOM here (2024.09.03, Material3 1.3) has it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeCallRow(
+    enabled: Boolean,
+    onSwipeCall: () -> Unit,
+    onSwipeMessage: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val state = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> onSwipeCall()
+                SwipeToDismissBoxValue.EndToStart -> onSwipeMessage()
+                SwipeToDismissBoxValue.Settled -> Unit
+            }
+            false
+        },
+        positionalThreshold = { it * 0.35f }
+    )
+    SwipeToDismissBox(
+        state = state,
+        gesturesEnabled = enabled,
+        backgroundContent = {
+            val calling = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (calling) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.secondaryContainer
+                    )
+                    .padding(horizontal = 20.dp),
+                contentAlignment = if (calling) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Text(
+                    text = stringResource(
+                        if (calling) R.string.call else R.string.send_a_message
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (calling) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+        },
+        content = { content() }
+    )
+}
+
+@Composable
+private fun TalkTimeCard(model: AppModel, calls: List<CallRow>, arabic: Boolean) {
+    if (calls.isEmpty()) return
+    val stats = remember(calls) {
+        val talked = calls.filter { it.duration > 0 }
+        val total = talked.sumOf { it.duration }
+        val missed = calls.count { it.type == CallLog.Calls.MISSED_TYPE }
+        val top = talked.groupBy { it.normalized.ifBlank { it.number } }
+            .maxByOrNull { entry -> entry.value.sumOf { it.duration } }
+        Triple(total, missed, top)
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                stringResource(R.string.talk_time),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.size(4.dp))
+            Text(
+                text = localizeDigits(
+                    stringResource(
+                        R.string.talk_time_body,
+                        Format.talkTime(stats.first), calls.size, stats.second
+                    ),
+                    arabic
+                ),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            stats.third?.let { top ->
+                val sample = top.value.first()
+                val who = model.nameFor(sample.number, sample.name)
+                    ?: Phones.format(sample.number)
+                Text(
+                    text = localizeDigits(
+                        stringResource(
+                            R.string.top_caller, who,
+                            Format.talkTime(top.value.sumOf { it.duration })
+                        ),
+                        arabic
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Voicemail section. Lists visual-voicemail rows when the platform actually
+ * serves them (rare; see VoicemailRepo), otherwise explains the limit and
+ * offers to call the carrier number / speed-dial 1.
+ */
+@Composable
+private fun VoicemailCard(model: AppModel, onCall: (String) -> Unit, arabic: Boolean) {
+    val context = LocalContext.current
+    val data by produceState<Pair<List<com.lephono.bisto.data.VoicemailRow>, String?>>(
+        initialValue = emptyList<com.lephono.bisto.data.VoicemailRow>() to null
+    ) {
+        value = withContext(Dispatchers.IO) {
+            VoicemailRepo.load(context) to VoicemailRepo.carrierNumber(context)
+        }
+    }
+    val rows = data.first
+    val number = data.second ?: model.voicemailNumber
+    val unread = rows.count { !it.isRead }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.call_voicemail),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (unread > 0) {
+                    Text(
+                        localizeDigits(stringResource(R.string.voicemail_unread, unread), arabic),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            Spacer(Modifier.size(4.dp))
+            if (rows.isEmpty()) {
+                Text(
+                    stringResource(R.string.voicemail_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                rows.take(5).forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { number?.let(onCall) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                model.nameFor(row.number) ?: Phones.format(row.number),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = localizeDigits(
+                                    Format.dayLabel(row.date) + " " + Format.time(row.date) +
+                                        if (row.durationSeconds > 0) {
+                                            " · " + Format.duration(row.durationSeconds)
+                                        } else {
+                                            ""
+                                        },
+                                    arabic
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!row.isRead) {
+                            Box(
+                                Modifier
+                                    .size(8.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+            if (number != null) {
+                Button(onClick = { onCall(number) }) {
+                    Text(
+                        stringResource(R.string.voicemail_call) + " · " +
+                            localizeDigits(Phones.format(number), arabic)
+                    )
+                }
+            } else {
+                Text(
+                    stringResource(R.string.voicemail_no_number),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

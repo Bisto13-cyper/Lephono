@@ -30,6 +30,8 @@ object Backup {
         val s = JSONObject()
         s.put("theme", settings.theme)
         s.put("accent", settings.accent)
+        s.put("customAccent", settings.customAccent)
+        s.put("language", settings.language)
         s.put("density", settings.density)
         s.put("arabicDigits", settings.arabicDigits)
         s.put("showGroups", settings.showGroups)
@@ -90,6 +92,10 @@ object Backup {
                     Settings(
                         theme = it.optString("theme", Settings.THEME_DARK),
                         accent = it.optInt("accent", 0),
+                        customAccent = it.optInt("customAccent", 0),
+                        language = Settings.sanitizedLanguage(
+                            it.optString("language", Settings.LANG_SYSTEM)
+                        ),
                         density = it.optString("density", "comfortable"),
                         arabicDigits = it.optBoolean("arabicDigits", false),
                         showGroups = it.optBoolean("showGroups", true),

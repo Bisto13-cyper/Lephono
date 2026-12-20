@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,7 @@ import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.ContactQrDialog
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.localizeDigits
@@ -92,6 +94,7 @@ fun ContactDetailScreen(
     var editingBirthday by remember { mutableStateOf(false) }
     var birthdayDraft by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
+    var showQr by remember { mutableStateOf(false) }
     var extras by remember(contact.id) { mutableStateOf(ContactExtras.Extras(null, emptyList())) }
 
     val lines = model.lines.collectAsState().value
@@ -214,9 +217,14 @@ fun ContactDetailScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            AssistChip(
+                onClick = { showQr = true },
+                label = { Text(stringResource(R.string.qr_code)) }
+            )
             AssistChip(
                 onClick = { contact.primary?.let { Share.whatsapp(context, it.number) } },
                 label = { Text("WhatsApp") }
@@ -485,6 +493,15 @@ fun ContactDetailScreen(
             )
         }
         Spacer(Modifier.size(24.dp))
+    }
+
+    if (showQr) {
+        ContactQrDialog(
+            name = contact.name,
+            vcard = model.exportContactText(contact.lookupKey)
+                ?: com.lephono.bisto.data.VCard.build(contact, extras.birthday, extras.websites),
+            onDismiss = { showQr = false }
+        )
     }
 
     if (renaming) {

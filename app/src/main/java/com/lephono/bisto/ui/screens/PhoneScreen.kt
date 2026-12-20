@@ -81,11 +81,15 @@ fun PhoneScreen(
     onOpenRoleSettings: () -> Unit,
     favourites: List<Contact>,
     speedDial: Map<String, String>,
-    voicemail: String?
+    voicemail: String?,
+    initialNumber: String = "",
+    onCallNumberOnLine: (String, Int?) -> Unit = { n, _ -> onCallNumber(n) }
 ) {
     val context = LocalContext.current
     val contacts = model.contacts.collectAsState().value
-    var number by rememberSaveable { mutableStateOf("") }
+    var number by rememberSaveable(initialNumber) { mutableStateOf(initialNumber) }
+    val lines = model.lines.collectAsState().value
+    var selectedSubId by rememberSaveable { mutableStateOf<Int?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var showDiag by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf(false) }
@@ -248,6 +252,26 @@ fun PhoneScreen(
             )
         }
 
+        if (lines.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                androidx.compose.material3.FilterChip(
+                    selected = selectedSubId == null,
+                    onClick = { selectedSubId = null },
+                    label = { Text("SIM: Auto") }
+                )
+                lines.forEach { line ->
+                    androidx.compose.material3.FilterChip(
+                        selected = selectedSubId == line.subId,
+                        onClick = { selectedSubId = line.subId },
+                        label = { Text("SIM ${line.slot + 1} · " + line.label) }
+                    )
+                }
+            }
+        }
+
         DialpadGrid(
             keys = keys,
             useArabicDigits = useArabicDigits,
@@ -287,7 +311,7 @@ fun PhoneScreen(
                                     else response
                                 }
                             } else {
-                                onCallNumber(number)
+                                onCallNumberOnLine(number, selectedSubId)
                             }
                         },
                         onLongClick = {

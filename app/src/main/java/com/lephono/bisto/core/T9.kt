@@ -62,9 +62,17 @@ object T9 {
                 'ة' -> 'ه'
                 'ؤ' -> 'و'
                 'ئ' -> 'ي'
+                // German umlauts fold to their base letter so "Müller" is found by
+                // typing "muller" and gets a full T9 key instead of a gap.
+                'ä' -> 'a'
+                'ö' -> 'o'
+                'ü' -> 'u'
                 else -> c
             }
-            if (mapped.isLetterOrDigit()) sb.append(mapped)
+            // ß is two letters when spelled out, so it cannot fold to one char:
+            // "Straße" and "Strasse" must land on the same key.
+            if (c == 'ß') sb.append("ss")
+            else if (mapped.isLetterOrDigit()) sb.append(mapped)
         }
         return sb.toString()
     }

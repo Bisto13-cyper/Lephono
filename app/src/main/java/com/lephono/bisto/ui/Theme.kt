@@ -6,6 +6,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.lephono.bisto.core.Settings
 
 val Accents = listOf(
     Color(0xFF7CC4FF),
@@ -24,9 +26,18 @@ val ContactColours = listOf(
 fun LephonoTheme(
     theme: String,
     accentIndex: Int,
+    customAccent: Int = 0,
     content: @Composable () -> Unit
 ) {
-    val accent = Accents.getOrElse(accentIndex) { Accents[0] }
+    // A custom colour only counts once one is actually picked; until then the
+    // first preset stands in so the Custom chip never renders transparent.
+    val custom = accentIndex == Settings.ACCENT_CUSTOM && customAccent != 0
+    val accent = if (custom) Color(customAccent)
+        else Accents.getOrElse(accentIndex) { Accents[0] }
+    // Presets are pastels and take dark text; a custom colour can be anything,
+    // so its on-colour follows its luminance instead.
+    val onAccent = if (custom && accent.luminance() <= 0.5f) Color.White
+        else Color(0xFF06121C)
     val dark = theme != "light"
     val bg = when (theme) {
         "amoled" -> Color(0xFF000000)
@@ -56,7 +67,7 @@ fun LephonoTheme(
     val scheme = if (dark) {
         darkColorScheme(
             primary = accent,
-            onPrimary = Color(0xFF06121C),
+            onPrimary = onAccent,
             secondary = accent,
             background = bg,
             onBackground = onBg,
@@ -69,9 +80,11 @@ fun LephonoTheme(
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF0B62A8),
-            onPrimary = Color.White,
-            secondary = Color(0xFF0B62A8),
+            // Preset pastels are too pale on white, so light keeps its blue;
+            // a custom colour is the owner's explicit choice and is honoured.
+            primary = if (custom) accent else Color(0xFF0B62A8),
+            onPrimary = if (custom) onAccent else Color.White,
+            secondary = if (custom) accent else Color(0xFF0B62A8),
             background = bg,
             onBackground = onBg,
             surface = surface,
