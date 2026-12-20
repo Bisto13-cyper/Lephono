@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,10 +57,13 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.CallRow
+import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.CallNotes
 import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.RecentActivityLog
+import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.data.VoicemailRepo
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
@@ -93,8 +98,15 @@ fun RecentScreen(
     val settings = model.settings.collectAsState().value
     val arabic = settings.arabicDigits
     var notes by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    LaunchedEffect(Unit) {
+    var recentSms by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
+    var reminderLog by remember {
+        mutableStateOf<List<RecentActivityLog.ReminderEntry>>(emptyList())
+    }
+    var activityTick by remember { mutableStateOf(0) }
+    LaunchedEffect(activityTick) {
         notes = withContext(Dispatchers.IO) { CallNotes.all(context) }
+        recentSms = withContext(Dispatchers.IO) { SmsRepo(context).recentMessages(20) }
+        reminderLog = withContext(Dispatchers.IO) { RecentActivityLog.reminders(context) }
     }
 
     val visible = remember(calls, blockedNow) { calls.filter { !blockedNow.contains(it.normalized) } }
@@ -143,7 +155,14 @@ fun RecentScreen(
                     settings.missedReminderMinutes,
                     ("missed" + missed.id).hashCode()
                 )
-                if (ok) CallNotes.markMissedReminded(context, missed.id)
+                if (ok) {
+                    CallNotes.markMissedReminded(context, missed.id)
+                    RecentActivityLog.recordReminder(
+                        context, missed.number, who,
+                        System.currentTimeMillis() +
+                            settings.missedReminderMinutes.coerceAtLeast(1) * 60_000L
+                    )
+                }
             }
         }
     }
@@ -269,6 +288,24 @@ fun RecentScreen(
                         )
                     }
                 }
+            }
+            item {
+                QuickContactsStrip(
+                    model = model,
+                    onCall = onCall,
+                    onMessage = { SmsCompose.open(context, it) }
+                )
+            }
+            item {
+                RecentActivityFeed(
+                    model = model,
+                    calls = visible,
+                    messages = recentSms,
+                    reminders = reminderLog,
+                    arabic = arabic,
+                    onCall = onCall,
+                    onMessage = { SmsCompose.open(context, it) }
+                )
             }
             item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }
             item { VoicemailCard(model = model, onCall = onCall, arabic = arabic) }
@@ -518,6 +555,10 @@ fun RecentScreen(
                 triggerAt,
                 ("remind" + target.id + triggerAt).hashCode()
             )
+            if (ok) {
+                RecentActivityLog.recordReminder(context, target.number, who, triggerAt)
+                activityTick++
+            }
             message = context.getString(
                 if (ok) R.string.reminder_set else R.string.reminder_failed
             )
@@ -884,6 +925,212 @@ private fun VoicemailCard(model: AppModel, onCall: (String) -> Unit, arabic: Boo
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+
+/**
+ * Favourite (starred) contacts as a horizontal strip: tap to call, long-press
+ * to message. Same favourites the Phone tab shows; repeated here so Recent
+ * is a one-tap launchpad too.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QuickContactsStrip(
+    model: AppModel,
+    onCall: (String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val favourites = model.contacts.collectAsState().value
+        .filter { it.starred && it.primary != null }
+        .take(12)
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(
+            stringResource(R.string.m18_quick_contacts),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 20.dp)
+        )
+        if (favourites.isEmpty()) {
+            Text(
+                stringResource(R.string.m18_no_favourites),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(favourites, key = { it.lookupKey }) { c ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .combinedClickable(
+                                onClick = { c.primary?.let { onCall(it.number) } },
+                                onLongClick = { c.primary?.let { onMessage(it.number) } }
+                            )
+                            .padding(vertical = 4.dp)
+                    ) {
+                        com.lephono.bisto.ui.PhotoAvatar(
+                            photoUri = c.photoUri,
+                            initials = c.initials,
+                            colour = ContactColours[
+                                Math.floorMod(c.name.hashCode(), ContactColours.size)
+                            ],
+                            size = 52
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(
+                            c.name.substringBefore(" "),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class ActivityItem(
+    val kind: Int, // 0 call, 1 message, 2 reminder
+    val date: Long,
+    val title: String,
+    val subtitle: String,
+    val number: String
+)
+
+/**
+ * One merged feed of what happened lately: calls, SMS and reminders set from
+ * this tab, newest first (upcoming reminders sort to the top by trigger
+ * time). Tap a call/reminder to call back, a message to open the composer.
+ */
+@Composable
+private fun RecentActivityFeed(
+    model: AppModel,
+    calls: List<CallRow>,
+    messages: List<SmsMessage>,
+    reminders: List<RecentActivityLog.ReminderEntry>,
+    arabic: Boolean,
+    onCall: (String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val items = remember(calls, messages, reminders) {
+        val out = ArrayList<ActivityItem>()
+        for (call in calls.take(15)) {
+            out.add(
+                ActivityItem(
+                    kind = 0, date = call.date,
+                    title = model.nameFor(call.number, call.name)
+                        ?: Phones.format(call.number),
+                    subtitle = Phones.format(call.number),
+                    number = call.number
+                )
+            )
+        }
+        for (sms in messages.take(15)) {
+            out.add(
+                ActivityItem(
+                    kind = 1, date = sms.date,
+                    title = model.nameFor(sms.address) ?: Phones.format(sms.address),
+                    subtitle = sms.body.replace('\n', ' ').take(80),
+                    number = sms.address
+                )
+            )
+        }
+        for (reminder in reminders) {
+            out.add(
+                ActivityItem(
+                    kind = 2, date = reminder.triggerAt,
+                    title = reminder.title,
+                    subtitle = Phones.format(reminder.number),
+                    number = reminder.number
+                )
+            )
+        }
+        out.sortedByDescending { it.date }.take(12)
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                stringResource(R.string.m18_recent_activity),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.size(4.dp))
+            if (items.isEmpty()) {
+                Text(
+                    stringResource(R.string.m18_activity_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            for (item in items) {
+                val kindLabel = stringResource(
+                    when (item.kind) {
+                        1 -> R.string.m18_activity_message
+                        2 -> R.string.m18_activity_reminder
+                        else -> R.string.m18_activity_call
+                    }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (item.kind == 1) onMessage(item.number)
+                            else onCall(item.number)
+                        }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        kindLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (item.subtitle.isNotBlank()) {
+                            Text(
+                                item.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        localizeDigits(
+                            Format.dayLabel(item.date) + " " + Format.time(item.date),
+                            arabic
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

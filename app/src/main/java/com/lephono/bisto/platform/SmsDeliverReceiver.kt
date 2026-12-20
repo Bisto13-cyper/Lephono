@@ -46,6 +46,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         }
         try {
             context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+            SmsBubbles.notifyIncoming(context, address, body.toString(), date)
         } catch (t: Throwable) {
         }
     }

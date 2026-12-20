@@ -479,6 +479,75 @@ object ContactsWriter {
         }
     }
 
+    fun addEmail(
+        context: Context,
+        lookupKey: String,
+        address: String,
+        type: Int = ContactsContract.CommonDataKinds.Email.TYPE_HOME,
+        label: String = ""
+    ): Boolean {
+        return try {
+            val rawId = rawContactId(context, lookupKey) ?: return false
+            val values = ContentValues().apply {
+                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                put(
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
+                )
+                put(ContactsContract.CommonDataKinds.Email.ADDRESS, address.trim())
+                put(ContactsContract.CommonDataKinds.Email.TYPE, type)
+                if (label.isNotBlank()) {
+                    put(ContactsContract.CommonDataKinds.Email.LABEL, label)
+                }
+            }
+            context.contentResolver.insert(ContactsContract.Data.CONTENT_URI, values) != null
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    fun deleteEmail(context: Context, lookupKey: String, address: String): Boolean {
+        return try {
+            val rawId = rawContactId(context, lookupKey) ?: return false
+            context.contentResolver.delete(
+                ContactsContract.Data.CONTENT_URI,
+                "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ? AND " +
+                    "${ContactsContract.CommonDataKinds.Email.ADDRESS} = ?",
+                arrayOf(
+                    rawId.toString(),
+                    ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+                    address
+                )
+            ) > 0
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Per-contact ringtone on the provider row (CUSTOM_RINGTONE), so the
+     * system dialer honours it too. Null/blank clears back to the default.
+     * A copy also lives in ContactMeta, since some sync adapters drop it.
+     */
+    fun setCustomRingtone(context: Context, contactId: Long, uri: String?): Boolean {
+        return try {
+            val contactUri = Uri.withAppendedPath(
+                ContactsContract.Contacts.CONTENT_URI, contactId.toString()
+            )
+            val values = ContentValues().apply {
+                if (uri.isNullOrBlank()) {
+                    putNull(ContactsContract.Contacts.CUSTOM_RINGTONE)
+                } else {
+                    put(ContactsContract.Contacts.CUSTOM_RINGTONE, uri)
+                }
+            }
+            context.contentResolver.update(contactUri, values, null, null) > 0
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     fun delete(context: Context, lookupKey: String): Boolean {
         return try {
             val uri = Uri.withAppendedPath(

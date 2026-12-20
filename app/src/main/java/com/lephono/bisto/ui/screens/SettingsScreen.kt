@@ -1,5 +1,18 @@
 package com.lephono.bisto.ui.screens
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings as AndroidSettings
+import android.provider.Telephony
+import android.telecom.TelecomManager
+import android.text.format.Formatter
+
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -7,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,7 +37,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,25 +54,44 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.AccentColor
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.data.AppLock
+import com.lephono.bisto.data.AppLockGate
+import com.lephono.bisto.data.AppLockGateScreen
+import com.lephono.bisto.data.Backup
 import com.lephono.bisto.data.CallScreenPrefs
+import com.lephono.bisto.data.Prefs
+import com.lephono.bisto.data.ScheduledBackup
+import com.lephono.bisto.platform.Diagnostics
+import com.lephono.bisto.platform.Lines
+import com.lephono.bisto.platform.Role
+import com.lephono.bisto.platform.ScreeningPrefs
 import com.lephono.bisto.ui.CallEndButton
 import com.lephono.bisto.ui.CallScreenBackground
 import com.lephono.bisto.ui.IncomingStylePreview
+import com.lephono.bisto.ui.Accents
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.SettingsRow
+import com.lephono.bisto.ui.ThemeBuilderSwatches
+import com.lephono.bisto.ui.lephonoTabIcon
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -87,26 +122,13 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 try {
-                    val text = model.exportData()
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                    val text = withContext(Dispatchers.IO) {
+                        Backup.collectFull(context, settings)
+                    }
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        it.write(text.toByteArray(Charsets.UTF_8))
+                    }
                     status = context.getString(R.string.backup_done)
-                } catch (t: Throwable) {
-                    status = context.getString(R.string.backup_failed)
-                }
-            }
-        }
-    }
-
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val text = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.use { it.readText() } ?: ""
-                    val ok = model.importData(text)
-                    status = context.getString(if (ok) R.string.restore_done else R.string.backup_failed)
                 } catch (t: Throwable) {
                     status = context.getString(R.string.backup_failed)
                 }
@@ -130,6 +152,23 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    // 1.8 managers: each opens as its own sub-screen inside Settings.
+    var manager by rememberSaveable { mutableStateOf<String?>(null) }
+    BackHandler(enabled = manager != null) { manager = null }
+    if (manager != null) {
+        ManagerScreen(
+            manager = manager ?: "",
+            model = model,
+            settings = settings,
+            set = { block -> set(block) },
+            onRequestRole = onRequestRole,
+            onRequestSmsRole = onRequestSmsRole,
+            onRequestScreeningRole = onRequestScreeningRole,
+            onBack = { manager = null }
+        )
+        return
     }
 
     Column(
@@ -702,11 +741,11 @@ fun SettingsScreen(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                for (i in 0 until 5) {
-                    FilterChip(
+                Settings.ACCENT_PRESET_INDICES.forEach { i ->
+                    AccentSwatch(
+                        color = Accents[i],
                         selected = settings.accent == i,
-                        onClick = { set { it.copy(accent = i) } },
-                        label = { Text("${i + 1}") }
+                        onClick = { set { it.copy(accent = i) } }
                     )
                 }
                 FilterChip(
@@ -786,6 +825,30 @@ fun SettingsScreen(
 
         SectionCard {
             Text(
+                stringResource(R.string.s18_managers),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                stringResource(R.string.s18_managers_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(6.dp))
+            MANAGERS.forEach { (key, titleRes) ->
+                SettingsRow(
+                    title = stringResource(titleRes),
+                    trailing = {
+                        TextButton(onClick = { manager = key }) {
+                            Text(stringResource(R.string.s18_open))
+                        }
+                    }
+                )
+            }
+        }
+
+        SectionCard {
+            Text(
                 stringResource(R.string.backup),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
@@ -800,12 +863,16 @@ fun SettingsScreen(
                 Text(stringResource(R.string.backup_app))
             }
             Spacer(Modifier.size(6.dp))
-            Button(onClick = { restoreLauncher.launch(arrayOf("application/json", "text/plain")) }) {
+            Button(onClick = { manager = "backup" }) {
                 Text(stringResource(R.string.restore_app))
             }
             Spacer(Modifier.size(6.dp))
             Button(onClick = { importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*")) }) {
                 Text(stringResource(R.string.import_contacts))
+            }
+            Spacer(Modifier.size(6.dp))
+            Button(onClick = { manager = "backup" }) {
+                Text(stringResource(R.string.s18_backup_title))
             }
             if (status != null) {
                 Spacer(Modifier.size(8.dp))
@@ -1246,6 +1313,7 @@ private fun themeName(key: String): String = when (key) {
     Settings.THEME_DARK_BLUE -> stringResource(R.string.theme_dark_blue)
     Settings.THEME_MIDNIGHT -> stringResource(R.string.theme_midnight)
     Settings.THEME_LIGHT -> stringResource(R.string.theme_light)
+    Settings.THEME_CUSTOM -> stringResource(R.string.s18_theme_custom_name)
     else -> stringResource(R.string.theme_dark)
 }
 
@@ -1283,6 +1351,1839 @@ private fun TabThemeRow(tabKey: String, settings: Settings, onPick: (String?) ->
                 selected = settings.tabThemes[tabKey] == t,
                 onClick = { onPick(t) },
                 label = { Text(themeName(t)) }
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 1.8 managers. Each is a sub-screen inside Settings (see ManagerScreen).
+// INTEGRATION NOTES for parent (surfaces outside this slice):
+//  - Icons: MainActivity bottom bar -> lephonoTabIcon(tab.key,
+//    settings.iconStyle, settings.tabIcons[tab.key]) (ui/Theme.kt).
+//  - Custom theme: MainActivity -> LephonoTheme(settings, themeFor(tab)).
+//  - SIM defaults/labels/colours: Dialer/SmsSender/Lines badges should read
+//    settings.defaultSimSubId / defaultSmsSimSubId / simLabel() / simColor().
+//  - Feature/experimental gates: surfaces check settings.featureEnabled(key)
+//    / experimentalEnabled(key); toggles here only store the flags.
+//  - App lock / hide contacts: gate tabs+vault with AppLock.shouldLock +
+//    AppLockGateScreen, AppLock.lockAll() on background.
+//  - Diagnostics crash log: Diagnostics.installCrashHandler(context) early.
+// ============================================================================
+
+private val MANAGERS: List<Pair<String, Int>> = listOf(
+    "permissions" to R.string.s18_perm_title,
+    "defaults" to R.string.s18_defaults_title,
+    "sim" to R.string.s18_sim_title,
+    "notifications" to R.string.s18_notif_title,
+    "storage" to R.string.s18_storage_title,
+    "theme" to R.string.s18_theme_title,
+    "icons" to R.string.s18_icons_title,
+    "backup" to R.string.s18_backup_title,
+    "diagnostics" to R.string.s18_diag_title,
+    "features" to R.string.s18_features_title,
+    "experimental" to R.string.s18_exp_title,
+    "applock" to R.string.s18_lock_title
+)
+
+@Composable
+private fun ManagerScreen(
+    manager: String,
+    model: AppModel,
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit,
+    onRequestRole: () -> Unit,
+    onRequestSmsRole: () -> Unit,
+    onRequestScreeningRole: () -> Unit,
+    onBack: () -> Unit
+) {
+    val titleRes = MANAGERS.firstOrNull { it.first == manager }?.second
+        ?: R.string.s18_managers
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+            }
+            Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium)
+        }
+        when (manager) {
+            "permissions" -> PermissionManager()
+            "defaults" -> DefaultsManager(onRequestRole, onRequestSmsRole, onRequestScreeningRole)
+            "sim" -> SimManager(settings, set)
+            "notifications" -> NotificationManagerSection()
+            "storage" -> StorageManager()
+            "theme" -> ThemeManager(settings, set)
+            "icons" -> IconManager(settings, set)
+            "backup" -> BackupManager(model, settings)
+            "diagnostics" -> DiagnosticsManager()
+            "features" -> FeatureTogglesManager(settings, set)
+            "experimental" -> ExperimentalManager(settings, set)
+            "applock" -> AppLockManager(settings, set)
+        }
+        Spacer(Modifier.size(30.dp))
+    }
+}
+
+@Composable
+private fun ManagerTitle(titleRes: Int) {
+    Text(
+        stringResource(titleRes),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(6.dp))
+}
+
+@Composable
+private fun ManagerBody(bodyRes: Int) {
+    Text(
+        stringResource(bodyRes),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(8.dp))
+}
+
+@Composable
+private fun ToggleRow(
+    titleRes: Int,
+    checked: Boolean,
+    subtitleRes: Int? = null,
+    onChange: (Boolean) -> Unit
+) {
+    SettingsRow(
+        title = stringResource(titleRes),
+        subtitle = subtitleRes?.let { stringResource(it) },
+        trailing = { Switch(checked = checked, onCheckedChange = onChange) }
+    )
+}
+
+@Composable
+private fun AccentSwatch(color: Color, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(color)
+            .border(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant,
+                shape = CircleShape
+            )
+            .clickable { onClick() }
+    )
+}
+
+private fun openIntent(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (t: Throwable) {
+        try {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (t2: Throwable) {
+        }
+    }
+}
+
+private fun appSettingsIntent(context: Context): Intent =
+    Intent(
+        AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    )
+
+private fun formatBytes(context: Context, bytes: Long): String =
+    Formatter.formatFileSize(context, bytes)
+
+private fun formatTime(millis: Long): String =
+    if (millis <= 0L) "" else java.text.SimpleDateFormat(
+        "yyyy-MM-dd HH:mm", java.util.Locale.US
+    ).format(java.util.Date(millis))
+
+// ---- Permission Manager ------------------------------------------------------
+
+@Composable
+private fun PermissionManager() {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val singleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { tick++ }
+    val multiLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { tick++ }
+
+    val permissions: List<Pair<String, Int>> = buildList {
+        add(Manifest.permission.READ_CONTACTS to R.string.s18_perm_contacts)
+        add(Manifest.permission.WRITE_CONTACTS to R.string.s18_perm_write_contacts)
+        add(Manifest.permission.READ_CALL_LOG to R.string.s18_perm_call_log)
+        add(Manifest.permission.WRITE_CALL_LOG to R.string.s18_perm_write_call_log)
+        add(Manifest.permission.READ_PHONE_STATE to R.string.s18_perm_phone_state)
+        add(Manifest.permission.READ_PHONE_NUMBERS to R.string.s18_perm_phone_numbers)
+        add(Manifest.permission.CALL_PHONE to R.string.s18_perm_call_phone)
+        add(Manifest.permission.ANSWER_PHONE_CALLS to R.string.s18_perm_answer)
+        add(Manifest.permission.READ_SMS to R.string.s18_perm_read_sms)
+        add(Manifest.permission.SEND_SMS to R.string.s18_perm_send_sms)
+        add(Manifest.permission.RECEIVE_SMS to R.string.s18_perm_receive_sms)
+        add(Manifest.permission.RECORD_AUDIO to R.string.s18_perm_record_audio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            add(Manifest.permission.BLUETOOTH_CONNECT to R.string.s18_perm_bluetooth)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS to R.string.s18_perm_notifications)
+        }
+    }
+    // tick is read so the list re-checks after a permission result.
+    val missing = remember(tick) {
+        permissions.map { it.first }.filter { !Diagnostics.isGranted(context, it) }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_perm_title)
+        ManagerBody(R.string.s18_perm_body)
+        if (missing.isNotEmpty()) {
+            Button(onClick = { multiLauncher.launch(missing.toTypedArray()) }) {
+                Text(stringResource(R.string.s18_perm_request_all))
+            }
+            Spacer(Modifier.size(8.dp))
+        }
+        permissions.forEach { (permission, labelRes) ->
+            val granted = remember(tick, permission) {
+                Diagnostics.isGranted(context, permission)
+            }
+            SettingsRow(
+                title = stringResource(labelRes),
+                subtitle = stringResource(
+                    if (granted) R.string.s18_granted else R.string.s18_denied
+                ),
+                trailing = {
+                    if (!granted) {
+                        TextButton(onClick = { singleLauncher.launch(permission) }) {
+                            Text(stringResource(R.string.s18_request))
+                        }
+                    } else {
+                        Text(
+                            "✓",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                }
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            val fullScreenOk = remember(tick) { nm?.canUseFullScreenIntent() == true }
+            SettingsRow(
+                title = stringResource(R.string.s18_perm_full_screen),
+                subtitle = stringResource(
+                    if (fullScreenOk) R.string.s18_granted else R.string.s18_denied
+                ),
+                trailing = {
+                    if (!fullScreenOk) {
+                        TextButton(onClick = {
+                            openIntent(
+                                context,
+                                Intent(
+                                    AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.fromParts("package", context.packageName, null)
+                                )
+                            )
+                        }) { Text(stringResource(R.string.s18_open)) }
+                    }
+                }
+            )
+            ManagerBody(R.string.s18_perm_full_screen_body)
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { openIntent(context, appSettingsIntent(context)) }) {
+            Text(stringResource(R.string.s18_perm_open_app_settings))
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+// ---- Default Apps Status ------------------------------------------------------
+
+@Composable
+private fun DefaultsManager(
+    onRequestRole: () -> Unit,
+    onRequestSmsRole: () -> Unit,
+    onRequestScreeningRole: () -> Unit
+) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val dialerHeld = remember(tick) { Role.isDialer(context) }
+    val dialerAvailable = remember(tick) { Role.isAvailable(context) }
+    val smsHeld = remember(tick) { Role.isDefaultSms(context) }
+    val smsAvailable = remember(tick) { Role.smsRoleAvailable(context) }
+    val screeningHeld = remember(tick) { Role.isCallScreeningHeld(context) }
+    val screeningActive = remember(tick) { Role.isCallScreeningActive(context) }
+    val screeningAvailable = remember(tick) { Role.isCallScreeningAvailable(context) }
+    val defaultDialerPkg = remember(tick) {
+        try {
+            context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        } catch (t: Throwable) {
+            null
+        }
+    }
+    val defaultSmsPkg = remember(tick) {
+        try {
+            Telephony.Sms.getDefaultSmsPackage(context)
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_defaults_title)
+        ManagerBody(R.string.s18_defaults_body)
+
+        DefaultRoleRow(
+            titleRes = R.string.s18_defaults_dialer,
+            held = dialerHeld,
+            available = dialerAvailable,
+            currentPackage = defaultDialerPkg,
+            onRequest = onRequestRole
+        )
+        DefaultRoleRow(
+            titleRes = R.string.s18_defaults_sms,
+            held = smsHeld,
+            available = smsAvailable,
+            currentPackage = defaultSmsPkg,
+            onRequest = onRequestSmsRole
+        )
+        // Screening can be active via the dialer role without holding its own.
+        SettingsRow(
+            title = stringResource(R.string.s18_defaults_screening),
+            subtitle = stringResource(
+                when {
+                    screeningActive -> R.string.screening_active
+                    !screeningAvailable -> R.string.s18_unavailable
+                    else -> R.string.s18_not_held
+                }
+            ),
+            trailing = {
+                if (!screeningHeld && screeningAvailable) {
+                    TextButton(onClick = onRequestScreeningRole) {
+                        Text(stringResource(R.string.s18_request))
+                    }
+                }
+            }
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = { Role.openDefaultApps(context) }) {
+            Text(stringResource(R.string.s18_open_default_apps))
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+@Composable
+private fun DefaultRoleRow(
+    titleRes: Int,
+    held: Boolean,
+    available: Boolean,
+    currentPackage: String?,
+    onRequest: () -> Unit
+) {
+    Column {
+        SettingsRow(
+            title = stringResource(titleRes),
+            subtitle = stringResource(
+                when {
+                    held -> R.string.s18_held
+                    !available -> R.string.s18_unavailable
+                    else -> R.string.s18_not_held
+                }
+            ),
+            trailing = {
+                if (!held && available) {
+                    TextButton(onClick = onRequest) {
+                        Text(stringResource(R.string.s18_request))
+                    }
+                } else if (held) {
+                    Text(
+                        "✓",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        )
+        if (!currentPackage.isNullOrBlank()) {
+            Text(
+                stringResource(R.string.s18_current_default, currentPackage),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+// ---- SIM Management ------------------------------------------------------------
+
+@Composable
+private fun SimManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { tick++ }
+    val lines = remember(tick) { Lines.list(context) }
+    val systemDefaultSubId = remember(tick) { Lines.defaultSubId(context) }
+    val simColors = listOf(
+        0xFF7CC4FF.toInt(), 0xFFFFC98B.toInt(), 0xFF9BE7B0.toInt(), 0xFFC9B6FF.toInt(),
+        0xFFFF9BA8.toInt(), 0xFF6FE3D4.toInt(), 0xFFFFD76F.toInt(), 0xFF9AA2AE.toInt()
+    )
+
+    SectionCard {
+        ManagerTitle(R.string.s18_sim_title)
+        ManagerBody(R.string.s18_sim_body)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = settings.defaultSimSubId < 0,
+                onClick = { set { it.copy(defaultSimSubId = -1) } },
+                label = {
+                    Text(
+                        stringResource(R.string.s18_sim_default_call) + ": " +
+                            stringResource(R.string.s18_sim_system_auto)
+                    )
+                }
+            )
+            FilterChip(
+                selected = settings.defaultSmsSimSubId < 0,
+                onClick = { set { it.copy(defaultSmsSimSubId = -1) } },
+                label = {
+                    Text(
+                        stringResource(R.string.s18_sim_default_sms) + ": " +
+                            stringResource(R.string.s18_sim_system_auto)
+                    )
+                }
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        if (lines.isEmpty()) {
+            Text(
+                stringResource(R.string.s18_sim_none),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            ManagerBody(R.string.s18_sim_none_body)
+            Button(onClick = { permLauncher.launch(Manifest.permission.READ_PHONE_STATE) }) {
+                Text(stringResource(R.string.s18_request))
+            }
+        }
+        lines.forEach { line ->
+            val customLabel = settings.simLabel(line.subId)
+            var labelText by remember(line.subId) { mutableStateOf(customLabel ?: "") }
+            val badgeColor = settings.simColor(line.subId) ?: Lines.colourForSlot(line.slot)
+            Spacer(Modifier.size(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(badgeColor))
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.s18_sim_slot, line.slot + 1) +
+                        " · " + (customLabel ?: line.label) +
+                        if (line.carrier.isNotBlank() && line.carrier != line.label) {
+                            " · " + line.carrier
+                        } else {
+                            ""
+                        } +
+                        if (line.subId == systemDefaultSubId) {
+                            " · " + stringResource(R.string.s18_sim_system_default)
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+            if (line.number.isNotBlank()) {
+                Text(
+                    Diagnostics.maskNumber(line.number),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.size(6.dp))
+            androidx.compose.material3.OutlinedTextField(
+                value = labelText,
+                onValueChange = { v ->
+                    labelText = v
+                    set { st ->
+                        st.copy(
+                            simLabels = if (v.isBlank()) st.simLabels - line.subId.toString()
+                            else st.simLabels + (line.subId.toString() to v)
+                        )
+                    }
+                },
+                singleLine = true,
+                label = { Text(stringResource(R.string.s18_sim_label_hint)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(R.string.s18_sim_color),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                simColors.forEach { argb ->
+                    AccentSwatch(
+                        color = Color(argb),
+                        selected = badgeColor == argb,
+                        onClick = {
+                            set { st ->
+                                st.copy(simColors = st.simColors + (line.subId.toString() to argb))
+                            }
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.size(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = settings.defaultSimSubId == line.subId,
+                    onClick = {
+                        set {
+                            it.copy(
+                                defaultSimSubId = if (it.defaultSimSubId == line.subId) -1
+                                else line.subId
+                            )
+                        }
+                    },
+                    label = { Text(stringResource(R.string.s18_sim_default_call)) }
+                )
+                FilterChip(
+                    selected = settings.defaultSmsSimSubId == line.subId,
+                    onClick = {
+                        set {
+                            it.copy(
+                                defaultSmsSimSubId = if (it.defaultSmsSimSubId == line.subId) -1
+                                else line.subId
+                            )
+                        }
+                    },
+                    label = { Text(stringResource(R.string.s18_sim_default_sms)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Button(onClick = {
+            openIntent(context, Intent(AndroidSettings.ACTION_WIRELESS_SETTINGS))
+        }) {
+            Text(stringResource(R.string.s18_sim_open_system))
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+// ---- Notification Management -----------------------------------------------------
+
+@Composable
+private fun NotificationManagerSection() {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { tick++ }
+    val nm = context.getSystemService(NotificationManager::class.java)
+    val enabled = remember(tick) { nm?.areNotificationsEnabled() == true }
+    val channels = remember(tick) {
+        try {
+            nm?.notificationChannels.orEmpty()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_notif_title)
+        ManagerBody(R.string.s18_notif_body)
+        Text(
+            stringResource(if (enabled) R.string.s18_notif_enabled else R.string.s18_notif_disabled),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.error
+        )
+        Spacer(Modifier.size(8.dp))
+        if (!enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Button(onClick = { permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                Text(stringResource(R.string.s18_request))
+            }
+            Spacer(Modifier.size(6.dp))
+        }
+        Button(onClick = {
+            openIntent(
+                context,
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        }) {
+            Text(stringResource(R.string.s18_notif_open_settings))
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(R.string.s18_notif_channels),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (channels.isEmpty()) {
+            ManagerBody(R.string.s18_notif_no_channels)
+        }
+        channels.forEach { channel ->
+            SettingsRow(
+                title = channel.name?.toString() ?: channel.id,
+                subtitle = stringResource(
+                    R.string.s18_notif_importance,
+                    stringResource(importanceLabelRes(channel.importance))
+                ),
+                trailing = {
+                    TextButton(onClick = {
+                        openIntent(
+                            context,
+                            Intent(AndroidSettings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+                                .putExtra(AndroidSettings.EXTRA_CHANNEL_ID, channel.id)
+                        )
+                    }) { Text(stringResource(R.string.s18_open)) }
+                }
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = {
+            ensureKnownChannels(context)
+            tick++
+        }) {
+            Text(stringResource(R.string.s18_notif_ensure))
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+private fun importanceLabelRes(importance: Int): Int = when (importance) {
+    NotificationManager.IMPORTANCE_NONE -> R.string.s18_imp_none
+    NotificationManager.IMPORTANCE_MIN -> R.string.s18_imp_min
+    NotificationManager.IMPORTANCE_LOW -> R.string.s18_imp_low
+    NotificationManager.IMPORTANCE_HIGH -> R.string.s18_imp_high
+    NotificationManager.IMPORTANCE_MAX -> R.string.s18_imp_max
+    else -> R.string.s18_imp_default
+}
+
+/** Create Lephono channels that do not exist yet (ids match their owners). */
+private fun ensureKnownChannels(context: Context) {
+    try {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        fun ensure(id: String, nameRes: Int, importance: Int) {
+            if (nm.getNotificationChannel(id) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(id, context.getString(nameRes), importance)
+                )
+            }
+        }
+        ensure("lephono_calls_incoming", R.string.channel_incoming, NotificationManager.IMPORTANCE_HIGH)
+        ensure("lephono_calls_incoming_top", R.string.channel_top, NotificationManager.IMPORTANCE_HIGH)
+        ensure("lephono_calls_ongoing", R.string.channel_ongoing, NotificationManager.IMPORTANCE_LOW)
+        ScheduledBackup.ensureChannel(context)
+    } catch (t: Throwable) {
+    }
+}
+
+// ---- Storage Management ------------------------------------------------------------
+
+@Composable
+private fun StorageManager() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) }
+    var sizes by remember { mutableStateOf<Diagnostics.StorageSizes?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var confirmClear by remember { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(tick) {
+        sizes = withContext(Dispatchers.IO) { Diagnostics.storageSizes(context) }
+    }
+
+    val clearTitleRes = when (confirmClear) {
+        "cache" -> R.string.s18_clear_cache
+        "recordings" -> R.string.s18_clear_recordings
+        "backups" -> R.string.s18_clear_backups
+        else -> R.string.s18_storage_title
+    }
+    if (confirmClear != null) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = null },
+            title = {
+                Text(
+                    stringResource(
+                        R.string.s18_clear_confirm_title,
+                        stringResource(clearTitleRes)
+                    )
+                )
+            },
+            text = { Text(stringResource(R.string.s18_clear_confirm_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val what = confirmClear
+                    confirmClear = null
+                    scope.launch {
+                        val freed = withContext(Dispatchers.IO) {
+                            when (what) {
+                                "cache" -> Diagnostics.clearCache(context)
+                                "recordings" -> Diagnostics.clearRecordings(context)
+                                else -> Diagnostics.clearLocalBackups(context)
+                            }
+                        }
+                        status = context.getString(
+                            R.string.s18_freed, formatBytes(context, freed)
+                        )
+                        tick++
+                    }
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = null }) {
+                    Text(stringResource(R.string.s18_cancel))
+                }
+            }
+        )
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_storage_title)
+        ManagerBody(R.string.s18_storage_body)
+        val s = sizes
+        if (s == null) {
+            Text(stringResource(R.string.s18_refresh), style = MaterialTheme.typography.bodySmall)
+        } else {
+            StorageRow(R.string.s18_storage_total, formatBytes(context, s.totalBytes))
+            StorageRow(R.string.s18_storage_cache, formatBytes(context, s.cacheBytes))
+            StorageRow(R.string.s18_storage_files, formatBytes(context, s.filesBytes))
+            StorageRow(
+                R.string.s18_storage_recordings,
+                formatBytes(context, s.recordingsBytes) + " · " +
+                    stringResource(R.string.s18_storage_items, s.recordingsCount)
+            )
+            StorageRow(
+                R.string.s18_storage_local_backups,
+                formatBytes(context, s.localBackupsBytes) + " · " +
+                    stringResource(R.string.s18_storage_items, s.localBackupsCount)
+            )
+            StorageRow(R.string.s18_storage_database, formatBytes(context, s.databaseBytes))
+            StorageRow(R.string.s18_storage_external, formatBytes(context, s.externalBytes))
+        }
+        Spacer(Modifier.size(10.dp))
+        Button(onClick = { confirmClear = "cache" }) {
+            Text(stringResource(R.string.s18_clear_cache))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { confirmClear = "recordings" }) {
+            Text(stringResource(R.string.s18_clear_recordings))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { confirmClear = "backups" }) {
+            Text(stringResource(R.string.s18_clear_backups))
+        }
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+@Composable
+private fun StorageRow(labelRes: Int, value: String) {
+    SettingsRow(
+        title = stringResource(labelRes),
+        trailing = {
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+    )
+}
+
+// ---- Theme Manager ------------------------------------------------------------------
+
+@Composable
+private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    SectionCard {
+        ManagerTitle(R.string.s18_theme_title)
+        ManagerBody(R.string.s18_theme_body)
+        Text(
+            stringResource(R.string.s18_theme_presets),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Settings.THEMES.forEach { t ->
+                FilterChip(
+                    selected = settings.theme == t,
+                    onClick = { set { it.copy(theme = t) } },
+                    label = { Text(themeName(t)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(R.string.s18_theme_builder),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        ColorPickerField(
+            labelRes = R.string.s18_theme_background,
+            argb = settings.customThemeBackground,
+            onPick = { c -> set { it.copy(customThemeBackground = c) } }
+        )
+        ColorPickerField(
+            labelRes = R.string.s18_theme_surface,
+            argb = settings.customThemeSurface,
+            onPick = { c -> set { it.copy(customThemeSurface = c) } }
+        )
+        ColorPickerField(
+            labelRes = R.string.s18_theme_text,
+            argb = settings.customThemeText,
+            onPick = { c -> set { it.copy(customThemeText = c) } }
+        )
+        ColorPickerField(
+            labelRes = R.string.accent,
+            argb = settings.customAccent,
+            onPick = { c ->
+                set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = c) }
+            }
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.s18_theme_preview),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        val previewBg = if (settings.customThemeBackground != 0) {
+            Color(settings.customThemeBackground)
+        } else {
+            Color(0xFF0B0C0E)
+        }
+        val previewSurface = if (settings.customThemeSurface != 0) {
+            Color(settings.customThemeSurface)
+        } else {
+            Color(0xFF15171C)
+        }
+        val previewText = if (settings.customThemeText != 0) {
+            Color(settings.customThemeText)
+        } else {
+            Color(0xFFE8EAEF)
+        }
+        val previewAccent = if (settings.accent == Settings.ACCENT_CUSTOM &&
+            settings.customAccent != 0
+        ) {
+            Color(settings.customAccent)
+        } else {
+            Accents.getOrElse(settings.accent) { Accents[0] }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(previewBg)
+                .padding(14.dp)
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(previewSurface)
+                    .padding(14.dp)
+            ) {
+                Text(
+                    stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = previewText
+                )
+                Text(
+                    stringResource(R.string.s18_theme_preview_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = previewText
+                )
+                Spacer(Modifier.size(10.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(previewAccent)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.s18_theme_apply_custom),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFF06121C)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { set { it.copy(theme = Settings.THEME_CUSTOM) } }) {
+                Text(stringResource(R.string.s18_theme_apply_custom))
+            }
+            TextButton(onClick = {
+                set {
+                    it.copy(
+                        customThemeBackground = 0,
+                        customThemeSurface = 0,
+                        customThemeText = 0
+                    )
+                }
+            }) {
+                Text(stringResource(R.string.s18_theme_reset_custom))
+            }
+        }
+        Spacer(Modifier.size(14.dp))
+        Text(
+            stringResource(R.string.s18_theme_accent_palette),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Settings.ACCENT_PRESET_INDICES.forEach { i ->
+                AccentSwatch(
+                    color = Accents[i],
+                    selected = settings.accent == i,
+                    onClick = { set { it.copy(accent = i) } }
+                )
+            }
+            FilterChip(
+                selected = settings.accent == Settings.ACCENT_CUSTOM,
+                onClick = { set { it.copy(accent = Settings.ACCENT_CUSTOM) } },
+                label = { Text(stringResource(R.string.accent_custom)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
+    var hexText by remember(argb) {
+        mutableStateOf(if (argb != 0) AccentColor.formatHex(argb) else "")
+    }
+    var hexError by remember { mutableStateOf(false) }
+    Spacer(Modifier.size(8.dp))
+    Text(stringResource(labelRes), style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.size(4.dp))
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        (ThemeBuilderSwatches + Accents.map { it.toArgb() }).distinct().forEach { swatch ->
+            AccentSwatch(
+                color = Color(swatch),
+                selected = argb == swatch,
+                onClick = { onPick(swatch) }
+            )
+        }
+    }
+    Spacer(Modifier.size(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        androidx.compose.material3.OutlinedTextField(
+            value = hexText,
+            onValueChange = { hexText = it; hexError = false },
+            singleLine = true,
+            isError = hexError,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
+        )
+        Button(onClick = {
+            val parsed = AccentColor.parseHex(hexText)
+            if (parsed == null) hexError = true else onPick(parsed)
+        }) {
+            Text(stringResource(R.string.accent_apply))
+        }
+    }
+    if (hexError) {
+        Text(
+            stringResource(R.string.accent_invalid),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+}
+
+// ---- Icon style packs -----------------------------------------------------------------
+
+@Composable
+private fun iconChoiceLabel(choice: String): String = stringResource(
+    when (choice) {
+        "person" -> R.string.s18_icon_person
+        "call" -> R.string.s18_icon_call
+        "mail" -> R.string.s18_icon_mail
+        "list" -> R.string.s18_icon_list
+        "star" -> R.string.s18_icon_star
+        "search" -> R.string.s18_icon_search
+        "lock" -> R.string.s18_icon_lock
+        "settings" -> R.string.s18_icon_settings
+        else -> R.string.s18_icon_default
+    }
+)
+
+@Composable
+private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    SectionCard {
+        ManagerTitle(R.string.s18_icons_title)
+        ManagerBody(R.string.s18_icons_body)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                Settings.ICON_FILLED to R.string.s18_icon_filled,
+                Settings.ICON_OUTLINE to R.string.s18_icon_outline,
+                Settings.ICON_ROUNDED to R.string.s18_icon_rounded
+            ).forEach { (style, labelRes) ->
+                FilterChip(
+                    selected = settings.iconStyle == style,
+                    onClick = { set { it.copy(iconStyle = style) } },
+                    label = { Text(stringResource(labelRes)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Settings.TABS.forEach { tab ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        lephonoTabIcon(tab, settings.iconStyle, settings.tabIcons[tab]),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        tabLabel(tab),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(14.dp))
+        Text(
+            stringResource(R.string.s18_icons_per_tab),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Settings.TABS.forEach { tab ->
+            Spacer(Modifier.size(8.dp))
+            Text(tabLabel(tab), style = MaterialTheme.typography.bodySmall)
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Settings.ICON_CHOICES.forEach { choice ->
+                    val selected = (settings.tabIcons[tab] ?: "default") == choice
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            set { st ->
+                                st.copy(
+                                    tabIcons = if (choice == "default") st.tabIcons - tab
+                                    else st.tabIcons + (tab to choice)
+                                )
+                            }
+                        },
+                        label = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    lephonoTabIcon(tab, settings.iconStyle, choice),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text(iconChoiceLabel(choice))
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        TextButton(onClick = { set { it.copy(tabIcons = emptyMap()) } }) {
+            Text(stringResource(R.string.s18_icons_reset))
+        }
+    }
+}
+
+// ---- Backup Manager ---------------------------------------------------------------------
+
+@Composable
+private fun BackupManager(model: AppModel, settings: Settings) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<Backup.Restored?>(null) }
+    var restoreContacts by remember { mutableStateOf(true) }
+    var restoreMessages by remember { mutableStateOf(true) }
+    var restoreSettings by remember { mutableStateOf(true) }
+    var restoreBlocklist by remember { mutableStateOf(true) }
+    var applying by remember { mutableStateOf(false) }
+
+    val prefs = remember { Prefs(context) }
+    var folderUri by remember { mutableStateOf(prefs.backupFolderUri()) }
+    var scheduledEnabled by remember { mutableStateOf(prefs.scheduledBackupEnabled()) }
+    var intervalDays by remember { mutableStateOf(prefs.scheduledBackupIntervalDays()) }
+    var scheduleTick by remember { mutableStateOf(0) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                status = try {
+                    val text = withContext(Dispatchers.IO) {
+                        Backup.collectFull(context, settings)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(text.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("no output stream")
+                    }
+                    context.getString(R.string.backup_done)
+                } catch (t: Throwable) {
+                    context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() } ?: ""
+                    }
+                    val restored = Backup.parse(text)
+                    if (restored.isEmpty) {
+                        status = context.getString(R.string.backup_failed)
+                        pendingRestore = null
+                    } else {
+                        pendingRestore = restored
+                        restoreContacts = restored.contacts.isNotEmpty()
+                        restoreMessages = restored.messages.isNotEmpty()
+                        restoreSettings = restored.settings != null
+                        restoreBlocklist = restored.blocklist.isNotEmpty()
+                        status = null
+                    }
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() } ?: ""
+                    }
+                    val count = withContext(Dispatchers.IO) { model.importContacts(text) }
+                    status = if (count > 0) context.getString(R.string.import_done)
+                    else context.getString(R.string.backup_failed)
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (t: Throwable) {
+            }
+            prefs.setBackupFolderUri(uri.toString())
+            folderUri = uri.toString()
+            ScheduledBackup.schedule(context)
+            scheduleTick++
+        }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_backup_title)
+        ManagerBody(R.string.s18_backup_body)
+        Text(
+            stringResource(R.string.s18_backup_drive_title),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        ManagerBody(R.string.s18_backup_drive_body)
+        Button(onClick = { exportLauncher.launch("lephono-backup.json") }) {
+            Text(stringResource(R.string.s18_backup_export_full))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = {
+            restoreLauncher.launch(arrayOf("application/json", "text/plain"))
+        }) {
+            Text(stringResource(R.string.s18_backup_restore_pick))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = {
+            importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*"))
+        }) {
+            Text(stringResource(R.string.import_contacts))
+        }
+
+        val pending = pendingRestore
+        if (pending != null) {
+            Spacer(Modifier.size(14.dp))
+            Text(
+                stringResource(R.string.s18_backup_restore_choose),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_contacts, pending.contacts.size
+                ),
+                checked = restoreContacts,
+                enabled = pending.contacts.isNotEmpty(),
+                onChange = { restoreContacts = it }
+            )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_messages, pending.messages.size
+                ),
+                checked = restoreMessages,
+                enabled = pending.messages.isNotEmpty(),
+                onChange = { restoreMessages = it }
+            )
+            RestoreCheckRow(
+                label = stringResource(R.string.s18_backup_section_settings),
+                checked = restoreSettings,
+                enabled = pending.settings != null,
+                onChange = { restoreSettings = it }
+            )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_blocklist, pending.blocklist.size
+                ),
+                checked = restoreBlocklist,
+                enabled = pending.blocklist.isNotEmpty(),
+                onChange = { restoreBlocklist = it }
+            )
+            ManagerBody(R.string.s18_backup_messages_note)
+            Button(
+                onClick = {
+                    if (!applying) {
+                        applying = true
+                        scope.launch {
+                            try {
+                                val applied = withContext(Dispatchers.IO) {
+                                    Backup.applySelective(
+                                        context = context,
+                                        restored = pending,
+                                        selection = Backup.RestoreSelection(
+                                            contacts = restoreContacts,
+                                            messages = restoreMessages,
+                                            settings = restoreSettings,
+                                            blocklist = restoreBlocklist
+                                        ),
+                                        applySettings = { st ->
+                                            model.updateSettings { st }
+                                        }
+                                    )
+                                }
+                                model.refreshEverything()
+                                status = context.getString(
+                                    R.string.s18_backup_restore_summary,
+                                    applied.contactsAdded,
+                                    applied.messagesAdded,
+                                    applied.blocklistAdded,
+                                    applied.contactsSkipped,
+                                    applied.messagesFailed
+                                )
+                                pendingRestore = null
+                            } catch (t: Throwable) {
+                                status = context.getString(R.string.backup_failed)
+                            } finally {
+                                applying = false
+                            }
+                        }
+                    }
+                },
+                enabled = !applying
+            ) {
+                Text(stringResource(R.string.s18_backup_apply_restore))
+            }
+        }
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_backup_scheduled)
+        ManagerBody(R.string.s18_backup_scheduled_body)
+        Text(
+            stringResource(
+                if (folderUri != null) R.string.s18_backup_folder_chosen
+                else R.string.s18_backup_folder_none
+            ),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { folderLauncher.launch(null) }) {
+            Text(stringResource(R.string.s18_backup_choose_folder))
+        }
+        ToggleRow(
+            titleRes = R.string.s18_backup_enable_scheduled,
+            checked = scheduledEnabled,
+            onChange = { enabled ->
+                if (enabled && folderUri == null) {
+                    status = context.getString(R.string.s18_backup_folder_none)
+                } else {
+                    scheduledEnabled = enabled
+                    prefs.setScheduledBackupEnabled(enabled)
+                    ScheduledBackup.schedule(context)
+                }
+            }
+        )
+        Text(
+            stringResource(R.string.s18_backup_interval),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1, 7, 14, 30).forEach { days ->
+                FilterChip(
+                    selected = intervalDays == days,
+                    onClick = {
+                        intervalDays = days
+                        prefs.setScheduledBackupIntervalDays(days)
+                        ScheduledBackup.schedule(context)
+                    },
+                    label = {
+                        Text(
+                            if (days == 1) stringResource(R.string.s18_backup_interval_day)
+                            else stringResource(R.string.s18_backup_interval_days, days)
+                        )
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        // scheduleTick read: last-run lines refresh after run/folder change.
+        val lastOk = remember(scheduleTick) { prefs.lastBackupSuccessAt() }
+        val lastError = remember(scheduleTick) { prefs.lastBackupError() }
+        Text(
+            stringResource(
+                R.string.s18_backup_last_success,
+                if (lastOk > 0) formatTime(lastOk)
+                else stringResource(R.string.s18_backup_never)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (lastError != null) {
+            Text(
+                stringResource(R.string.s18_backup_last_error, lastError),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        Button(
+            onClick = {
+                scope.launch {
+                    val error = withContext(Dispatchers.IO) {
+                        ScheduledBackup.runNow(context, notifyOnFailure = false)
+                    }
+                    status = if (error == null) {
+                        context.getString(R.string.backup_done)
+                    } else {
+                        context.getString(R.string.s18_backup_last_error, error)
+                    }
+                    scheduleTick++
+                }
+            },
+            enabled = folderUri != null
+        ) {
+            Text(stringResource(R.string.s18_backup_run_now))
+        }
+    }
+}
+
+@Composable
+private fun RestoreCheckRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Spacer(Modifier.size(8.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+// ---- Diagnostics Center -------------------------------------------------------------------
+
+@Composable
+private fun DiagnosticsManager() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val role = remember(tick) { Role.diagnose(context) }
+    val screeningLog = remember(tick) { ScreeningPrefs.log(context) }
+    val crashLog = remember(tick) { Diagnostics.crashLog(context) }
+
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                status = try {
+                    val report = withContext(Dispatchers.IO) { Diagnostics.report(context) }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(report.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("no output stream")
+                    }
+                    context.getString(R.string.backup_done)
+                } catch (t: Throwable) {
+                    context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_diag_title)
+        ManagerBody(R.string.s18_diag_body)
+        Text(
+            stringResource(R.string.s18_diag_roles),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        DiagLine(R.string.diag_available, role.available)
+        DiagLine(R.string.diag_held, role.held)
+        DiagLine(R.string.s18_defaults_sms, Role.isDefaultSms(context))
+        DiagLine(R.string.s18_defaults_screening, role.callScreeningActive)
+        DiagLine(R.string.diag_handles_dial, role.handlesDial)
+        DiagLine(R.string.diag_incall, role.hasInCallService)
+        DiagLine(R.string.diag_call_perm, role.callPermission)
+        DiagLine(R.string.diag_phone_state, role.phoneStatePermission)
+        DiagLine(R.string.diag_call_log, role.callLogPermission)
+        DiagLine(R.string.s18_perm_full_screen, role.fullScreenIntentAllowed)
+        if (!role.defaultDialerPackage.isNullOrBlank()) {
+            Text(
+                stringResource(R.string.s18_current_default, role.defaultDialerPackage),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(R.string.s18_diag_screening_log),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (screeningLog.isEmpty()) {
+            ManagerBody(R.string.s18_diag_empty_log)
+        } else {
+            screeningLog.take(20).forEach { entry ->
+                Text(
+                    formatTime(entry.timeMillis) + " · " +
+                        Diagnostics.maskNumber(entry.number).ifBlank {
+                            stringResource(R.string.screening_private_short)
+                        } + " · " + entry.action + " · " + entry.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(R.string.s18_diag_crash_log),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (crashLog.isBlank()) {
+            ManagerBody(R.string.s18_diag_crash_empty)
+        } else {
+            Text(
+                crashLog.takeLast(4000),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = {
+                Diagnostics.clearCrashLog(context)
+                tick++
+            }) {
+                Text(stringResource(R.string.s18_diag_clear_crash))
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        Button(onClick = {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    Diagnostics.shareReport(
+                        context,
+                        context.getString(R.string.s18_diag_export)
+                    )
+                }
+            }
+        }) {
+            Text(stringResource(R.string.s18_diag_export))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { saveLauncher.launch("lephono-diagnostics.txt") }) {
+            Text(stringResource(R.string.s18_diag_save))
+        }
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
+    }
+}
+
+// ---- Feature Toggles / Experimental --------------------------------------------------------
+
+@Composable
+private fun FeatureTogglesManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    SectionCard {
+        ManagerTitle(R.string.s18_features_title)
+        ManagerBody(R.string.s18_features_body)
+        ToggleRow(
+            titleRes = R.string.show_groups,
+            checked = settings.showGroups,
+            onChange = { v -> set { it.copy(showGroups = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.show_favourites,
+            checked = settings.favouritesFirst,
+            onChange = { v -> set { it.copy(favouritesFirst = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.group_recents,
+            checked = settings.groupRecents,
+            subtitleRes = R.string.group_recents_body,
+            onChange = { v -> set { it.copy(groupRecents = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.missed_reminder,
+            checked = settings.missedCallReminder,
+            subtitleRes = R.string.missed_reminder_body,
+            onChange = { v -> set { it.copy(missedCallReminder = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.keep_screen_awake,
+            checked = settings.keepAwake,
+            onChange = { v -> set { it.copy(keepAwake = v) } }
+        )
+        Spacer(Modifier.size(8.dp))
+        val features = listOf(
+            Triple(
+                Settings.FEATURE_CALL_RECORDING,
+                R.string.s18_feature_call_recording,
+                R.string.s18_feature_call_recording_body
+            ),
+            Triple(
+                Settings.FEATURE_SCREENING,
+                R.string.s18_feature_screening,
+                R.string.s18_feature_screening_body
+            ),
+            Triple(
+                Settings.FEATURE_SPEED_DIAL,
+                R.string.s18_feature_speed_dial,
+                R.string.s18_feature_speed_dial_body
+            ),
+            Triple(
+                Settings.FEATURE_CODES_VAULT,
+                R.string.s18_feature_codes_vault,
+                R.string.s18_feature_codes_vault_body
+            ),
+            Triple(
+                Settings.FEATURE_SMART_SEARCH,
+                R.string.s18_feature_smart_search,
+                R.string.s18_feature_smart_search_body
+            ),
+            Triple(
+                Settings.FEATURE_GROUP_MESSAGING,
+                R.string.s18_feature_group_messaging,
+                R.string.s18_feature_group_messaging_body
+            )
+        )
+        features.forEach { (key, titleRes, bodyRes) ->
+            ToggleRow(
+                titleRes = titleRes,
+                checked = settings.featureEnabled(key),
+                subtitleRes = bodyRes,
+                onChange = { v ->
+                    set { st -> st.copy(featureToggles = st.featureToggles + (key to v)) }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExperimentalManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    SectionCard {
+        ManagerTitle(R.string.s18_exp_title)
+        ManagerBody(R.string.s18_exp_body)
+        val flags = listOf(
+            Triple(
+                Settings.EXP_THEME_ENGINE,
+                R.string.s18_exp_theme_engine,
+                R.string.s18_exp_theme_engine_body
+            ),
+            Triple(
+                Settings.EXP_BACKUP_V2,
+                R.string.s18_exp_backup_v2,
+                R.string.s18_exp_backup_v2_body
+            ),
+            Triple(
+                Settings.EXP_APP_LOCK,
+                R.string.s18_exp_app_lock,
+                R.string.s18_exp_app_lock_body
+            ),
+            Triple(
+                Settings.EXP_DIAGNOSTICS,
+                R.string.s18_exp_diagnostics,
+                R.string.s18_exp_diagnostics_body
+            ),
+            Triple(
+                Settings.EXP_SIM_MANAGER,
+                R.string.s18_exp_sim_manager,
+                R.string.s18_exp_sim_manager_body
+            )
+        )
+        flags.forEach { (key, titleRes, bodyRes) ->
+            ToggleRow(
+                titleRes = titleRes,
+                checked = settings.experimentalEnabled(key),
+                subtitleRes = bodyRes,
+                onChange = { v ->
+                    set { st ->
+                        st.copy(experimentalFlags = st.experimentalFlags + (key to v))
+                    }
+                }
+            )
+        }
+    }
+}
+
+// ---- App Lock --------------------------------------------------------------------------------
+
+@Composable
+private fun AppLockManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    val hasPin = remember(tick) { AppLock.hasPin(context) }
+    val biometric = remember(tick) { AppLock.biometricStatus(context) }
+
+    if (testing) {
+        AppLockGateScreen(
+            gate = AppLockGate.VAULT,
+            title = stringResource(R.string.s18_lock_title),
+            onUnlocked = {
+                testing = false
+                status = context.getString(R.string.s18_lock_unlock)
+            },
+            onCancel = { testing = false }
+        )
+        return
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.s18_lock_title)
+        ManagerBody(R.string.s18_lock_body)
+        Text(
+            stringResource(
+                R.string.s18_lock_biometric_status,
+                stringResource(
+                    when (biometric) {
+                        AppLock.BiometricStatus.AVAILABLE -> R.string.s18_lock_bio_available
+                        AppLock.BiometricStatus.NONE_ENROLLED -> R.string.s18_lock_bio_none
+                        AppLock.BiometricStatus.NO_HARDWARE -> R.string.s18_lock_bio_no_hardware
+                        AppLock.BiometricStatus.UNAVAILABLE -> R.string.s18_lock_bio_unavailable
+                    }
+                )
+            ),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        ToggleRow(
+            titleRes = R.string.s18_lock_enable,
+            checked = settings.appLockEnabled,
+            onChange = { enabled ->
+                if (enabled && !hasPin) {
+                    status = context.getString(R.string.s18_lock_needs_pin)
+                } else {
+                    set { it.copy(appLockEnabled = enabled) }
+                    if (!enabled) AppLock.lockAll()
+                }
+            }
+        )
+        ToggleRow(
+            titleRes = R.string.s18_lock_gate_contacts,
+            checked = settings.appLockContacts,
+            onChange = { v -> set { it.copy(appLockContacts = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.s18_lock_gate_messages,
+            checked = settings.appLockMessages,
+            onChange = { v -> set { it.copy(appLockMessages = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.s18_lock_gate_vault,
+            checked = settings.appLockVault,
+            onChange = { v -> set { it.copy(appLockVault = v) } }
+        )
+        ToggleRow(
+            titleRes = R.string.s18_hide_contacts,
+            checked = settings.hideContacts,
+            subtitleRes = R.string.s18_hide_contacts_body,
+            onChange = { v -> set { it.copy(hideContacts = v) } }
+        )
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(if (hasPin) R.string.s18_lock_pin_change else R.string.s18_lock_pin_set),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        androidx.compose.material3.OutlinedTextField(
+            value = newPin,
+            onValueChange = { v ->
+                newPin = v.filter { it.isDigit() }.take(AppLock.MAX_PIN_LENGTH)
+            },
+            singleLine = true,
+            label = { Text(stringResource(R.string.s18_lock_pin_new)) },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.size(6.dp))
+        androidx.compose.material3.OutlinedTextField(
+            value = confirmPin,
+            onValueChange = { v ->
+                confirmPin = v.filter { it.isDigit() }.take(AppLock.MAX_PIN_LENGTH)
+            },
+            singleLine = true,
+            label = { Text(stringResource(R.string.s18_lock_pin_confirm)) },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = {
+            status = when {
+                newPin.length < AppLock.MIN_PIN_LENGTH ->
+                    context.getString(R.string.s18_lock_pin_invalid)
+                newPin != confirmPin ->
+                    context.getString(R.string.s18_lock_pin_mismatch)
+                AppLock.setPin(context, newPin) -> {
+                    newPin = ""
+                    confirmPin = ""
+                    tick++
+                    context.getString(R.string.s18_lock_pin_saved)
+                }
+                else -> context.getString(R.string.s18_lock_pin_invalid)
+            }
+        }) {
+            Text(stringResource(R.string.s18_lock_pin_save))
+        }
+        if (hasPin) {
+            Spacer(Modifier.size(6.dp))
+            TextButton(onClick = {
+                AppLock.clearPin(context)
+                set { it.copy(appLockEnabled = false) }
+                tick++
+            }) {
+                Text(stringResource(R.string.s18_lock_pin_remove))
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { testing = true }) {
+                Text(stringResource(R.string.s18_lock_test))
+            }
+            TextButton(onClick = {
+                AppLock.lockAll()
+                status = context.getString(R.string.s18_lock_now)
+            }) {
+                Text(stringResource(R.string.s18_lock_now))
+            }
+        }
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
             )
         }
     }

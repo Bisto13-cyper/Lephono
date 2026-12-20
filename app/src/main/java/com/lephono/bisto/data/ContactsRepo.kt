@@ -3,6 +3,7 @@ package com.lephono.bisto.data
 import android.content.Context
 import android.provider.ContactsContract
 import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.EmailRow
 import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.PhoneRow
 import com.lephono.bisto.core.Phones
@@ -71,6 +72,9 @@ class ContactsRepo(private val context: Context) {
             return Result(emptyList(), systemGroups)
         }
 
+        readEmails(builder)
+        readContactStats(builder)
+
         // Contacts with no phone row (name/email-only, as the add form now allows)
         // must appear in the list exactly like phoned ones; the Phone query above
         // alone made them invisible everywhere in Lephono.
@@ -87,7 +91,11 @@ class ContactsRepo(private val context: Context) {
                 photoUri = m.photoUri,
                 groupIds = membership[m.id] ?: emptyList(),
                 sortKey = T9.normalizeName(m.name),
-                keys = T9.keysFor(m.name)
+                keys = T9.keysFor(m.name),
+                emails = m.emails.distinctBy { it.address.lowercase() },
+                lastContacted = m.lastContacted,
+                timesContacted = m.timesContacted,
+                customRingtone = m.customRingtone
             )
         }.sortedWith { a, b ->
             val byName = collator.compare(a.name, b.name)
@@ -107,7 +115,10 @@ class ContactsRepo(private val context: Context) {
             ContactsContract.Contacts.LOOKUP_KEY,
             ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
             ContactsContract.Contacts.STARRED,
-            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI
+            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+            ContactsContract.Contacts.LAST_TIME_CONTACTED,
+            ContactsContract.Contacts.TIMES_CONTACTED,
+            ContactsContract.Contacts.CUSTOM_RINGTONE
         )
         try {
             context.contentResolver.query(
@@ -127,8 +138,39 @@ class ContactsRepo(private val context: Context) {
                         lookupKey = c.getString(1) ?: id.toString(),
                         name = name,
                         starred = c.getInt(3) == 1,
-                        photoUri = c.getString(4)
+                        photoUri = c.getString(4),
+                        lastContacted = if (!c.isNull(5)) c.getLong(5) else 0L,
+                        timesContacted = if (!c.isNull(6)) c.getInt(6) else 0,
+                        customRingtone = c.getString(7)
                     )
+                }
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    /**
+     * LAST_TIME_CONTACTED / TIMES_CONTACTED / CUSTOM_RINGTONE from the Contacts
+     * table itself (the Phone view does not reliably expose them; putting them
+     * in that projection could fail the whole contacts load on some builds).
+     */
+    private fun readContactStats(builder: LinkedHashMap<Long, MutableContact>) {
+        try {
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Contacts._ID,
+                    ContactsContract.Contacts.LAST_TIME_CONTACTED,
+                    ContactsContract.Contacts.TIMES_CONTACTED,
+                    ContactsContract.Contacts.CUSTOM_RINGTONE
+                ),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val row = builder[c.getLong(0)] ?: continue
+                    if (!c.isNull(1)) row.lastContacted = c.getLong(1)
+                    if (!c.isNull(2)) row.timesContacted = c.getInt(2)
+                    row.customRingtone = c.getString(3)
                 }
             }
         } catch (t: Throwable) {
@@ -187,8 +229,54 @@ class ContactsRepo(private val context: Context) {
         val lookupKey: String,
         var name: String,
         val starred: Boolean,
-        val photoUri: String?
+        val photoUri: String?,
+        var lastContacted: Long = 0L,
+        var timesContacted: Int = 0,
+        var customRingtone: String? = null
     ) {
         val numbers = ArrayList<PhoneRow>()
+        val emails = ArrayList<EmailRow>()
+    }
+
+    /**
+     * Attach every email row to its contact, creating a builder entry for
+     * email-only contacts the phone query never saw (name from the email row).
+     */
+    private fun readEmails(builder: LinkedHashMap<Long, MutableContact>) {
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+            ContactsContract.Contacts.LOOKUP_KEY,
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+            ContactsContract.CommonDataKinds.Email.ADDRESS,
+            ContactsContract.CommonDataKinds.Email.TYPE,
+            ContactsContract.CommonDataKinds.Email.LABEL,
+            ContactsContract.Contacts.STARRED,
+            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI
+        )
+        try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                projection, null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val address = c.getString(3)?.trim().orEmpty()
+                    if (address.isEmpty()) continue
+                    val id = c.getLong(0)
+                    val row = builder.getOrPut(id) {
+                        MutableContact(
+                            id = id,
+                            lookupKey = c.getString(1) ?: id.toString(),
+                            name = c.getString(2) ?: address,
+                            starred = c.getInt(6) == 1,
+                            photoUri = c.getString(7)
+                        )
+                    }
+                    row.emails.add(
+                        EmailRow(address, c.getInt(4), c.getString(5) ?: "")
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+        }
     }
 }

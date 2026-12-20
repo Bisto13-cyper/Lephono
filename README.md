@@ -7,6 +7,23 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.8.0
+
+Contacts: emails everywhere, VCF export/import (single + all, duplicate merge/skip),
+custom fields, birthday + custom reminders, relations, per-contact SIM/background/photo/
+ringtone, sorting, hidden contacts, full interaction-history timeline.
+Messages: smart search (content/number/date), pin, archive, per-conversation colours,
+bubble styles + Android Bubbles notifications.
+General: recent-activity feed, quick contacts, widgets (quick contacts / dialpad / recent),
+custom theme builder + accent palette, icon packs + per-tab icons, biometric/PIN app lock,
+Google Drive export via the system SAF picker (still no INTERNET permission — you pick
+Drive in Android's picker), selective restore, scheduled backup to a picked folder.
+Settings managers: Permissions, Default Apps, SIM, Notifications, Storage, Theme, Icons,
+Backup, Diagnostics (+ redacted report export), Feature Toggles, Experimental, App Lock.
+
+Device checklist: unlock gates, bubble on incoming SMS, widgets, scheduled backup folder,
+VCF import duplicates, reminder firing, hidden contacts stay hidden.
+
 ## What is in this build
 
 Four tabs, each with its own settings behind the gear in the top bar.

@@ -1,0 +1,178 @@
+package com.lephono.bisto.data
+
+import android.content.Context
+import com.lephono.bisto.core.Phones
+
+/**
+ * Per-conversation presentation state that the Telephony provider has no
+ * columns for: pin, archive and a custom colour, plus the global message
+ * bubble style. Kept in its own SharedPreferences file keyed by thread id
+ * (same pattern as CallNotes) so no database migration is needed.
+ *
+ * Archiving is a Lephono-side hide, not a provider delete: the thread stays
+ * in the SMS store, it only leaves the main list until unarchived. A new
+ * message in an archived thread does not auto-unarchive it (nothing watches
+ * the store for that); the Archived filter shows the count so it is findable.
+ */
+object ConversationMeta {
+
+    /** Bubble outline choices for the in-app thread view. */
+    enum class BubbleShape { ROUNDED, SQUARE, PILL, TAIL }
+
+    data class Meta(
+        val pinned: Boolean = false,
+        val archived: Boolean = false,
+        /** ARGB colour for this conversation, 0 = theme default. */
+        val colorArgb: Int = 0
+    )
+
+    /** Swatches offered for per-conversation / default bubble colours. */
+    val PALETTE: List<Int> = listOf(
+        0xFF2E7D32.toInt(), 0xFF1565C0.toInt(), 0xFF6A1B9A.toInt(),
+        0xFFAD1457.toInt(), 0xFFEF6C00.toInt(), 0xFF00838F.toInt(),
+        0xFF4E342E.toInt(), 0xFF37474F.toInt()
+    )
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("lephono_conversation_meta", Context.MODE_PRIVATE)
+
+    fun all(context: Context): Map<Long, Meta> {
+        val out = HashMap<Long, Meta>()
+        for ((key, _) in prefs(context).all) {
+            val id = key.removePrefix("pin_").toLongOrNull()
+                ?: key.removePrefix("arch_").toLongOrNull()
+                ?: key.removePrefix("color_").toLongOrNull()
+                ?: continue
+            if (!out.containsKey(id)) out[id] = get(context, id)
+        }
+        return out
+    }
+
+    fun get(context: Context, threadId: Long): Meta {
+        val sp = prefs(context)
+        return Meta(
+            pinned = sp.getBoolean("pin_$threadId", false),
+            archived = sp.getBoolean("arch_$threadId", false),
+            colorArgb = sp.getInt("color_$threadId", 0)
+        )
+    }
+
+    /**
+     * Same lookup by sender address, for the notification/bubble path which
+     * knows the address before it knows the thread. The address index is
+     * written whenever a meta value is set from a thread row; an address
+     * never customised simply has no entry.
+     */
+    fun forAddress(context: Context, address: String): Meta {
+        val threadId = prefs(context)
+            .getLong("addr_" + Phones.normalize(address), -1L)
+        return if (threadId >= 0) get(context, threadId) else Meta()
+    }
+
+    private fun indexAddress(context: Context, threadId: Long, address: String?) {
+        if (address.isNullOrBlank()) return
+        prefs(context).edit()
+            .putLong("addr_" + Phones.normalize(address), threadId)
+            .apply()
+    }
+
+    fun setPinned(context: Context, threadId: Long, pinned: Boolean, address: String? = null) {
+        indexAddress(context, threadId, address)
+        prefs(context).edit().putBoolean("pin_$threadId", pinned).apply()
+    }
+
+    fun setArchived(context: Context, threadId: Long, archived: Boolean, address: String? = null) {
+        indexAddress(context, threadId, address)
+        prefs(context).edit().putBoolean("arch_$threadId", archived).apply()
+    }
+
+    fun setColor(context: Context, threadId: Long, colorArgb: Int, address: String? = null) {
+        indexAddress(context, threadId, address)
+        prefs(context).edit().putInt("color_$threadId", colorArgb).apply()
+    }
+
+    // ---- Global bubble style (in-app bubbles + Android Bubbles opt-in) ----
+
+    fun bubbleShape(context: Context): BubbleShape {
+        val name = prefs(context).getString("bubble_shape", null)
+        return BubbleShape.entries.firstOrNull { it.name == name } ?: BubbleShape.ROUNDED
+    }
+
+    fun setBubbleShape(context: Context, shape: BubbleShape) {
+        prefs(context).edit().putString("bubble_shape", shape.name).apply()
+    }
+
+    /** Default own-bubble colour when a conversation has none; 0 = theme. */
+    fun defaultBubbleColor(context: Context): Int =
+        prefs(context).getInt("bubble_color", 0)
+
+    fun setDefaultBubbleColor(context: Context, colorArgb: Int) {
+        prefs(context).edit().putInt("bubble_color", colorArgb).apply()
+    }
+
+    /**
+     * Whether incoming-SMS notifications may float as Android Bubbles.
+     * Default on; the system bubble setting can still veto it per app.
+     */
+    fun androidBubblesEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("android_bubbles", true)
+
+    fun setAndroidBubblesEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("android_bubbles", enabled).apply()
+    }
+}
+
+/**
+ * Log of call reminders set from the Recent tab, so the recent-activity feed
+ * can merge them with calls and messages. CallReminders itself persists
+ * nothing (AlarmManager holds the trigger), so without this log a scheduled
+ * reminder would be invisible until it fires. Entries are pruned a week
+ * after their trigger time; at most [MAX] are kept.
+ */
+object RecentActivityLog {
+
+    data class ReminderEntry(
+        val number: String,
+        val title: String,
+        val triggerAt: Long,
+        val createdAt: Long
+    )
+
+    private const val MAX = 50
+    private const val KEEP_AFTER_MS = 7L * 24 * 60 * 60 * 1000
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("lephono_recent_activity", Context.MODE_PRIVATE)
+
+    fun recordReminder(context: Context, number: String, title: String, triggerAt: Long) {
+        val now = System.currentTimeMillis()
+        val entries = (reminders(context) + ReminderEntry(number, title, triggerAt, now))
+            .filter { it.triggerAt > now - KEEP_AFTER_MS }
+            .sortedByDescending { it.createdAt }
+            .take(MAX)
+        // One string per entry; tab-separated, tabs/newlines stripped from fields.
+        val encoded = entries.map {
+            listOf(
+                it.number.replace('\t', ' ').replace('\n', ' '),
+                it.title.replace('\t', ' ').replace('\n', ' '),
+                it.triggerAt.toString(),
+                it.createdAt.toString()
+            ).joinToString("\t")
+        }.toSet()
+        prefs(context).edit().putStringSet("reminders", encoded).apply()
+    }
+
+    fun reminders(context: Context): List<ReminderEntry> {
+        val now = System.currentTimeMillis()
+        return (prefs(context).getStringSet("reminders", emptySet()) ?: emptySet())
+            .mapNotNull { line ->
+                val parts = line.split("\t")
+                if (parts.size != 4) return@mapNotNull null
+                val trigger = parts[2].toLongOrNull() ?: return@mapNotNull null
+                val created = parts[3].toLongOrNull() ?: return@mapNotNull null
+                ReminderEntry(parts[0], parts[1], trigger, created)
+            }
+            .filter { it.triggerAt > now - KEEP_AFTER_MS }
+            .sortedByDescending { it.triggerAt }
+    }
+}

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -66,7 +67,10 @@ import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
+import com.lephono.bisto.data.ContactExtras
+import com.lephono.bisto.data.ContactMeta
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.VCard
 import com.lephono.bisto.data.Db
 import com.lephono.bisto.data.GroupImages
 import com.lephono.bisto.data.GroupsRepo
@@ -111,6 +115,11 @@ fun ContactsScreen(
     var choosingCallFor by remember { mutableStateOf<Group?>(null) }
     var choosingMessageFor by remember { mutableStateOf<Group?>(null) }
     var memberNumberDraft by remember { mutableStateOf("") }
+    // 1.8: sort mode (persisted), hidden set, import/export status + pending import.
+    var sortMode by remember { mutableStateOf(ContactMeta.sortMode(context)) }
+    var metaTick by remember { mutableStateOf(0) }
+    var importStatus by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
@@ -119,6 +128,7 @@ fun ContactsScreen(
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
     val blockedNow = model.blocked.collectAsState().value
     val myMembership = model.myMembership.collectAsState().value
+    val calls = model.calls.collectAsState().value
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     val groupImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -152,14 +162,22 @@ fun ContactsScreen(
         confirmingDeleteGroup = false
     }
 
+    // Hidden contacts are excluded from list, search, favourites and group
+    // members until the Settings unlock placeholder pref is on.
+    val hiddenKeys = remember(metaTick, contacts) { ContactMeta.hiddenKeys(context) }
+    val hiddenUnlocked = remember(metaTick) { ContactMeta.hiddenUnlocked(context) }
+    val visibleContacts = remember(contacts, hiddenKeys, hiddenUnlocked) {
+        if (hiddenUnlocked) contacts else contacts.filter { it.lookupKey !in hiddenKeys }
+    }
+
     /** Contact members + bare-number members of [group], for call/message actions. */
     fun groupMembers(group: Group): Pair<List<Contact>, List<String>> {
         val keys = if (group.system) {
-            contacts.filter { it.groupIds.contains(group.id) }.map { it.lookupKey }.toSet()
+            visibleContacts.filter { it.groupIds.contains(group.id) }.map { it.lookupKey }.toSet()
         } else {
             myMembership[group.id] ?: emptySet()
         }
-        val members = contacts.filter { keys.contains(it.lookupKey) }
+        val members = visibleContacts.filter { keys.contains(it.lookupKey) }
         val numbers = keys.mapNotNull { GroupsRepo.numberFromKey(it) }.sorted()
         return members to numbers
     }
@@ -175,12 +193,151 @@ fun ContactsScreen(
         return out.distinctBy { Phones.normalize(it.second) }
     }
 
-    val filtered = remember(query, contacts, groupFilter) {
-        var list = Search.contacts(contacts, query)
+    val filtered = remember(query, visibleContacts, groupFilter, sortMode, calls) {
+        var list = Search.contacts(visibleContacts, query)
+        // Email search: Search.contacts knows names/numbers only.
+        val q = query.trim().lowercase()
+        if (q.isNotEmpty()) {
+            val byEmail = visibleContacts.filter { c ->
+                c.emails.any { it.address.lowercase().contains(q) }
+            }
+            list = (list + byEmail).distinctBy { it.id }
+        }
         if (groupFilter >= 0) list = list.filter { it.groupIds.contains(groupFilter) }
-        list
+        sortContacts(list, sortMode, calls)
     }
-    val favourites = remember(contacts) { contacts.filter { it.starred } }
+    val favourites = remember(visibleContacts) { visibleContacts.filter { it.starred } }
+
+    // ---- 1.8 VCF import/export (SAF) ----
+    fun doImport(parsed: List<VCard.Parsed>, mode: String) {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var added = 0
+            var merged = 0
+            var skipped = 0
+            val existing = visibleContacts
+            for (card in parsed) {
+                val match = existing.firstOrNull { c ->
+                    c.numbers.any { n ->
+                        card.numbers.any { Phones.normalize(it) == n.normalized && n.normalized.isNotEmpty() }
+                    } || c.emails.any { e ->
+                        card.emails.any { it.equals(e.address, ignoreCase = true) }
+                    } || (card.name.isNotBlank() && c.name.equals(card.name, ignoreCase = true) &&
+                        (card.numbers.isEmpty() || c.numbers.isEmpty()))
+                }
+                when {
+                    match == null || mode == "new" -> {
+                        val parts = card.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                        val created = ContactsWriter.addFull(
+                            context,
+                            ContactsWriter.NewContact(
+                                givenName = parts.firstOrNull() ?: card.name,
+                                familyName = parts.drop(1).joinToString(" "),
+                                phones = card.numbers.map { ContactsWriter.PhoneEntry(it) },
+                                emails = card.emails.map { ContactsWriter.EmailEntry(it) },
+                                note = card.note,
+                                birthday = card.birthday ?: "",
+                                websites = card.urls,
+                                company = card.company
+                            )
+                        )
+                        if (created != null) {
+                            added++
+                            val key = created.lookupKey
+                            if (key != null && card.customFields.isNotEmpty()) {
+                                ContactMeta.update(context, key) {
+                                    it.copy(customFields = card.customFields, contactName = card.name)
+                                }
+                            }
+                        } else skipped++
+                    }
+                    mode == "merge" && match != null -> {
+                        var changed = false
+                        for (number in card.numbers) {
+                            if (match.numbers.none { it.normalized == Phones.normalize(number) }) {
+                                if (ContactsWriter.addNumber(context, match.lookupKey, number)) changed = true
+                            }
+                        }
+                        for (email in card.emails) {
+                            if (match.emails.none { it.address.equals(email, ignoreCase = true) }) {
+                                if (ContactsWriter.addEmail(context, match.lookupKey, email)) changed = true
+                            }
+                        }
+                        for (url in card.urls) {
+                            if (ContactExtras.addWebsite(context, match.lookupKey, url)) changed = true
+                        }
+                        if (!card.birthday.isNullOrBlank() &&
+                            ContactExtras.load(context, match.id).birthday.isNullOrBlank()
+                        ) {
+                            if (ContactExtras.setBirthday(context, match.lookupKey, card.birthday)) changed = true
+                        }
+                        if (card.customFields.isNotEmpty()) {
+                            ContactMeta.update(context, match.lookupKey) { meta ->
+                                meta.copy(
+                                    customFields = (meta.customFields + card.customFields)
+                                        .distinctBy { it.label.lowercase() to it.value },
+                                    contactName = match.name
+                                )
+                            }
+                            changed = true
+                        }
+                        if (changed) merged++ else skipped++
+                    }
+                    else -> skipped++
+                }
+            }
+            val status = context.getString(R.string.c18_import_done, added, merged, skipped)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                importStatus = status
+                metaTick++
+                model.refreshContacts()
+            }
+        }
+    }
+
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val text = try {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                } catch (t: Throwable) {
+                    ""
+                }
+                val parsed = VCard.parse(text)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (parsed.isEmpty()) {
+                        importStatus = context.getString(R.string.c18_import_none)
+                    } else {
+                        pendingImport = parsed
+                    }
+                }
+            }
+        }
+    }
+
+    val exportAllLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/x-vcard")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val text = VCard.buildAll(visibleContacts) { c ->
+                    val extras = ContactExtras.load(context, c.id)
+                    Triple(
+                        extras.birthday, extras.websites,
+                        ContactMeta.load(context, c.lookupKey).customFields
+                    )
+                }
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray())
+                    }
+                } catch (t: Throwable) {
+                }
+            }
+        }
+    }
+
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -233,6 +390,25 @@ fun ContactsScreen(
                                 stringResource(
                                     if (allBlocked) R.string.unblock_number
                                     else R.string.block_number
+                                )
+                            )
+                        }
+                        val anyHidden = selected.any { hiddenKeys.contains(it) }
+                        TextButton(onClick = {
+                            val hide = !anyHidden
+                            for (key in selected) {
+                                val name = contacts.firstOrNull { it.lookupKey == key }?.name ?: ""
+                                ContactMeta.update(context, key) {
+                                    it.copy(hidden = hide, contactName = name)
+                                }
+                            }
+                            selected = emptySet()
+                            metaTick++
+                        }) {
+                            Text(
+                                stringResource(
+                                    if (anyHidden) R.string.c18_unhide_contact
+                                    else R.string.c18_hide_contact
                                 )
                             )
                         }
@@ -521,6 +697,55 @@ fun ContactsScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
                 )
 
+                // 1.8: sorting + VCF import/export tools.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        ContactMeta.SORT_NAME_ASC to R.string.c18_sort_name_asc,
+                        ContactMeta.SORT_NAME_DESC to R.string.c18_sort_name_desc,
+                        ContactMeta.SORT_RECENT to R.string.c18_sort_recent,
+                        ContactMeta.SORT_FAVOURITES to R.string.c18_sort_favourites,
+                        ContactMeta.SORT_FREQUENCY to R.string.c18_sort_frequency
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = {
+                                sortMode = mode
+                                ContactMeta.setSortMode(context, mode)
+                            },
+                            label = { Text(stringResource(label)) }
+                        )
+                    }
+                    TextButton(onClick = {
+                        importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
+                    }) { Text(stringResource(R.string.c18_import_vcf)) }
+                    TextButton(onClick = { exportAllLauncher.launch("lephono-contacts.vcf") }) {
+                        Text(stringResource(R.string.c18_export_all))
+                    }
+                }
+                if (importStatus != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            importStatus ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { importStatus = null }) {
+                            Text(stringResource(R.string.close))
+                        }
+                    }
+                }
+
                 if (showGroups && systemGroups.isNotEmpty()) {
                     LazyRow(
                         modifier = Modifier
@@ -620,11 +845,31 @@ fun ContactsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                c.primary?.let { p ->
+                                val secondary = c.primary?.let {
+                                    localizeDigits(Phones.format(it.number), arabicDigits)
+                                } ?: c.emails.firstOrNull()?.address
+                                if (secondary != null) {
                                     Text(
-                                        text = localizeDigits(Phones.format(p.number), arabicDigits),
+                                        text = secondary,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (hiddenUnlocked && hiddenKeys.contains(c.lookupKey)) {
+                                    Text(
+                                        text = stringResource(R.string.c18_hidden),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                            c.emails.firstOrNull()?.let { email ->
+                                IconButton(onClick = { sendEmail(context, email.address) }) {
+                                    Icon(
+                                        Icons.Filled.Email,
+                                        contentDescription = stringResource(R.string.c18_send_email)
                                     )
                                 }
                             }
@@ -683,7 +928,9 @@ fun ContactsScreen(
     if (target != null) {
         val membershipNow = model.myMembership.collectAsState().value
         val current = membershipNow[target.id] ?: emptySet()
-        val pool = remember(memberDraft, contacts) { Search.contacts(contacts, memberDraft) }
+        val pool = remember(memberDraft, visibleContacts) {
+            Search.contacts(visibleContacts, memberDraft)
+        }
         AlertDialog(
             onDismissRequest = { addingMembersTo = null; memberDraft = "" },
             title = { Text(stringResource(R.string.add_members)) },
@@ -1031,6 +1278,60 @@ fun ContactsScreen(
         )
     }
 
+    val pending = pendingImport
+    if (pending != null) {
+        val duplicateCount = pending.count { card ->
+            visibleContacts.any { c ->
+                c.numbers.any { n ->
+                    card.numbers.any { Phones.normalize(it) == n.normalized && n.normalized.isNotEmpty() }
+                } || c.emails.any { e ->
+                    card.emails.any { it.equals(e.address, ignoreCase = true) }
+                } || (card.name.isNotBlank() && c.name.equals(card.name, ignoreCase = true))
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(R.string.c18_import_title)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            R.string.c18_import_body, pending.size, duplicateCount
+                        )
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    pending.take(8).forEach { card ->
+                        Text(
+                            card.name + (card.numbers.firstOrNull()?.let { " · $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Column {
+                    TextButton(onClick = {
+                        pendingImport = null
+                        doImport(pending, "merge")
+                    }) { Text(stringResource(R.string.c18_merge_duplicates)) }
+                    TextButton(onClick = {
+                        pendingImport = null
+                        doImport(pending, "skip")
+                    }) { Text(stringResource(R.string.c18_skip_duplicates)) }
+                    TextButton(onClick = {
+                        pendingImport = null
+                        doImport(pending, "new")
+                    }) { Text(stringResource(R.string.c18_import_all_new)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
     if (pickingGroup) {
         AlertDialog(
             onDismissRequest = { pickingGroup = false },
@@ -1261,5 +1562,55 @@ fun sendGroupMessage(context: android.content.Context, numbers: List<String>) {
                 SmsCompose.open(context, clean.first())
             }
         }
+    }
+}
+
+/** 1.8 contact sorting. Recent/frequency use the call log, falling back to
+ * the provider LAST_TIME_CONTACTED / TIMES_CONTACTED counters. */
+fun sortContacts(
+    list: List<Contact>,
+    mode: String,
+    calls: List<com.lephono.bisto.core.CallRow>
+): List<Contact> {
+    val byName = compareBy<Contact> { it.name.lowercase() }
+    if (mode == ContactMeta.SORT_NAME_ASC) return list.sortedWith(byName)
+    if (mode == ContactMeta.SORT_NAME_DESC) return list.sortedWith(byName.reversed())
+    if (mode == ContactMeta.SORT_FAVOURITES) {
+        return list.sortedWith(compareByDescending<Contact> { it.starred }.then(byName))
+    }
+    val lastCall = HashMap<String, Long>()
+    val callCount = HashMap<String, Int>()
+    for (call in calls) {
+        if (call.normalized.isEmpty()) continue
+        val tail = Phones.tail(call.normalized)
+        if (call.date > (lastCall[tail] ?: 0L)) lastCall[tail] = call.date
+        callCount[tail] = (callCount[tail] ?: 0) + 1
+    }
+    fun recentOf(c: Contact): Long = maxOf(
+        c.lastContacted,
+        c.numbers.maxOfOrNull { lastCall[Phones.tail(it.normalized)] ?: 0L } ?: 0L
+    )
+    fun frequencyOf(c: Contact): Int = maxOf(
+        c.timesContacted,
+        c.numbers.sumOf { callCount[Phones.tail(it.normalized)] ?: 0 }
+    )
+    return when (mode) {
+        ContactMeta.SORT_RECENT ->
+            list.sortedWith(compareByDescending<Contact> { recentOf(it) }.then(byName))
+        ContactMeta.SORT_FREQUENCY ->
+            list.sortedWith(compareByDescending<Contact> { frequencyOf(it) }.then(byName))
+        else -> list.sortedWith(byName)
+    }
+}
+
+/** Open the mail app addressed to [address] (mailto:, no permission needed). */
+fun sendEmail(context: android.content.Context, address: String) {
+    val intent = android.content.Intent(
+        android.content.Intent.ACTION_SENDTO,
+        android.net.Uri.fromParts("mailto", address, null)
+    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+    try {
+        context.startActivity(intent)
+    } catch (t: Throwable) {
     }
 }

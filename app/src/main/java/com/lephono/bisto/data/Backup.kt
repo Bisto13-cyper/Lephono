@@ -1,32 +1,223 @@
 package com.lephono.bisto.data
 
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.Telephony
+import androidx.core.app.NotificationCompat
+import com.lephono.bisto.R
+import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Group
+import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Settings
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Lephono's own data as one readable JSON file: settings, per-contact customisation and
- * groups. The codes vault is deliberately not here: its key lives in the Keystore and
- * cannot leave the device, so an exported copy would be unreadable everywhere.
+ * Lephono backup as one readable JSON file.
+ *
+ * v1: settings, per-contact customisation, groups.
+ * v2 (1.8 Backup Manager): + contacts (name/numbers/starred), messages
+ * (SMS address/body/date/type), and the blocklist, so a restore can be
+ * selective — see [RestoreSelection] / [applySelective].
+ *
+ * Deliberately never included: the codes vault (its key lives in the
+ * Keystore and cannot leave the device), the app-lock PIN hash, call
+ * history, contact photos, and the scheduled-backup folder URI.
+ *
+ * Google Drive: there is no Drive API/sign-in. Export/restore/scheduled
+ * backup all go through the Storage Access Framework picker, where the
+ * owner can pick a Drive file/folder; Lephono only ever gets access to
+ * what was picked.
  */
 object Backup {
 
-    const val HEADER = "Lephono backup. Contains: settings, per-contact colours and ring modes, groups and their members. Does not contain: messages, call history, contact photos, or the codes vault."
+    const val HEADER =
+        "Lephono backup v2. May contain: settings, per-contact colours and ring modes, " +
+            "groups and their members, contacts, messages, blocklist. " +
+            "Does not contain: call history, contact photos, the codes vault, or the app-lock PIN."
 
+    const val SECTION_CONTACTS = "contacts"
+    const val SECTION_MESSAGES = "messages"
+    const val SECTION_SETTINGS = "settings"
+    const val SECTION_BLOCKLIST = "blocklist"
+    val ALL_SECTIONS = setOf(
+        SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST
+    )
+
+    data class BackupContact(
+        val name: String,
+        val numbers: List<String>,
+        val starred: Boolean = false
+    )
+
+    data class BackupMessage(
+        val address: String,
+        val body: String,
+        val date: Long,
+        /** Telephony.Sms TYPE_* (1 inbox, 2 sent, ...). */
+        val type: Int,
+        val read: Boolean = true
+    )
+
+    /** Which sections a restore applies (Backup Manager checkboxes). */
+    data class RestoreSelection(
+        val contacts: Boolean = true,
+        val messages: Boolean = true,
+        val settings: Boolean = true,
+        val blocklist: Boolean = true
+    ) {
+        fun includes(section: String): Boolean = when (section) {
+            SECTION_CONTACTS -> contacts
+            SECTION_MESSAGES -> messages
+            SECTION_SETTINGS -> settings
+            SECTION_BLOCKLIST -> blocklist
+            else -> false
+        }
+    }
+
+    data class Restored(
+        val settings: Settings?,
+        val styles: List<ContactStyle>,
+        val groups: List<Pair<String, List<String>>>,
+        val contacts: List<BackupContact> = emptyList(),
+        val messages: List<BackupMessage> = emptyList(),
+        val blocklist: List<String> = emptyList(),
+        /** Sections actually present in the file (v1 files: settings only). */
+        val sectionsPresent: Set<String> = emptySet()
+    ) {
+        val isEmpty: Boolean
+            get() = settings == null && styles.isEmpty() && groups.isEmpty() &&
+                contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty()
+    }
+
+    data class Applied(
+        val contactsAdded: Int = 0,
+        val contactsSkipped: Int = 0,
+        val messagesAdded: Int = 0,
+        val messagesFailed: Int = 0,
+        val settingsApplied: Boolean = false,
+        val blocklistAdded: Int = 0
+    ) {
+        val anyApplied: Boolean
+            get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied || blocklistAdded > 0
+    }
+
+    // ---- Export -------------------------------------------------------------
+
+    /** v1-compatible export (AppModel.exportData); settings section only. */
     fun export(
         settings: Settings,
         styles: Map<String, ContactStyle>,
         groups: List<Group>,
         membership: Map<Long, Set<String>>
+    ): String = exportFull(
+        settings = settings,
+        styles = styles,
+        groups = groups,
+        membership = membership,
+        contacts = emptyList(),
+        messages = emptyList(),
+        blocklist = emptyList(),
+        sections = setOf(SECTION_SETTINGS)
+    )
+
+    fun exportFull(
+        settings: Settings,
+        styles: Map<String, ContactStyle>,
+        groups: List<Group>,
+        membership: Map<Long, Set<String>>,
+        contacts: List<BackupContact>,
+        messages: List<BackupMessage>,
+        blocklist: Collection<String>,
+        sections: Set<String> = ALL_SECTIONS
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
-        root.put("version", 1)
+        root.put("version", 2)
         root.put("note", HEADER)
         root.put("exportedAt", System.currentTimeMillis())
+        root.put("sections", JSONArray(sections.sorted()))
 
+        if (SECTION_SETTINGS in sections) {
+            root.put("settings", settingsToJson(settings))
+
+            val styleArray = JSONArray()
+            styles.values.forEach { st ->
+                styleArray.put(
+                    JSONObject().apply {
+                        put("lookupKey", st.lookupKey)
+                        put("colour", st.colour)
+                        put("ringMode", st.ringMode)
+                        put("lineSubId", st.lineSubId)
+                        put("note", st.note)
+                    }
+                )
+            }
+            root.put("styles", styleArray)
+
+            val groupArray = JSONArray()
+            groups.forEach { g ->
+                val members = JSONArray()
+                membership[g.id]?.forEach { members.put(it) }
+                groupArray.put(
+                    JSONObject().apply {
+                        put("title", g.title)
+                        put("members", members)
+                    }
+                )
+            }
+            root.put("groups", groupArray)
+        }
+
+        if (SECTION_CONTACTS in sections) {
+            val arr = JSONArray()
+            contacts.forEach { c ->
+                arr.put(
+                    JSONObject().apply {
+                        put("name", c.name)
+                        put("numbers", JSONArray(c.numbers))
+                        put("starred", c.starred)
+                    }
+                )
+            }
+            root.put("contacts", arr)
+        }
+
+        if (SECTION_MESSAGES in sections) {
+            val arr = JSONArray()
+            messages.forEach { m ->
+                arr.put(
+                    JSONObject().apply {
+                        put("address", m.address)
+                        put("body", m.body)
+                        put("date", m.date)
+                        put("type", m.type)
+                        put("read", m.read)
+                    }
+                )
+            }
+            root.put("messages", arr)
+        }
+
+        if (SECTION_BLOCKLIST in sections) {
+            root.put("blocklist", JSONArray(blocklist.sorted()))
+        }
+        return root.toString(2)
+    }
+
+    private fun settingsToJson(settings: Settings): JSONObject {
         val s = JSONObject()
         s.put("theme", settings.theme)
         s.put("accent", settings.accent)
@@ -37,45 +228,118 @@ object Backup {
         s.put("showGroups", settings.showGroups)
         s.put("favouritesFirst", settings.favouritesFirst)
         s.put("keepAwake", settings.keepAwake)
-        val tabs = JSONObject()
-        settings.tabThemes.forEach { (k, v) -> tabs.put(k, v) }
-        s.put("tabThemes", tabs)
-        root.put("settings", s)
-
-        val styleArray = JSONArray()
-        styles.values.forEach { st ->
-            styleArray.put(
-                JSONObject().apply {
-                    put("lookupKey", st.lookupKey)
-                    put("colour", st.colour)
-                    put("ringMode", st.ringMode)
-                    put("lineSubId", st.lineSubId)
-                    put("note", st.note)
-                }
-            )
-        }
-        root.put("styles", styleArray)
-
-        val groupArray = JSONArray()
-        groups.forEach { g ->
-            val members = JSONArray()
-            membership[g.id]?.forEach { members.put(it) }
-            groupArray.put(
-                JSONObject().apply {
-                    put("title", g.title)
-                    put("members", members)
-                }
-            )
-        }
-        root.put("groups", groupArray)
-        return root.toString(2)
+        s.put("tabThemes", JSONObject(settings.tabThemes))
+        s.put("speedDial", JSONObject(settings.speedDial))
+        s.put("flashOnIncoming", settings.flashOnIncoming)
+        s.put("flipToSilence", settings.flipToSilence)
+        s.put("shakeToAnswer", settings.shakeToAnswer)
+        s.put("missedCallReminder", settings.missedCallReminder)
+        s.put("missedReminderMinutes", settings.missedReminderMinutes)
+        s.put("groupRecents", settings.groupRecents)
+        s.put("customThemeBackground", settings.customThemeBackground)
+        s.put("customThemeSurface", settings.customThemeSurface)
+        s.put("customThemeText", settings.customThemeText)
+        s.put("iconStyle", settings.iconStyle)
+        s.put("tabIcons", JSONObject(settings.tabIcons))
+        s.put("simLabels", JSONObject(settings.simLabels))
+        s.put("simColors", JSONObject(settings.simColors.mapValues { it.value }))
+        s.put("defaultSimSubId", settings.defaultSimSubId)
+        s.put("defaultSmsSimSubId", settings.defaultSmsSimSubId)
+        s.put("featureToggles", JSONObject(settings.featureToggles))
+        s.put("experimentalFlags", JSONObject(settings.experimentalFlags))
+        // App-lock gate choices travel; the PIN hash never does. The master
+        // switch is exported as-is: on a new phone the owner must set a PIN
+        // before the gate can actually lock (AppLockGateScreen fails open
+        // with an explanation until then).
+        s.put("appLockEnabled", settings.appLockEnabled)
+        s.put("appLockContacts", settings.appLockContacts)
+        s.put("appLockMessages", settings.appLockMessages)
+        s.put("appLockVault", settings.appLockVault)
+        s.put("hideContacts", settings.hideContacts)
+        return s
     }
 
-    data class Restored(
-        val settings: Settings?,
-        val styles: List<ContactStyle>,
-        val groups: List<Pair<String, List<String>>>
+    /**
+     * Collect a full v2 backup straight from providers/repos. Used by the
+     * Backup Manager export and by scheduled backup (no AppModel there).
+     * Missing permissions simply yield empty sections. Call off the main thread.
+     */
+    fun collectFull(context: Context, settings: Settings): String {
+        val db = Db(context.applicationContext)
+        val styles = try {
+            StylesRepo(db).all()
+        } catch (t: Throwable) {
+            emptyMap()
+        }
+        val groupsRepo = GroupsRepo(db)
+        val groups = try {
+            groupsRepo.all()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+        val membership = try {
+            groupsRepo.membership()
+        } catch (t: Throwable) {
+            emptyMap()
+        }
+        val blocklist = try {
+            BlocklistRepo(db).all()
+        } catch (t: Throwable) {
+            emptySet()
+        }
+        val contacts = try {
+            ContactsRepo(context).load().contacts.map { it.toBackupContact() }
+        } catch (t: Throwable) {
+            emptyList()
+        }
+        return exportFull(
+            settings = settings,
+            styles = styles,
+            groups = groups,
+            membership = membership,
+            contacts = contacts,
+            messages = collectMessages(context),
+            blocklist = blocklist
+        )
+    }
+
+    fun Contact.toBackupContact(): BackupContact = BackupContact(
+        name = name,
+        numbers = numbers.map { it.number }.filter { it.isNotBlank() },
+        starred = starred
     )
+
+    /** All SMS (newest [limit]), oldest first in the file. Empty without READ_SMS. */
+    fun collectMessages(context: Context, limit: Int = 10000): List<BackupMessage> {
+        val out = ArrayList<BackupMessage>()
+        try {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(
+                    Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE, Telephony.Sms.READ
+                ),
+                null, null, "${Telephony.Sms.DATE} DESC"
+            )?.use { c ->
+                while (c.moveToNext() && out.size < limit) {
+                    out.add(
+                        BackupMessage(
+                            address = c.getString(0) ?: "",
+                            body = c.getString(1) ?: "",
+                            date = c.getLong(2),
+                            type = c.getInt(3),
+                            read = c.getInt(4) != 0
+                        )
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            return emptyList()
+        }
+        return out.reversed()
+    }
+
+    // ---- Parse ---------------------------------------------------------------
 
     fun parse(text: String): Restored {
         return try {
@@ -83,31 +347,21 @@ object Backup {
             if (root.optString("format") != "lephono-backup") {
                 Restored(null, emptyList(), emptyList())
             } else {
-                val s = root.optJSONObject("settings")
-                val settings = s?.let {
-                    val tabs = HashMap<String, String>()
-                    it.optJSONObject("tabThemes")?.let { t ->
-                        for (k in t.keys()) tabs[k] = t.getString(k)
-                    }
-                    Settings(
-                        theme = it.optString("theme", Settings.THEME_DARK),
-                        accent = it.optInt("accent", 0),
-                        customAccent = it.optInt("customAccent", 0),
-                        language = Settings.sanitizedLanguage(
-                            it.optString("language", Settings.LANG_SYSTEM)
-                        ),
-                        density = it.optString("density", "comfortable"),
-                        arabicDigits = it.optBoolean("arabicDigits", false),
-                        showGroups = it.optBoolean("showGroups", true),
-                        favouritesFirst = it.optBoolean("favouritesFirst", true),
-                        keepAwake = it.optBoolean("keepAwake", true),
-                        tabThemes = tabs
-                    )
+                val present = HashSet<String>()
+                root.optJSONArray("sections")?.let { arr ->
+                    for (i in 0 until arr.length()) present.add(arr.optString(i))
                 }
+                if (root.has("settings")) present.add(SECTION_SETTINGS)
+                if (root.has("contacts")) present.add(SECTION_CONTACTS)
+                if (root.has("messages")) present.add(SECTION_MESSAGES)
+                if (root.has("blocklist")) present.add(SECTION_BLOCKLIST)
+
+                val settings = root.optJSONObject("settings")?.let { settingsFromJson(it) }
+
                 val styles = ArrayList<ContactStyle>()
                 root.optJSONArray("styles")?.let { arr ->
                     for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
+                        val o = arr.optJSONObject(i) ?: continue
                         styles.add(
                             ContactStyle(
                                 lookupKey = o.optString("lookupKey"),
@@ -122,18 +376,412 @@ object Backup {
                 val groups = ArrayList<Pair<String, List<String>>>()
                 root.optJSONArray("groups")?.let { arr ->
                     for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
+                        val o = arr.optJSONObject(i) ?: continue
                         val members = ArrayList<String>()
                         o.optJSONArray("members")?.let { m ->
-                            for (j in 0 until m.length()) members.add(m.getString(j))
+                            for (j in 0 until m.length()) members.add(m.optString(j))
                         }
                         groups.add(o.optString("title") to members)
                     }
                 }
-                Restored(settings, styles, groups)
+                val contacts = ArrayList<BackupContact>()
+                root.optJSONArray("contacts")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val numbers = ArrayList<String>()
+                        o.optJSONArray("numbers")?.let { n ->
+                            for (j in 0 until n.length()) {
+                                n.optString(j).takeIf { it.isNotBlank() }?.let { numbers.add(it) }
+                            }
+                        }
+                        contacts.add(
+                            BackupContact(
+                                name = o.optString("name"),
+                                numbers = numbers,
+                                starred = o.optBoolean("starred", false)
+                            )
+                        )
+                    }
+                }
+                val messages = ArrayList<BackupMessage>()
+                root.optJSONArray("messages")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        messages.add(
+                            BackupMessage(
+                                address = o.optString("address"),
+                                body = o.optString("body"),
+                                date = o.optLong("date", 0L),
+                                type = o.optInt("type", Telephony.Sms.MESSAGE_TYPE_INBOX),
+                                read = o.optBoolean("read", true)
+                            )
+                        )
+                    }
+                }
+                val blocklist = ArrayList<String>()
+                root.optJSONArray("blocklist")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { blocklist.add(it) }
+                    }
+                }
+                Restored(settings, styles, groups, contacts, messages, blocklist, present)
             }
         } catch (t: Throwable) {
             Restored(null, emptyList(), emptyList())
+        }
+    }
+
+    private fun settingsFromJson(it: JSONObject): Settings {
+        fun stringMap(key: String): Map<String, String> {
+            val out = HashMap<String, String>()
+            it.optJSONObject(key)?.let { o ->
+                for (k in o.keys()) out[k] = o.optString(k)
+            }
+            return out
+        }
+        fun intMap(key: String): Map<String, Int> {
+            val out = HashMap<String, Int>()
+            it.optJSONObject(key)?.let { o ->
+                for (k in o.keys()) out[k] = o.optInt(k, 0)
+            }
+            return out
+        }
+        fun boolMap(key: String): Map<String, Boolean> {
+            val out = HashMap<String, Boolean>()
+            it.optJSONObject(key)?.let { o ->
+                for (k in o.keys()) out[k] = o.optBoolean(k, false)
+            }
+            return out
+        }
+        return Settings(
+            theme = it.optString("theme", Settings.THEME_DARK),
+            accent = it.optInt("accent", 0),
+            customAccent = it.optInt("customAccent", 0),
+            language = Settings.sanitizedLanguage(
+                it.optString("language", Settings.LANG_SYSTEM)
+            ),
+            density = it.optString("density", "comfortable"),
+            arabicDigits = it.optBoolean("arabicDigits", false),
+            showGroups = it.optBoolean("showGroups", true),
+            favouritesFirst = it.optBoolean("favouritesFirst", true),
+            keepAwake = it.optBoolean("keepAwake", true),
+            tabThemes = stringMap("tabThemes"),
+            speedDial = stringMap("speedDial"),
+            flashOnIncoming = it.optBoolean("flashOnIncoming", false),
+            flipToSilence = it.optBoolean("flipToSilence", false),
+            shakeToAnswer = it.optBoolean("shakeToAnswer", false),
+            missedCallReminder = it.optBoolean("missedCallReminder", false),
+            missedReminderMinutes = it.optInt("missedReminderMinutes", 15),
+            groupRecents = it.optBoolean("groupRecents", true),
+            customThemeBackground = it.optInt("customThemeBackground", 0),
+            customThemeSurface = it.optInt("customThemeSurface", 0),
+            customThemeText = it.optInt("customThemeText", 0),
+            iconStyle = Settings.sanitizedIconStyle(it.optString("iconStyle", null)),
+            tabIcons = stringMap("tabIcons"),
+            simLabels = stringMap("simLabels"),
+            simColors = intMap("simColors"),
+            defaultSimSubId = it.optInt("defaultSimSubId", -1),
+            defaultSmsSimSubId = it.optInt("defaultSmsSimSubId", -1),
+            featureToggles = boolMap("featureToggles"),
+            experimentalFlags = boolMap("experimentalFlags"),
+            appLockEnabled = it.optBoolean("appLockEnabled", false),
+            appLockContacts = it.optBoolean("appLockContacts", true),
+            appLockMessages = it.optBoolean("appLockMessages", true),
+            appLockVault = it.optBoolean("appLockVault", true),
+            hideContacts = it.optBoolean("hideContacts", false)
+        )
+    }
+
+    // ---- Selective restore ----------------------------------------------------
+
+    /**
+     * Apply only the ticked sections. Settings (incl. styles/groups) go
+     * through [applySettings] so AppModel's StateFlow repaints; contacts are
+     * de-duplicated by normalised number; messages are inserted into the SMS
+     * provider, which Android only allows the default SMS app to write —
+     * failures are counted, not hidden. Call off the main thread.
+     */
+    fun applySelective(
+        context: Context,
+        restored: Restored,
+        selection: RestoreSelection,
+        applySettings: (Settings) -> Unit
+    ): Applied {
+        var contactsAdded = 0
+        var contactsSkipped = 0
+        var messagesAdded = 0
+        var messagesFailed = 0
+        var settingsApplied = false
+        var blocklistAdded = 0
+        val db = Db(context.applicationContext)
+
+        if (selection.settings) {
+            restored.settings?.let { st ->
+                applySettings(st)
+                settingsApplied = true
+            }
+            try {
+                val stylesRepo = StylesRepo(db)
+                restored.styles.forEach { stylesRepo.put(it) }
+                val groupsRepo = GroupsRepo(db)
+                val existingTitles = groupsRepo.all().map { it.title }.toSet()
+                for ((title, members) in restored.groups) {
+                    if (title.isBlank() || title in existingTitles) continue
+                    val id = groupsRepo.add(title)
+                    members.forEach { m -> groupsRepo.setMember(id, m, true) }
+                }
+            } catch (t: Throwable) {
+            }
+        }
+
+        if (selection.contacts && restored.contacts.isNotEmpty()) {
+            val existingNumbers = HashSet<String>()
+            try {
+                ContactsRepo(context).load().contacts.forEach { c ->
+                    c.numbers.forEach { n ->
+                        Phones.normalize(n.number).takeIf { it.isNotEmpty() }
+                            ?.let { existingNumbers.add(it) }
+                    }
+                }
+            } catch (t: Throwable) {
+            }
+            for (contact in restored.contacts) {
+                val normalized = contact.numbers.map { Phones.normalize(it) }
+                if (contact.name.isBlank() && contact.numbers.isEmpty()) {
+                    contactsSkipped++
+                    continue
+                }
+                if (normalized.isNotEmpty() && normalized.all { it in existingNumbers }) {
+                    contactsSkipped++
+                    continue
+                }
+                val parts = contact.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val created = ContactsWriter.addFull(
+                    context,
+                    ContactsWriter.NewContact(
+                        givenName = parts.firstOrNull() ?: contact.name.trim(),
+                        familyName = parts.drop(1).joinToString(" "),
+                        phones = contact.numbers.map { ContactsWriter.PhoneEntry(it) },
+                        starred = contact.starred
+                    )
+                )
+                if (created != null) {
+                    contactsAdded++
+                    existingNumbers.addAll(normalized)
+                } else {
+                    contactsSkipped++
+                }
+            }
+        }
+
+        if (selection.messages && restored.messages.isNotEmpty()) {
+            for (m in restored.messages) {
+                if (m.address.isBlank() && m.body.isBlank()) {
+                    messagesFailed++
+                    continue
+                }
+                try {
+                    val values = ContentValues().apply {
+                        put(Telephony.Sms.ADDRESS, m.address)
+                        put(Telephony.Sms.BODY, m.body)
+                        put(Telephony.Sms.DATE, if (m.date > 0) m.date else System.currentTimeMillis())
+                        put(Telephony.Sms.TYPE, m.type)
+                        put(Telephony.Sms.READ, if (m.read) 1 else 0)
+                    }
+                    val uri = context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+                    if (uri != null) messagesAdded++ else messagesFailed++
+                } catch (t: Throwable) {
+                    // Not the default SMS app: provider refuses the write.
+                    messagesFailed++
+                }
+            }
+        }
+
+        if (selection.blocklist && restored.blocklist.isNotEmpty()) {
+            try {
+                val repo = BlocklistRepo(db)
+                val before = repo.all()
+                restored.blocklist.forEach { repo.add(it) }
+                blocklistAdded = (repo.all() - before).size
+            } catch (t: Throwable) {
+            }
+        }
+
+        return Applied(
+            contactsAdded = contactsAdded,
+            contactsSkipped = contactsSkipped,
+            messagesAdded = messagesAdded,
+            messagesFailed = messagesFailed,
+            settingsApplied = settingsApplied,
+            blocklistAdded = blocklistAdded
+        )
+    }
+}
+
+/**
+ * Scheduled backup (1.8): AlarmManager (inexact, no exact-alarm permission)
+ * writes a full v2 backup into the owner-picked SAF folder — which may be a
+ * Google Drive folder chosen in the system picker; the persistable URI
+ * permission is what lets the alarm write there later. A failure posts a
+ * reminder notification and is recorded for the Backup Manager UI.
+ * Receivers are declared in the manifest (exported=false, plus a boot
+ * receiver that re-arms the alarm).
+ */
+object ScheduledBackup {
+
+    const val ACTION = "com.lephono.bisto.SCHEDULED_BACKUP"
+    const val CHANNEL_ID = "lephono_backup"
+    private const val REQUEST_CODE = 1808
+    private const val NOTIFICATION_ID = 1808
+
+    /** (Re)arm or cancel the alarm from current prefs. */
+    fun schedule(context: Context) {
+        val prefs = Prefs(context)
+        val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pending = pendingIntent(context)
+        if (!prefs.scheduledBackupEnabled() || prefs.backupFolderUri() == null) {
+            try {
+                alarms.cancel(pending)
+            } catch (t: Throwable) {
+            }
+            return
+        }
+        val intervalMs = prefs.scheduledBackupIntervalDays() * 24L * 60L * 60L * 1000L
+        val lastOk = prefs.lastBackupSuccessAt()
+        val next = if (lastOk > 0) {
+            maxOf(System.currentTimeMillis() + 60_000L, lastOk + intervalMs)
+        } else {
+            System.currentTimeMillis() + intervalMs
+        }
+        try {
+            // Inexact on purpose: a daily/weekly backup needs no exact alarm.
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending)
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun pendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, ScheduledBackupReceiver::class.java).apply {
+            action = ACTION
+        }
+        return PendingIntent.getBroadcast(
+            context, REQUEST_CODE, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * Run one backup now. Returns null on success, an error message on
+     * failure (also recorded + notified). Call off the main thread.
+     */
+    fun runNow(context: Context, notifyOnFailure: Boolean = true): String? {
+        val prefs = Prefs(context)
+        val folderUri = prefs.backupFolderUri()
+            ?: return fail(context, prefs, "no folder chosen", notifyOnFailure)
+        return try {
+            val settings = prefs.load()
+            val text = Backup.collectFull(context, settings)
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            val fileName = "lephono-backup-$stamp.json"
+            val treeUri = Uri.parse(folderUri)
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val fileUri = DocumentsContract.createDocument(
+                context.contentResolver, parentUri, "application/json", fileName
+            ) ?: return fail(context, prefs, "could not create file in folder", notifyOnFailure)
+            context.contentResolver.openOutputStream(fileUri)?.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+            } ?: return fail(context, prefs, "could not open backup file", notifyOnFailure)
+            prefs.recordBackupResult(success = true)
+            null
+        } catch (t: Throwable) {
+            fail(context, prefs, t.message ?: t.javaClass.simpleName, notifyOnFailure)
+        }
+    }
+
+    private fun fail(
+        context: Context,
+        prefs: Prefs,
+        error: String,
+        notifyOnFailure: Boolean
+    ): String {
+        prefs.recordBackupResult(success = false, error = error)
+        if (notifyOnFailure) notifyFailure(context)
+        return error
+    }
+
+    fun ensureChannel(context: Context) {
+        try {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.s18_backup_channel),
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = context.getString(R.string.s18_backup_channel_desc)
+                    }
+                )
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    /** The fail reminder: tap opens Lephono (Backup Manager shows the error). */
+    fun notifyFailure(context: Context) {
+        try {
+            ensureChannel(context)
+            val openIntent = Intent().apply {
+                setClassName(context.packageName, context.packageName + ".MainActivity")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                context, NOTIFICATION_ID, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle(context.getString(R.string.s18_backup_failed_title))
+                .setContentText(context.getString(R.string.s18_backup_failed_body))
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText(context.getString(R.string.s18_backup_failed_body))
+                )
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, notification)
+        } catch (t: Throwable) {
+            // POST_NOTIFICATIONS denied etc.: the error is still in prefs/UI.
+        }
+    }
+}
+
+/** Alarm target for scheduled backup. Declared exported=false in the manifest. */
+class ScheduledBackupReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        val appContext = context.applicationContext
+        Thread {
+            try {
+                ScheduledBackup.runNow(appContext)
+            } catch (t: Throwable) {
+            } finally {
+                // Re-arm for the next interval whatever happened.
+                ScheduledBackup.schedule(appContext)
+                pending.finish()
+            }
+        }.start()
+    }
+}
+
+/** Re-arms the scheduled-backup alarm after reboot. */
+class BackupBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            ScheduledBackup.schedule(context.applicationContext)
         }
     }
 }

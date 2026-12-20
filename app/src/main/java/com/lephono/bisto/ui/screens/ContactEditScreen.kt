@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ContactStyle
+import com.lephono.bisto.data.ContactMeta
+import com.lephono.bisto.data.ContactReminders
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.ui.ContactColours
@@ -110,6 +112,14 @@ fun ContactEditScreen(
     var accounts by remember {
         mutableStateOf<List<ContactsWriter.ContactAccount>>(emptyList())
     }
+    // 1.8: app-private extras applied to the new contact after creation.
+    var customFields by remember {
+        mutableStateOf(listOf(ContactMeta.CustomField("", "")))
+    }
+    var hiddenContact by remember { mutableStateOf(false) }
+    var birthdayReminder by remember { mutableStateOf(false) }
+    var ringtoneUri by remember { mutableStateOf<String?>(null) }
+    var ringtoneTitle by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -130,6 +140,26 @@ fun ContactEditScreen(
                 if (jpeg != null) {
                     photoJpeg = jpeg
                     photoUri = uri.toString()
+                }
+            }
+        }
+    }
+
+    val ringtoneLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val uri = result.data?.getParcelableExtra<android.net.Uri>(
+                android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI
+            )
+            ringtoneUri = uri?.toString()
+            ringtoneTitle = uri?.let {
+                try {
+                    android.media.RingtoneManager.getRingtone(context, it)
+                        ?.getTitle(context)
+                } catch (t: Throwable) {
+                    null
                 }
             }
         }
@@ -186,6 +216,55 @@ fun ContactEditScreen(
                                         ContactStyle(
                                             lookupKey, colour, ringMode, lineSubId, note.trim()
                                         )
+                                    )
+                                }
+                            }
+                            if (lookupKey != null) {
+                                val fields = customFields.filter {
+                                    it.label.isNotBlank() && it.value.isNotBlank()
+                                }
+                                val reminders = ArrayList<ContactMeta.Reminder>()
+                                if (birthdayReminder && birthday.isNotBlank()) {
+                                    ContactMeta.nextBirthdayMillis(birthday.trim())
+                                        ?.let { next ->
+                                            reminders.add(
+                                                ContactMeta.Reminder(
+                                                    id = System.currentTimeMillis(),
+                                                    title = context.getString(
+                                                        R.string.c18_birthday_today,
+                                                        displayName
+                                                    ),
+                                                    triggerAt = next,
+                                                    kind = ContactMeta.Reminder
+                                                        .KIND_BIRTHDAY,
+                                                    birthday = birthday.trim()
+                                                )
+                                            )
+                                        }
+                                }
+                                if (fields.isNotEmpty() || hiddenContact ||
+                                    ringtoneUri != null || reminders.isNotEmpty()
+                                ) {
+                                    ContactMeta.save(
+                                        context, lookupKey,
+                                        ContactMeta.Meta(
+                                            hidden = hiddenContact,
+                                            customFields = fields,
+                                            reminders = reminders,
+                                            ringtoneUri = ringtoneUri,
+                                            ringtoneTitle = ringtoneTitle,
+                                            contactName = displayName
+                                        )
+                                    )
+                                    reminders.forEach { reminder ->
+                                        ContactReminders.schedule(
+                                            context, lookupKey, displayName, reminder
+                                        )
+                                    }
+                                }
+                                if (ringtoneUri != null && created.contactId != null) {
+                                    ContactsWriter.setCustomRingtone(
+                                        context, created.contactId, ringtoneUri
                                     )
                                 }
                             }
@@ -484,7 +563,7 @@ fun ContactEditScreen(
                     label = { Text(stringResource(R.string.ring_silent)) }
                 )
             }
-            if (lines.size > 1) {
+            if (lines.isNotEmpty()) {
                 Spacer(Modifier.size(14.dp))
                 Text(
                     stringResource(R.string.default_line),
@@ -508,6 +587,129 @@ fun ContactEditScreen(
                             label = { Text(line.label) }
                         )
                     }
+                }
+            }
+        }
+
+
+        SectionCard {
+            Text(
+                stringResource(R.string.c18_custom_fields),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            customFields.forEachIndexed { index, field ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = field.label,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(label = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_label)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = field.value,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(value = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_value)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                    )
+                    if (customFields.size > 1) {
+                        IconButton(onClick = {
+                            customFields = customFields.toMutableList()
+                                .also { it.removeAt(index) }
+                        }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.delete)
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = {
+                customFields = customFields + ContactMeta.CustomField("", "")
+            }) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.c18_add_field))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.c18_birthday_reminder),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = birthdayReminder,
+                    onCheckedChange = { birthdayReminder = it }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.c18_hide_contact),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        stringResource(R.string.c18_hidden_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = hiddenContact,
+                    onCheckedChange = { hiddenContact = it }
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Text(
+                stringResource(R.string.c18_ringtone),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                ringtoneTitle ?: stringResource(R.string.c18_ringtone_default),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = {
+                    val intent = android.content.Intent(
+                        android.media.RingtoneManager.ACTION_RINGTONE_PICKER
+                    ).apply {
+                        putExtra(
+                            android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+                            android.media.RingtoneManager.TYPE_RINGTONE
+                        )
+                        putExtra(
+                            android.media.RingtoneManager.EXTRA_RINGTONE_TITLE,
+                            context.getString(R.string.c18_pick_ringtone)
+                        )
+                    }
+                    try {
+                        ringtoneLauncher.launch(intent)
+                    } catch (t: Throwable) {
+                    }
+                }) { Text(stringResource(R.string.c18_pick_ringtone)) }
+                if (ringtoneUri != null) {
+                    TextButton(onClick = {
+                        ringtoneUri = null
+                        ringtoneTitle = null
+                    }) { Text(stringResource(R.string.c18_clear_ringtone)) }
                 }
             }
         }

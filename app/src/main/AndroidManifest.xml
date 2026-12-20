@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Re-arm contact birthday/custom reminders after reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Mic-side call recording only (Record button in a call): Android does
@@ -32,6 +34,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Naming / picking a Bluetooth headset in the audio-route picker (API 31+). -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 1.8 app lock: framework BiometricPrompt (fingerprint/face + PIN fallback). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- (RECEIVE_BOOT_COMPLETED above also re-arms the 1.8 scheduled backup.) -->
     <!-- MANAGE_OWN_CALLS above is only the Android 14+ prerequisite for the
          phoneCall foreground-service type; Lephono is not a self-managed VoIP
          ConnectionService and places carrier calls through Telecom. -->
@@ -65,6 +70,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -176,6 +182,15 @@
             android:name=".data.CallReminderReceiver"
             android:exported="false" />
 
+        <!-- Contact birthday/custom reminders (AlarmManager, see ContactMeta.kt). -->
+        <receiver
+            android:name=".data.ContactReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".platform.LephonoInCallService"
             android:exported="true"
@@ -204,5 +219,56 @@
         <receiver
             android:name=".platform.CallActionReceiver"
             android:exported="false" />
+
+        <!-- 1.8 scheduled backup alarm target (data/Backup.kt). -->
+        <receiver
+            android:name=".data.ScheduledBackupReceiver"
+            android:exported="false" />
+
+        <!-- Re-arms the scheduled-backup alarm after reboot. -->
+        <receiver
+            android:name=".data.BackupBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Home-screen widgets (platform/widgets/LephonoWidgets.kt). -->
+        <receiver
+            android:name=".platform.widgets.QuickContactsWidget"
+            android:exported="false"
+            android:label="@string/m18_widget_quick_contacts">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_contacts_info" />
+        </receiver>
+
+        <receiver
+            android:name=".platform.widgets.DialpadWidget"
+            android:exported="false"
+            android:label="@string/m18_widget_dialpad">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_dialpad_info" />
+        </receiver>
+
+        <receiver
+            android:name=".platform.widgets.RecentCallsWidget"
+            android:exported="false"
+            android:label="@string/m18_widget_recent_calls">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_recent_calls_info" />
+        </receiver>
     </application>
 </manifest>

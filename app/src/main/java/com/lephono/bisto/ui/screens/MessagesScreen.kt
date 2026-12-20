@@ -1,60 +1,74 @@
 package com.lephono.bisto.ui.screens
 
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import com.lephono.bisto.core.Contact
-import com.lephono.bisto.core.Group
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.runtime.collectAsState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
+import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.SmsThread
+import com.lephono.bisto.data.ConversationMeta
+import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.localizeDigits
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 @Composable
 fun MessagesScreen(
@@ -63,14 +77,69 @@ fun MessagesScreen(
     onGroupsTab: (Boolean) -> Unit,
     onOpenThread: (Long, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
+    // Smart-search filters: scope 0=all 1=content 2=number;
+    // dateRange 0=any 1=today 2=this week 3=this month.
+    var scope by rememberSaveable { mutableStateOf(0) }
+    var dateRange by rememberSaveable { mutableStateOf(0) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    var showBubbleStyle by remember { mutableStateOf(false) }
     var openGroup by remember { mutableStateOf<Group?>(null) }
     var grouping by remember { mutableStateOf<SmsThread?>(null) }
+    var metaTick by remember { mutableStateOf(0) }
+    var hits by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
     val threads = model.threads.collectAsState().value
     val contacts = model.contacts.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
     val membership = model.myMembership.collectAsState().value
-    val shown = remember(threads, query) { Search.threads(threads, query) }
+    val meta = remember(metaTick, threads) { ConversationMeta.all(context) }
+    fun metaOf(t: SmsThread) = meta[t.threadId] ?: ConversationMeta.Meta()
+    val archivedCount = threads.count { metaOf(it).archived }
+
+    val sinceMillis = remember(dateRange) { startOfRange(dateRange) }
+
+    // Full-store search (body/number/date) behind the thread list; the list
+    // itself only holds the newest snippet per thread.
+    LaunchedEffect(query, scope, dateRange) {
+        if (query.isBlank()) {
+            hits = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        val repoScope = when (scope) {
+            1 -> SmsRepo.SearchScope.CONTENT
+            2 -> SmsRepo.SearchScope.NUMBER
+            else -> SmsRepo.SearchScope.ALL
+        }
+        hits = withContext(Dispatchers.IO) {
+            SmsRepo(context).search(query, repoScope, sinceMillis)
+        }
+    }
+
+    val visibleThreads = remember(threads, meta, showArchived, query, scope, sinceMillis) {
+        val base = threads.filter { metaOf(it).archived == showArchived }
+        val matched = when {
+            query.isBlank() -> base
+            scope == 2 -> base.filter {
+                Phones.digits(it.address).contains(Phones.digits(query)) ||
+                    it.address.contains(query.trim())
+            }
+            scope == 1 -> base.filter {
+                it.snippet.contains(query.trim(), ignoreCase = true)
+            }
+            else -> Search.threads(base, query)
+        }
+        matched
+            .filter { sinceMillis <= 0L || it.date >= sinceMillis }
+            .sortedWith(
+                compareByDescending<SmsThread> { metaOf(it).pinned }
+                    .thenByDescending { it.date }
+            )
+    }
+    val visibleHits = remember(hits, meta, showArchived) {
+        hits.filter { (meta[it.threadId]?.archived ?: false) == showArchived }
+    }
 
     val byNumber = remember(contacts) {
         val map = HashMap<String, Contact>()
@@ -95,18 +164,34 @@ fun MessagesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            androidx.compose.material3.FilterChip(
-                selected = !groupsTab,
-                onClick = { onGroupsTab(false); openGroup = null },
+            FilterChip(
+                selected = !groupsTab && !showArchived,
+                onClick = { onGroupsTab(false); showArchived = false; openGroup = null },
                 label = { Text(stringResource(R.string.all_threads)) }
             )
-            androidx.compose.material3.FilterChip(
+            FilterChip(
                 selected = groupsTab,
                 onClick = { onGroupsTab(true) },
                 label = { Text(stringResource(R.string.groups)) }
+            )
+            FilterChip(
+                selected = !groupsTab && showArchived,
+                onClick = { onGroupsTab(false); showArchived = true; openGroup = null },
+                label = {
+                    Text(
+                        stringResource(R.string.m18_archived) +
+                            if (archivedCount > 0) " ($archivedCount)" else ""
+                    )
+                }
+            )
+            FilterChip(
+                selected = false,
+                onClick = { showBubbleStyle = true },
+                label = { Text(stringResource(R.string.m18_bubble_style)) }
             )
         }
 
@@ -187,6 +272,7 @@ fun MessagesScreen(
                     ThreadRow(
                         thread = t,
                         name = model.nameFor(t.address),
+                        meta = metaOf(t),
                         onClick = { open(t) },
                         onLongClick = { grouping = t }
                     )
@@ -202,40 +288,131 @@ fun MessagesScreen(
                 placeholder = { Text(stringResource(R.string.search_messages)) },
                 singleLine = true
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(scope == 0, { scope = 0 }, label = { Text(stringResource(R.string.m18_search_all)) })
+                FilterChip(scope == 1, { scope = 1 }, label = { Text(stringResource(R.string.m18_search_content)) })
+                FilterChip(scope == 2, { scope = 2 }, label = { Text(stringResource(R.string.m18_search_number)) })
+                FilterChip(dateRange == 0, { dateRange = 0 }, label = { Text(stringResource(R.string.m18_date_any)) })
+                FilterChip(dateRange == 1, { dateRange = 1 }, label = { Text(stringResource(R.string.m18_date_today)) })
+                FilterChip(dateRange == 2, { dateRange = 2 }, label = { Text(stringResource(R.string.m18_date_week)) })
+                FilterChip(dateRange == 3, { dateRange = 3 }, label = { Text(stringResource(R.string.m18_date_month)) })
+            }
 
-            if (threads.isEmpty()) {
-                EmptyState(
+            when {
+                threads.isEmpty() -> EmptyState(
                     title = stringResource(R.string.no_threads),
                     body = stringResource(R.string.no_threads_body)
                 )
-            } else {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(shown, key = { it.threadId }) { t ->
+                showArchived && query.isBlank() && visibleThreads.isEmpty() -> EmptyState(
+                    title = stringResource(R.string.m18_archived),
+                    body = stringResource(R.string.m18_no_archived)
+                )
+                query.isNotBlank() && visibleThreads.isEmpty() && visibleHits.isEmpty() ->
+                    EmptyState(
+                        title = stringResource(R.string.search_messages),
+                        body = stringResource(R.string.m18_search_no_results)
+                    )
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    if (query.isNotBlank() && visibleThreads.isNotEmpty()) {
+                        item { SectionLabel(stringResource(R.string.m18_search_conversations)) }
+                    }
+                    items(visibleThreads, key = { "t" + it.threadId }) { t ->
                         ThreadRow(
                             thread = t,
                             name = model.nameFor(t.address),
+                            meta = metaOf(t),
                             onClick = { open(t) },
                             onLongClick = { grouping = t }
                         )
+                    }
+                    if (query.isNotBlank() && visibleHits.isNotEmpty()) {
+                        item { SectionLabel(stringResource(R.string.m18_search_messages_section)) }
+                        items(visibleHits, key = { "m" + it.id }) { m ->
+                            SearchHitRow(
+                                message = m,
+                                name = model.nameFor(m.address),
+                                onClick = {
+                                    onOpenThread(
+                                        m.threadId,
+                                        model.nameFor(m.address) ?: Phones.format(m.address),
+                                        m.address
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
+    if (showBubbleStyle) {
+        BubbleStyleDialog(onDismiss = { showBubbleStyle = false; metaTick++ })
+    }
+
     val target = grouping
     if (target != null) {
         val c = contactFor(target.address)
+        val targetMeta = metaOf(target)
         AlertDialog(
             onDismissRequest = { grouping = null },
-            title = { Text(stringResource(R.string.add_to_group)) },
+            title = {
+                Text(model.nameFor(target.address) ?: Phones.format(target.address))
+            },
             text = {
-                Column {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    TextButton(onClick = {
+                        ConversationMeta.setPinned(
+                            context, target.threadId, !targetMeta.pinned, target.address
+                        )
+                        metaTick++; grouping = null
+                    }) {
+                        Text(
+                            stringResource(
+                                if (targetMeta.pinned) R.string.m18_unpin else R.string.m18_pin
+                            )
+                        )
+                    }
+                    TextButton(onClick = {
+                        ConversationMeta.setArchived(
+                            context, target.threadId, !targetMeta.archived, target.address
+                        )
+                        metaTick++; grouping = null
+                    }) {
+                        Text(
+                            stringResource(
+                                if (targetMeta.archived) R.string.m18_unarchive
+                                else R.string.m18_archive
+                            )
+                        )
+                    }
+                    Spacer(Modifier.size(6.dp))
                     Text(
-                        model.nameFor(target.address) ?: Phones.format(target.address),
-                        style = MaterialTheme.typography.bodyMedium
+                        stringResource(R.string.m18_conversation_colour),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.size(6.dp))
+                    ColourSwatches(selected = targetMeta.colorArgb) { colour ->
+                        ConversationMeta.setColor(
+                            context, target.threadId, colour, target.address
+                        )
+                        metaTick++
+                    }
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        stringResource(R.string.add_to_group),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (c == null) {
                         Text(
                             stringResource(R.string.group_needs_contact),
@@ -267,6 +444,230 @@ fun MessagesScreen(
                     Text(stringResource(R.string.close))
                 }
             }
+        )
+    }
+}
+
+/** Start of today / this week (Monday) / this month, or 0 for "any time". */
+private fun startOfRange(dateRange: Int): Long {
+    if (dateRange == 0) return 0L
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    when (dateRange) {
+        2 -> {
+            // Walk back to Monday regardless of locale first-day settings.
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            val back = (dow - Calendar.MONDAY + 7) % 7
+            cal.add(Calendar.DAY_OF_YEAR, -back)
+        }
+        3 -> cal.set(Calendar.DAY_OF_MONTH, 1)
+    }
+    return cal.timeInMillis
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp)
+    )
+}
+
+@Composable
+private fun ColourSwatches(selected: Int, onPick: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                .border(
+                    width = if (selected == 0) 3.dp else 1.dp,
+                    color = if (selected == 0) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline,
+                    shape = CircleShape
+                )
+                .clickable { onPick(0) },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                stringResource(R.string.m18_colour_default).take(1),
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+        for (colour in ConversationMeta.PALETTE) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(Color(colour), CircleShape)
+                    .border(
+                        width = if (selected == colour) 3.dp else 0.dp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        shape = CircleShape
+                    )
+                    .clickable { onPick(colour) }
+            )
+        }
+    }
+}
+
+/**
+ * Global bubble style: in-app shape + own-bubble colour, and the opt-in for
+ * Android Bubbles on incoming-SMS notifications (see SmsBubbles). Lives here
+ * rather than Settings because it is a Messages concern.
+ */
+@Composable
+private fun BubbleStyleDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var shape by remember { mutableStateOf(ConversationMeta.bubbleShape(context)) }
+    var colour by remember { mutableStateOf(ConversationMeta.defaultBubbleColor(context)) }
+    var bubbles by remember { mutableStateOf(ConversationMeta.androidBubblesEnabled(context)) }
+    val shapes = listOf(
+        ConversationMeta.BubbleShape.ROUNDED to R.string.m18_bubble_shape_rounded,
+        ConversationMeta.BubbleShape.SQUARE to R.string.m18_bubble_shape_square,
+        ConversationMeta.BubbleShape.PILL to R.string.m18_bubble_shape_pill,
+        ConversationMeta.BubbleShape.TAIL to R.string.m18_bubble_shape_tail
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.m18_bubble_style)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((value, label) in shapes) {
+                        FilterChip(
+                            selected = shape == value,
+                            onClick = {
+                                shape = value
+                                ConversationMeta.setBubbleShape(context, value)
+                            },
+                            label = { Text(stringResource(label)) }
+                        )
+                    }
+                }
+                // Live preview of the chosen shape/colour.
+                Spacer(Modifier.size(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val bg = if (colour != 0) Color(colour)
+                    else MaterialTheme.colorScheme.primary
+                    Box(
+                        Modifier
+                            .background(bg, bubbleShape(shape, mine = true))
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.m18_new_message_from),
+                            color = readableOn(bg),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                Spacer(Modifier.size(14.dp))
+                Text(
+                    stringResource(R.string.m18_bubble_default_colour),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(6.dp))
+                ColourSwatches(selected = colour) { picked ->
+                    colour = picked
+                    ConversationMeta.setDefaultBubbleColor(context, picked)
+                }
+                Spacer(Modifier.size(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.m18_android_bubbles),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            stringResource(R.string.m18_android_bubbles_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = bubbles,
+                        onCheckedChange = {
+                            bubbles = it
+                            ConversationMeta.setAndroidBubblesEnabled(context, it)
+                        }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        }
+    )
+}
+
+private fun bubbleShape(
+    shape: ConversationMeta.BubbleShape,
+    mine: Boolean
+): RoundedCornerShape = when (shape) {
+    ConversationMeta.BubbleShape.ROUNDED -> RoundedCornerShape(16.dp)
+    ConversationMeta.BubbleShape.SQUARE -> RoundedCornerShape(4.dp)
+    ConversationMeta.BubbleShape.PILL -> RoundedCornerShape(24.dp)
+    ConversationMeta.BubbleShape.TAIL -> if (mine) {
+        RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
+    } else {
+        RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
+    }
+}
+
+/** Black or white, whichever reads on [bg] (relative luminance). */
+private fun readableOn(bg: Color): Color {
+    fun channel(c: Float): Float =
+        if (c <= 0.03928f) c / 12.92f
+        else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    val luminance = 0.2126f * channel(bg.red) +
+        0.7152f * channel(bg.green) + 0.0722f * channel(bg.blue)
+    return if (luminance > 0.45f) Color.Black else Color.White
+}
+
+@Composable
+private fun SearchHitRow(message: SmsMessage, name: String?, onClick: () -> Unit) {
+    val display = name ?: Phones.format(message.address)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 20.dp, vertical = 9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                display,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                localizeDigits(
+                    Format.dayLabel(message.date) + " " + Format.time(message.date),
+                    com.lephono.bisto.ui.LocalDigits.current
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            message.body.replace('\n', ' '),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -330,6 +731,7 @@ private fun MsgFolderCard(
 private fun ThreadRow(
     thread: SmsThread,
     name: String?,
+    meta: ConversationMeta.Meta = ConversationMeta.Meta(),
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
 ) {
@@ -341,11 +743,23 @@ private fun ThreadRow(
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(
-            initials = display.take(2),
-            colour = ContactColours[Math.floorMod(display.hashCode(), ContactColours.size)],
-            size = 44
-        )
+        Box {
+            Avatar(
+                initials = display.take(2),
+                colour = if (meta.colorArgb != 0) Color(meta.colorArgb)
+                else ContactColours[Math.floorMod(display.hashCode(), ContactColours.size)],
+                size = 44
+            )
+            if (meta.pinned) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(12.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                )
+            }
+        }
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
             Text(display, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
@@ -356,6 +770,16 @@ private fun ThreadRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (meta.pinned || meta.archived) {
+                Text(
+                    text = listOfNotNull(
+                        if (meta.pinned) stringResource(R.string.m18_pinned) else null,
+                        if (meta.archived) stringResource(R.string.m18_archived) else null
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
         Text(
             localizeDigits(Format.time(thread.date), com.lephono.bisto.ui.LocalDigits.current),
@@ -373,11 +797,15 @@ fun ThreadScreen(
     address: String,
     onBack: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     var messages by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var metaTick by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val meta = remember(metaTick, threadId) { ConversationMeta.get(context, threadId) }
+    val shape = remember(metaTick) { ConversationMeta.bubbleShape(context) }
+    val defaultColour = remember(metaTick) { ConversationMeta.defaultBubbleColor(context) }
 
     LaunchedEffect(threadId) {
         messages = model.messages(threadId)
@@ -398,6 +826,14 @@ fun ThreadScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
+            if (meta.colorArgb != 0) {
+                Box(
+                    Modifier
+                        .size(12.dp)
+                        .background(Color(meta.colorArgb), CircleShape)
+                )
+                Spacer(Modifier.size(8.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 Text(
@@ -410,6 +846,23 @@ fun ThreadScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            FilterChip(
+                selected = meta.pinned,
+                onClick = {
+                    ConversationMeta.setPinned(context, threadId, !meta.pinned, address)
+                    metaTick++
+                },
+                label = { Text(stringResource(R.string.m18_pinned)) }
+            )
+            Spacer(Modifier.size(6.dp))
+            FilterChip(
+                selected = meta.archived,
+                onClick = {
+                    ConversationMeta.setArchived(context, threadId, !meta.archived, address)
+                    metaTick++
+                },
+                label = { Text(stringResource(R.string.m18_archive)) }
+            )
         }
 
         if (messages.isEmpty()) {
@@ -428,6 +881,15 @@ fun ThreadScreen(
             ) {
                 for (m in messages) {
                     val mine = m.type == 2
+                    val bg = when {
+                        mine && meta.colorArgb != 0 -> Color(meta.colorArgb)
+                        mine && defaultColour != 0 -> Color(defaultColour)
+                        mine -> MaterialTheme.colorScheme.primary
+                        meta.colorArgb != 0 -> Color(meta.colorArgb).copy(alpha = 0.18f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                    val fg = if (mine) readableOn(bg)
+                    else MaterialTheme.colorScheme.onSurface
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -435,24 +897,18 @@ fun ThreadScreen(
                         Column(
                             modifier = Modifier
                                 .widthIn(max = 300.dp)
-                                .background(
-                                    if (mine) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(16.dp)
-                                )
+                                .background(bg, bubbleShape(shape, mine))
                                 .padding(horizontal = 14.dp, vertical = 9.dp)
                         ) {
                             Text(
                                 text = m.body,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (mine) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurface
+                                color = fg
                             )
                             Text(
                                 text = Format.time(m.date),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (mine) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = fg.copy(alpha = 0.75f)
                             )
                         }
                     }

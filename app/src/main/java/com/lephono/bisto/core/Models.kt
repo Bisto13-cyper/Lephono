@@ -7,6 +7,12 @@ data class PhoneRow(
     val label: String
 )
 
+data class EmailRow(
+    val address: String,
+    val type: Int,
+    val label: String
+)
+
 data class Contact(
     val id: Long,
     val lookupKey: String,
@@ -16,7 +22,12 @@ data class Contact(
     val photoUri: String?,
     val groupIds: List<Long>,
     val sortKey: String,
-    val keys: List<String>
+    val keys: List<String>,
+    val emails: List<EmailRow> = emptyList(),
+    /** Provider LAST_TIME_CONTACTED / TIMES_CONTACTED (0 when unknown). */
+    val lastContacted: Long = 0L,
+    val timesContacted: Int = 0,
+    val customRingtone: String? = null
 ) {
     val primary: PhoneRow? get() = numbers.firstOrNull()
     val initials: String

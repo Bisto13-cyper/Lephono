@@ -6,7 +6,7 @@ package com.lephono.bisto.core
  */
 data class Settings(
     val theme: String = THEME_DARK,
-    /** Preset index 0..4, or [ACCENT_CUSTOM] to use [customAccent]. */
+    /** Preset index (see [ACCENT_PRESET_INDICES]), or [ACCENT_CUSTOM] to use [customAccent]. */
     val accent: Int = 0,
     /** ARGB custom accent colour; 0 = none chosen yet. See [AccentColor]. */
     val customAccent: Int = 0,
@@ -26,9 +26,74 @@ data class Settings(
     // Repeat notification for a missed call, and grouped Recent rows.
     val missedCallReminder: Boolean = false,
     val missedReminderMinutes: Int = 15,
-    val groupRecents: Boolean = true
+    val groupRecents: Boolean = true,
+
+    // ---- 1.8 Theme Manager: custom theme builder ---------------------------
+    // ARGB colours for THEME_CUSTOM; 0 = unset, Theme.kt falls back per slot.
+    val customThemeBackground: Int = 0,
+    val customThemeSurface: Int = 0,
+    val customThemeText: Int = 0,
+
+    // ---- 1.8 icon style packs + per-tab icon choice ------------------------
+    /** One of [ICON_STYLES]: filled / outline / rounded. */
+    val iconStyle: String = ICON_FILLED,
+    /**
+     * Per-tab icon override, tab key -> one of [ICON_CHOICES] ("default" or
+     * absent = the tab's own icon). INTEGRATION (MainActivity): render the
+     * bottom bar with `lephonoTabIcon(tab.key, settings.iconStyle,
+     * settings.tabIcons[tab.key])` from ui/Theme.kt.
+     */
+    val tabIcons: Map<String, String> = emptyMap(),
+
+    // ---- 1.8 SIM Management -------------------------------------------------
+    /** Owner label per subscription id (key = subId as string). */
+    val simLabels: Map<String, String> = emptyMap(),
+    /** ARGB badge colour per subscription id (key = subId as string). */
+    val simColors: Map<String, Int> = emptyMap(),
+    /**
+     * Lephono default outgoing-call SIM (subId, -1 = system/auto). An app
+     * cannot change the system default SIM. INTEGRATION: Dialer.place falls
+     * back to this when no per-call/per-contact/dialpad SIM was chosen.
+     */
+    val defaultSimSubId: Int = -1,
+    /** Lephono default SMS SIM (subId, -1 = system/auto). INTEGRATION: SmsSender. */
+    val defaultSmsSimSubId: Int = -1,
+
+    // ---- 1.8 Feature Toggles / Experimental Features -----------------------
+    /** Feature gates, key -> on/off; absent = [FEATURE_DEFAULTS]. See [featureEnabled]. */
+    val featureToggles: Map<String, Boolean> = emptyMap(),
+    /** Experimental flags, key -> on/off; absent = off. See [EXPERIMENTAL_KEYS]. */
+    val experimentalFlags: Map<String, Boolean> = emptyMap(),
+
+    // ---- 1.8 App lock + hidden contacts ------------------------------------
+    /**
+     * Biometric/PIN app lock master switch. The PIN hash is NOT here
+     * (data/AppLock.kt, never backed up). INTEGRATION (MainActivity): when
+     * enabled and the gate below is on and AppLock.isUnlocked(gate) is
+     * false, show AppLockGateScreen instead of that tab / the codes vault;
+     * call AppLock.lockAll() when the app backgrounds.
+     */
+    val appLockEnabled: Boolean = false,
+    val appLockContacts: Boolean = true,
+    val appLockMessages: Boolean = true,
+    val appLockVault: Boolean = true,
+    /**
+     * Hide contacts until unlocked. INTEGRATION (MainActivity/
+     * ContactsScreen): gate the contacts tab behind AppLockGateScreen
+     * (CONTACTS) even if [appLockContacts] is off, or hide the tab.
+     */
+    val hideContacts: Boolean = false
 ) {
     fun themeFor(tab: String): String = tabThemes[tab] ?: theme
+
+    fun featureEnabled(key: String): Boolean =
+        featureToggles[key] ?: (FEATURE_DEFAULTS[key] ?: true)
+
+    fun experimentalEnabled(key: String): Boolean = experimentalFlags[key] == true
+
+    fun simLabel(subId: Int): String? = simLabels[subId.toString()]?.takeIf { it.isNotBlank() }
+
+    fun simColor(subId: Int): Int? = simColors[subId.toString()]?.takeIf { it != 0 }
 
     companion object {
         const val THEME_DARK = "dark"
@@ -36,19 +101,23 @@ data class Settings(
         const val THEME_DARK_BLUE = "darkblue"
         const val THEME_MIDNIGHT = "midnight"
         const val THEME_LIGHT = "light"
+        const val THEME_CUSTOM = "custom"
 
         val THEMES = listOf(
-            THEME_DARK,
-            THEME_AMOLED,
-            THEME_DARK_BLUE,
-            THEME_MIDNIGHT,
-            THEME_LIGHT
+            THEME_DARK, THEME_AMOLED, THEME_DARK_BLUE,
+            THEME_MIDNIGHT, THEME_LIGHT, THEME_CUSTOM
         )
 
         val TABS = listOf("contacts", "phone", "messages", "recent")
 
-        /** [accent] value meaning "use [Settings.customAccent] instead of a preset". */
+        /**
+         * [accent] value meaning "use [Settings.customAccent]". Kept at 5
+         * (already in owners' prefs/backups), so the 1.8 extended palette
+         * presets live at 6..10; ui/Theme.kt Accents[5] is a placeholder.
+         */
         const val ACCENT_CUSTOM = 5
+
+        val ACCENT_PRESET_INDICES = listOf(0, 1, 2, 3, 4, 6, 7, 8, 9, 10)
 
         const val LANG_SYSTEM = "system"
         const val LANG_EN = "en"
@@ -57,8 +126,43 @@ data class Settings(
 
         val LANGUAGES = listOf(LANG_SYSTEM, LANG_EN, LANG_AR, LANG_DE)
 
-        /** Anything unrecognised (old backup, hand-edited prefs) falls back to system. */
         fun sanitizedLanguage(value: String?): String =
             if (value in LANGUAGES) value!! else LANG_SYSTEM
+
+        const val ICON_FILLED = "filled"
+        const val ICON_OUTLINE = "outline"
+        const val ICON_ROUNDED = "rounded"
+        val ICON_STYLES = listOf(ICON_FILLED, ICON_OUTLINE, ICON_ROUNDED)
+
+        val ICON_CHOICES = listOf(
+            "default", "person", "call", "mail", "list", "star", "search", "lock", "settings"
+        )
+
+        fun sanitizedIconStyle(value: String?): String =
+            if (value in ICON_STYLES) value!! else ICON_FILLED
+
+        const val FEATURE_CALL_RECORDING = "call_recording"
+        const val FEATURE_SCREENING = "screening"
+        const val FEATURE_SPEED_DIAL = "speed_dial"
+        const val FEATURE_CODES_VAULT = "codes_vault"
+        const val FEATURE_SMART_SEARCH = "smart_search"
+        const val FEATURE_GROUP_MESSAGING = "group_messaging"
+
+        val FEATURE_KEYS = listOf(
+            FEATURE_CALL_RECORDING, FEATURE_SCREENING, FEATURE_SPEED_DIAL,
+            FEATURE_CODES_VAULT, FEATURE_SMART_SEARCH, FEATURE_GROUP_MESSAGING
+        )
+
+        val FEATURE_DEFAULTS: Map<String, Boolean> = FEATURE_KEYS.associateWith { true }
+
+        const val EXP_THEME_ENGINE = "theme_engine"
+        const val EXP_BACKUP_V2 = "backup_v2"
+        const val EXP_APP_LOCK = "app_lock"
+        const val EXP_DIAGNOSTICS = "diagnostics"
+        const val EXP_SIM_MANAGER = "sim_manager"
+
+        val EXPERIMENTAL_KEYS = listOf(
+            EXP_THEME_ENGINE, EXP_BACKUP_V2, EXP_APP_LOCK, EXP_DIAGNOSTICS, EXP_SIM_MANAGER
+        )
     }
 }

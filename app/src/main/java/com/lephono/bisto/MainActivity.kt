@@ -69,6 +69,20 @@ private enum class Tab(val label: Int, val icon: ImageVector, val key: String) {
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        /** Widget / bubble navigation extras (see platform/widgets, SmsBubbles). */
+        const val EXTRA_OPEN_TAB = "lephono_open_tab"
+        const val EXTRA_OPEN_THREAD_ID = "lephono_open_thread_id"
+        const val EXTRA_OPEN_THREAD_TITLE = "lephono_open_thread_title"
+        const val EXTRA_OPEN_THREAD_ADDRESS = "lephono_open_thread_address"
+    }
+
+    /** One-shot navigation request from a widget tap or a chat bubble. */
+    data class NavRequest(
+        val tabKey: String?,
+        val thread: Triple<Long, String, String>?
+    )
+
     private val model: AppModel by viewModels()
 
     /**
@@ -95,12 +109,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private val dialPrefill = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private val navRequest = androidx.compose.runtime.mutableStateOf<NavRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.lephono.bisto.platform.Diagnostics.installCrashHandler(this)
         dialPrefill.value = telFromIntent(intent)
+        navRequest.value = navFromIntent(intent)
         setContent {
-            AppRoot(model = model, dialPrefill = dialPrefill.value)
+            AppRoot(
+                model = model,
+                dialPrefill = dialPrefill.value,
+                navRequest = navRequest.value,
+                onNavConsumed = { navRequest.value = null }
+            )
         }
     }
 
@@ -108,6 +130,24 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         dialPrefill.value = telFromIntent(intent)
+        navRequest.value = navFromIntent(intent)
+    }
+
+    private fun navFromIntent(intent: android.content.Intent?): NavRequest? {
+        if (intent == null) return null
+        val tabKey = intent.getStringExtra(EXTRA_OPEN_TAB)
+        val threadId = intent.getLongExtra(EXTRA_OPEN_THREAD_ID, -1L)
+        val thread = if (threadId >= 0) {
+            Triple(
+                threadId,
+                intent.getStringExtra(EXTRA_OPEN_THREAD_TITLE) ?: "",
+                intent.getStringExtra(EXTRA_OPEN_THREAD_ADDRESS) ?: ""
+            )
+        } else {
+            null
+        }
+        if (tabKey == null && thread == null) return null
+        return NavRequest(tabKey, thread)
     }
 
     private fun telFromIntent(intent: android.content.Intent?): String? {
@@ -124,7 +164,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
+private fun AppRoot(
+    model: AppModel,
+    dialPrefill: String? = null,
+    navRequest: MainActivity.NavRequest? = null,
+    onNavConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val settings = model.settings.collectAsState().value
 
@@ -172,6 +217,21 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
     val smsGranted = remember(permsTick) { granted(Manifest.permission.READ_SMS) }
 
     LaunchedEffect(Unit) { model.refreshEverything() }
+    // Widget taps and chat bubbles land here: switch tab and/or open the
+    // conversation, then clear the request so recomposition cannot replay it.
+    LaunchedEffect(navRequest) {
+        val request = navRequest ?: return@LaunchedEffect
+        Tab.values().firstOrNull { it.key == request.tabKey }?.let { tab = it }
+        if (request.thread != null) {
+            tab = Tab.Messages
+            openThread = request.thread
+            openContact = null
+            showCodes = false
+            showSettings = false
+            showBlocked = false
+        }
+        onNavConsumed()
+    }
     LaunchedEffect(tab) {
         when (tab) {
             Tab.Contacts -> model.refreshContacts()
@@ -217,15 +277,14 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
         com.lephono.bisto.ui.LocalDigits provides settings.arabicDigits
     ) {
     LephonoTheme(
-        theme = settings.themeFor(
+        settings = settings,
+        themeOverride = settings.themeFor(
             when {
                 tab == Tab.Contacts && contactsGroups -> "groups"
                 tab == Tab.Messages && messagesGroups -> "messages_groups"
                 else -> tab.key
             }
-        ),
-        accentIndex = settings.accent,
-        customAccent = settings.customAccent
+        )
     ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -253,9 +312,9 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                                             Text(missedNew.toString())
                                         }
                                     }
-                                ) { Icon(t.icon, contentDescription = null) }
+                                ) { Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, settings.iconStyle, settings.tabIcons[t.key]), contentDescription = null) }
                             } else {
-                                Icon(t.icon, contentDescription = null)
+                                Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, settings.iconStyle, settings.tabIcons[t.key]), contentDescription = null)
                             }
                         },
                         label = { Text(stringResource(t.label)) }
@@ -286,7 +345,19 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
 
                 showBlocked -> BlockedScreen(model = model, onBack = { showBlocked = false })
 
-                showCodes -> CodesScreen(model = model, onBack = { showCodes = false })
+                showCodes -> if (com.lephono.bisto.data.AppLock.shouldLock(
+                        settings, com.lephono.bisto.data.AppLockGate.VAULT
+                    )
+                ) {
+                    var vaultTick by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(0)
+                    }
+                    if (vaultTick >= 0) com.lephono.bisto.data.AppLockGateScreen(
+                        gate = com.lephono.bisto.data.AppLockGate.VAULT,
+                        title = stringResource(R.string.tab_settings),
+                        onUnlocked = { vaultTick++ }
+                    )
+                } else CodesScreen(model = model, onBack = { showCodes = false })
 
                 showSettings -> SettingsScreen(
                     model = model,
@@ -335,7 +406,22 @@ private fun AppRoot(model: AppModel, dialPrefill: String? = null) {
                         }
                     }
 
-                    when (tab) {
+                    val lockGate = when {
+                        showCodes -> com.lephono.bisto.data.AppLockGate.VAULT
+                        tab == Tab.Contacts -> com.lephono.bisto.data.AppLockGate.CONTACTS
+                        tab == Tab.Messages -> com.lephono.bisto.data.AppLockGate.MESSAGES
+                        else -> null
+                    }
+                    var lockTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
+                    if (lockGate != null && lockTick >= 0 &&
+                        com.lephono.bisto.data.AppLock.shouldLock(settings, lockGate)
+                    ) {
+                        com.lephono.bisto.data.AppLockGateScreen(
+                            gate = lockGate,
+                            title = stringResource(tab.label),
+                            onUnlocked = { lockTick++ }
+                        )
+                    } else when (tab) {
                         Tab.Phone -> PhoneScreen(
                             model = model,
                             useArabicDigits = settings.arabicDigits,
