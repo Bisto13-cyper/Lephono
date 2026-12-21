@@ -17,6 +17,10 @@ val debugVersionName = versionProps.getProperty("debugVersionName") ?: "1.0.0"
 val releaseVersionCode = (versionProps.getProperty("releaseVersionCode") ?: "1").toInt()
 val releaseVersionName = versionProps.getProperty("releaseVersionName") ?: "0.1.0"
 
+// Release tasks (assembleRelease, bundleRelease, ...) build the release
+// track; everything else builds the debug track.
+val releaseBuild = gradle.startParameter.taskNames.any { it.contains("Release") }
+
 android {
     namespace = "com.lephono.bisto"
     compileSdk = 35
@@ -25,8 +29,8 @@ android {
         applicationId = "com.lephono.bisto"
         minSdk = 29
         targetSdk = 35
-        versionCode = debugVersionCode
-        versionName = debugVersionName
+        versionCode = if (releaseBuild) releaseVersionCode else debugVersionCode
+        versionName = if (releaseBuild) releaseVersionName else debugVersionName
         resourceConfigurations += listOf("en", "ar", "de")
     }
 
@@ -80,23 +84,6 @@ android {
     lint {
         abortOnError = false
         checkReleaseBuilds = false
-    }
-
-    // Release variant gets the release track's version (plain, no suffix);
-    // APK files are named after their version: lephono-1.9.0-debug.apk /
-    // lephono-0.1.0.apk.
-    @Suppress("DEPRECATION")
-    applicationVariants.configureEach {
-        val isRelease = buildType.name == "release"
-        outputs.configureEach {
-            if (isRelease) {
-                versionCodeOverride = releaseVersionCode
-                versionNameOverride = releaseVersionName
-                outputFileName = "lephono-$releaseVersionName.apk"
-            } else {
-                outputFileName = "lephono-$debugVersionName-debug.apk"
-            }
-        }
     }
 }
 
