@@ -9,4 +9,7 @@ captures/
 .cxx
 *.apk
 *.aab
+# Real keystores live in GitHub secrets, never in the repo.
+*.p12
+*.keystore
 !keystore/lephono.jks
