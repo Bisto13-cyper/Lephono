@@ -10,8 +10,12 @@ val versionProps = Properties().apply {
     val f = rootProject.file("version.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val appVersionCode = (versionProps.getProperty("versionCode") ?: "1").toInt()
-val appVersionName = versionProps.getProperty("versionName") ?: "1.0.0"
+// Two version tracks (see version.properties): debug builds carry a
+// "-debug" suffix, release builds use the plain release version.
+val debugVersionCode = (versionProps.getProperty("debugVersionCode") ?: "1").toInt()
+val debugVersionName = versionProps.getProperty("debugVersionName") ?: "1.0.0"
+val releaseVersionCode = (versionProps.getProperty("releaseVersionCode") ?: "1").toInt()
+val releaseVersionName = versionProps.getProperty("releaseVersionName") ?: "0.1.0"
 
 android {
     namespace = "com.lephono.bisto"
@@ -21,8 +25,8 @@ android {
         applicationId = "com.lephono.bisto"
         minSdk = 29
         targetSdk = 35
-        versionCode = appVersionCode
-        versionName = appVersionName
+        versionCode = debugVersionCode
+        versionName = debugVersionName
         resourceConfigurations += listOf("en", "ar", "de")
     }
 
@@ -55,6 +59,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
         getByName("debug") {
+            versionNameSuffix = "-debug"
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -75,6 +80,24 @@ android {
     lint {
         abortOnError = false
         checkReleaseBuilds = false
+    }
+}
+
+// Release variant gets the release track's version (plain, no suffix);
+// APK files are named after their version: lephono-1.9.0-debug.apk /
+// lephono-0.1.0.apk.
+androidComponents {
+    onVariants { variant ->
+        val isRelease = variant.buildType == "release"
+        variant.outputs.forEach { output ->
+            if (isRelease) {
+                output.versionCode.set(releaseVersionCode)
+                output.versionName.set(releaseVersionName)
+                output.outputFileName.set("lephono-$releaseVersionName.apk")
+            } else {
+                output.outputFileName.set("lephono-$debugVersionName-debug.apk")
+            }
+        }
     }
 }
 
