@@ -28,32 +28,13 @@ android {
 
     signingConfigs {
         getByName("debug") {
-            val debugKeystorePath = System.getenv("DEBUG_KEYSTORE_PATH")
-            when {
-                // CI: build.yml decodes the DEBUG_KEYSTORE_BASE64 secret and
-                // points DEBUG_KEYSTORE_PATH at it.
-                debugKeystorePath != null -> {
-                    storeFile = file(debugKeystorePath)
-                    storePassword = "android"
-                    keyAlias = "androiddebugkey"
-                    keyPassword = "android"
-                }
-                // Local debug keystore dropped next to this file (git-ignored).
-                file("debug.p12").exists() -> {
-                    storeFile = file("debug.p12")
-                    storePassword = "android"
-                    keyAlias = "androiddebugkey"
-                    keyPassword = "android"
-                }
-                // Fallback until the workflow supplies the debug keystore, so
-                // debug builds keep working (and keep the old signature).
-                else -> {
-                    storeFile = rootProject.file("keystore/lephono.jks")
-                    storePassword = "lephono"
-                    keyAlias = "lephono"
-                    keyPassword = "lephono"
-                }
-            }
+            // CI: build.yml decodes the DEBUG_KEYSTORE_BASE64 secret and
+            // points DEBUG_KEYSTORE_PATH at it. No fallback on purpose: a
+            // green debug build proves the secret keystore signed it.
+            storeFile = file(System.getenv("DEBUG_KEYSTORE_PATH") ?: "debug.p12")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
         create("release") {
             storeFile = file(System.getenv("RELEASE_KEYSTORE_PATH") ?: "release.p12")
