@@ -81,21 +81,20 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
-}
 
-// Release variant gets the release track's version (plain, no suffix);
-// APK files are named after their version: lephono-1.9.0-debug.apk /
-// lephono-0.1.0.apk.
-androidComponents {
-    onVariants(selector().all()) { variant ->
-        val isRelease = variant.buildType == "release"
-        variant.outputs.forEach { output ->
+    // Release variant gets the release track's version (plain, no suffix);
+    // APK files are named after their version: lephono-1.9.0-debug.apk /
+    // lephono-0.1.0.apk.
+    @Suppress("DEPRECATION")
+    applicationVariants.configureEach {
+        val isRelease = buildType.name == "release"
+        outputs.configureEach {
             if (isRelease) {
-                output.versionCode.set(releaseVersionCode)
-                output.versionName.set(releaseVersionName)
-                output.outputFileName.set("lephono-$releaseVersionName.apk")
+                versionCodeOverride = releaseVersionCode
+                versionNameOverride = releaseVersionName
+                outputFileName = "lephono-$releaseVersionName.apk"
             } else {
-                output.outputFileName.set("lephono-$debugVersionName-debug.apk")
+                outputFileName = "lephono-$debugVersionName-debug.apk"
             }
         }
     }
