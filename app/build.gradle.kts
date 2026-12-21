@@ -87,7 +87,7 @@ android {
 // APK files are named after their version: lephono-1.9.0-debug.apk /
 // lephono-0.1.0.apk.
 androidComponents {
-    onVariants { variant ->
+    onVariants(selector().all()) { variant ->
         val isRelease = variant.buildType == "release"
         variant.outputs.forEach { output ->
             if (isRelease) {
