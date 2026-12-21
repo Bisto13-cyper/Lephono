@@ -53,6 +53,20 @@ jobs:
         id: sha
         run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      # Debug keystore lives in the DEBUG_KEYSTORE_BASE64 secret (base64 of
+      # debug.p12). If the secret is missing, Gradle falls back to the old
+      # shared keystore so the build still works.
+      - name: Decode debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debug.p12"
+            echo "DEBUG_KEYSTORE_PATH=$RUNNER_TEMP/debug.p12" >> "$GITHUB_ENV"
+          else
+            echo "DEBUG_KEYSTORE_BASE64 secret not set; using fallback keystore"
+          fi
+
       - name: Assemble debug
         run: ./gradlew :app:assembleDebug --stacktrace
 
@@ -61,3 +75,4 @@ jobs:
         with:
           name: lephono-debug-${{ steps.sha.outputs.short }}
           path: app/build/outputs/apk/debug/*.apk
+
