@@ -31,6 +31,7 @@ android {
         targetSdk = 35
         versionCode = if (releaseBuild) releaseVersionCode else debugVersionCode
         versionName = if (releaseBuild) releaseVersionName else debugVersionName
+        manifestPlaceholders["appLabel"] = "Lephono"
         resourceConfigurations += listOf("en", "ar", "de")
     }
 
@@ -63,7 +64,11 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
         getByName("debug") {
+            // Own package (com.lephono.bisto.debug) so debug installs side
+            // by side with the release app instead of replacing it.
+            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "Lephono Debug"
             signingConfig = signingConfigs.getByName("debug")
         }
     }
