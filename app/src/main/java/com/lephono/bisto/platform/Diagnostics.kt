@@ -318,6 +318,18 @@ object Diagnostics {
             }
         }
         sb.appendLine()
+        sb.appendLine("== USSD history (recent, redacted) ==")
+        val ussd = com.lephono.bisto.data.UssdHistoryStore.all(context)
+        if (ussd.isEmpty()) {
+            sb.appendLine("(empty)")
+        } else {
+            ussd.take(20).forEach { e ->
+                val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                    .format(Date(e.timeMillis))
+                sb.appendLine("$whenText ${e.code} sim=${e.simLabel} subId=${e.subId} -> ${e.result}")
+            }
+        }
+        sb.appendLine()
         sb.appendLine("== Crash log (redacted) ==")
         val crash = crashLog(context)
         sb.appendLine(if (crash.isBlank()) "(empty)" else crash.takeLast(12000))

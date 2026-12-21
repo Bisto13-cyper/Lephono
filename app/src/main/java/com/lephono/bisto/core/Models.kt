@@ -41,7 +41,70 @@ data class Contact(
         }
 }
 
-data class Group(val id: Long, val title: String, val system: Boolean, val count: Int, val image: String? = null)
+/** Where a group actually lives (1.9): its origin account / store. */
+enum class GroupSource { LEPHONO, GOOGLE, DEVICE, SIM, OTHER }
+
+/**
+ * A contact group. System groups carry the provider account they came from
+ * ([accountName] / [accountType] / [dataSet] from ContactsContract.Groups)
+ * so the UI can badge the source and say where the group is saved; Lephono's
+ * own groups have no account and are saved in the app itself.
+ */
+data class Group(
+    val id: Long,
+    val title: String,
+    val system: Boolean,
+    val count: Int,
+    val image: String? = null,
+    val accountName: String? = null,
+    val accountType: String? = null,
+    val dataSet: String? = null
+) {
+    val source: GroupSource
+        get() = classifySource(system, accountName, accountType)
+
+    /** Stable hide/show key; system and Lephono ids live in different spaces. */
+    val hideKey: String get() = (if (system) "sys:" else "my:") + id
+
+    companion object {
+        /**
+         * Classify a provider account. Google is `com.google`; SIM stores
+         * carry "sim"/"usim" in the type (stock and Samsung alike); a blank
+         * account or a known local-phone type is the device itself; anything
+         * else is another account, shown by name + type.
+         */
+        fun classifySource(
+            system: Boolean,
+            accountName: String?,
+            accountType: String?
+        ): GroupSource {
+            if (!system) return GroupSource.LEPHONO
+            val type = accountType?.trim()?.lowercase().orEmpty()
+            val name = accountName?.trim().orEmpty()
+            return when {
+                type == "com.google" || type.startsWith("com.google.") ||
+                    type.contains("google") -> GroupSource.GOOGLE
+                type.split('.', '_', '-').any { it == "sim" || it == "usim" } ->
+                    GroupSource.SIM
+                type.isEmpty() && name.isEmpty() -> GroupSource.DEVICE
+                type in DEVICE_TYPES -> GroupSource.DEVICE
+                type.contains("localphone") || type.endsWith(".device") ||
+                    type.contains("contact.phone") -> GroupSource.DEVICE
+                else -> GroupSource.OTHER
+            }
+        }
+
+        private val DEVICE_TYPES = setOf(
+            "com.android.localphone",
+            "vnd.sec.contact.phone",
+            "com.samsung.android.contacts.device",
+            "com.samsung.android.contacts.phone",
+            "device",
+            "phone",
+            "local"
+        )
+    }
+}
 
 data class CallRow(
     val id: Long,

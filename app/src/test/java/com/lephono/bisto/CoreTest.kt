@@ -383,15 +383,21 @@ class AccentColorTest {
     }
 
     @Test
-    fun parsesEightDigitHexKeepingAlpha() {
-        assertEquals(0x80FF8800.toInt(), AccentColor.parseHex("#80FF8800"))
+    fun parsesEightDigitHexForcingOpaqueAlpha() {
+        // A transparent custom colour saved fine but rendered invisible.
+        assertEquals(0xFFFF8800.toInt(), AccentColor.parseHex("#80FF8800"))
+        assertEquals(0xFFFF8800.toInt(), AccentColor.parseHex("#00FF8800"))
+    }
+
+    @Test
+    fun parsesThreeDigitShorthand() {
+        assertEquals(0xFFFF8800.toInt(), AccentColor.parseHex("#F80"))
     }
 
     @Test
     fun rejectsInvalidHex() {
         assertNull(AccentColor.parseHex(""))
-        assertNull(AccentColor.parseHex("#FFF"))
-        assertNull(AccentColor.parseHex("#FF88000"))
+                assertNull(AccentColor.parseHex("#FF88000"))
         assertNull(AccentColor.parseHex("#GGGGGG"))
         assertNull(AccentColor.parseHex("##FF8800"))
     }

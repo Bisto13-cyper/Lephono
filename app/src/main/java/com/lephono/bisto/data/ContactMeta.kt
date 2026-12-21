@@ -65,7 +65,13 @@ object ContactMeta {
         val reminders: List<Reminder> = emptyList(),
         val ringtoneUri: String? = null,
         val ringtoneTitle: String? = null,
-        val contactName: String = ""
+        val contactName: String = "",
+        /**
+         * Lephono-local birthday used only when the provider refused the
+         * Event-row write (read-only account): null = none, "" = cleared
+         * locally, otherwise the stored YYYY-MM-DD / --MM-DD value.
+         */
+        val localBirthday: String? = null
     )
 
     private const val PREFS = "lephono_contact_meta"
@@ -130,7 +136,8 @@ object ContactMeta {
                 }.filter { it.triggerAt > 0 },
                 ringtoneUri = o.optString("ring").ifBlank { null },
                 ringtoneTitle = o.optString("ringTitle").ifBlank { null },
-                contactName = o.optString("name")
+                contactName = o.optString("name"),
+                localBirthday = if (o.has("lb")) o.optString("lb") else null
             )
         } catch (t: Throwable) {
             Meta()
@@ -165,6 +172,7 @@ object ContactMeta {
             })
             o.put("ring", meta.ringtoneUri ?: "")
             o.put("ringTitle", meta.ringtoneTitle ?: "")
+            if (meta.localBirthday != null) o.put("lb", meta.localBirthday)
             prefs(context).edit().putString(PREFIX + lookupKey, o.toString()).apply()
         } catch (t: Throwable) {
         }
@@ -214,11 +222,9 @@ object ContactMeta {
      * Returns null when the date does not parse.
      */
     fun nextBirthdayMillis(birthday: String, now: Long = System.currentTimeMillis()): Long? {
-        val parts = birthday.trim().split("-").filter { it.isNotEmpty() }
-        if (parts.size < 2) return null
-        val month = parts[parts.size - 2].toIntOrNull() ?: return null
-        val day = parts[parts.size - 1].toIntOrNull() ?: return null
-        if (month !in 1..12 || day !in 1..31) return null
+        val parsed = com.lephono.bisto.core.Birthday.parse(birthday) ?: return null
+        val month = parsed.month
+        val day = parsed.day
         val cal = Calendar.getInstance().apply {
             timeInMillis = now
             set(Calendar.MONTH, month - 1)

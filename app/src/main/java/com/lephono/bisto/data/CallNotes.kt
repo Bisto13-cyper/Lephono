@@ -91,6 +91,9 @@ object CallReminders {
                 putExtra(EXTRA_NUMBER, number)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_BODY, body)
+                // The notification id is the scheduling request code, so a
+                // snooze re-arms under the same code the reminders list knows.
+                putExtra(EXTRA_NOTIFICATION_ID, requestCode)
             }
             val pending = PendingIntent.getBroadcast(
                 context, requestCode, intent,
@@ -101,6 +104,28 @@ object CallReminders {
             true
         } catch (t: Throwable) {
             false
+        }
+    }
+
+    /**
+     * Cancel the alarm armed with [requestCode] (reminders-list edit/delete).
+     * PendingIntent identity is component + action + request code, so the
+     * extras do not need to match the original scheduling call.
+     */
+    fun cancel(context: Context, requestCode: Int) {
+        if (requestCode == 0) return
+        try {
+            val intent = Intent(context, CallReminderReceiver::class.java).apply {
+                action = ACTION
+            }
+            val pending = PendingIntent.getBroadcast(
+                context, requestCode, intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            ) ?: return
+            val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarms.cancel(pending)
+            pending.cancel()
+        } catch (t: Throwable) {
         }
     }
 
@@ -157,6 +182,24 @@ class CallReminderReceiver : BroadcastReceiver() {
                     context, number, title, body,
                     CallReminders.SNOOZE_MINUTES, notificationId
                 )
+                // Keep the reminders list honest about the new trigger.
+                try {
+                    val entry = RecentActivityLog.reminders(context)
+                        .filter { it.number == number }
+                        .minByOrNull { kotlin.math.abs(it.triggerAt - System.currentTimeMillis()) }
+                    if (entry != null) {
+                        RecentActivityLog.updateReminder(
+                            context,
+                            entry.copy(
+                                triggerAt = System.currentTimeMillis() +
+                                    CallReminders.SNOOZE_MINUTES * 60_000L,
+                                requestCode = notificationId,
+                                body = body
+                            )
+                        )
+                    }
+                } catch (t: Throwable) {
+                }
                 try {
                     manager.cancel(notificationId)
                 } catch (t: Throwable) {
@@ -164,6 +207,15 @@ class CallReminderReceiver : BroadcastReceiver() {
                 return
             }
             CallReminders.ACTION_DISMISS -> {
+                try {
+                    val entry = RecentActivityLog.reminders(context)
+                        .filter { it.number == number }
+                        .minByOrNull { kotlin.math.abs(it.triggerAt - System.currentTimeMillis()) }
+                    if (entry != null) {
+                        RecentActivityLog.deleteReminder(context, entry.id)
+                    }
+                } catch (t: Throwable) {
+                }
                 try {
                     manager.cancel(notificationId)
                 } catch (t: Throwable) {

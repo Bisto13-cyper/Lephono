@@ -69,15 +69,20 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.data.ContactExtras
 import com.lephono.bisto.data.ContactMeta
+import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.VCard
 import com.lephono.bisto.data.Db
 import com.lephono.bisto.data.GroupImages
+import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.GroupSourceBadge
+import com.lephono.bisto.ui.groupSavedWhere
 import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.TagDot
 import com.lephono.bisto.ui.localizeDigits
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -117,6 +122,7 @@ fun ContactsScreen(
     var memberNumberDraft by remember { mutableStateOf("") }
     // 1.8: sort mode (persisted), hidden set, import/export status + pending import.
     var sortMode by remember { mutableStateOf(ContactMeta.sortMode(context)) }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var metaTick by remember { mutableStateOf(0) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
@@ -125,6 +131,15 @@ fun ContactsScreen(
     val styles = model.styles.collectAsState().value
     val systemGroups = model.systemGroups.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
+    // 1.9: groups hidden in Settings leave the group list, the filter
+    // chips and their counts here (they stay manageable in Settings).
+    // Read on every recomposition so returning from Settings applies at once.
+    val hiddenGroupKeys = GroupPrefs.hiddenKeys(context)
+    val visibleSystemGroups = systemGroups.filter { it.hideKey !in hiddenGroupKeys }
+    val visibleMyGroups = myGroups.filter { it.hideKey !in hiddenGroupKeys }
+    val openGroupVisible = openGroup?.takeIf { it.hideKey !in hiddenGroupKeys }
+    val effectiveGroupFilter =
+        if (visibleSystemGroups.any { it.id == groupFilter }) groupFilter else -1L
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
     val blockedNow = model.blocked.collectAsState().value
     val myMembership = model.myMembership.collectAsState().value
@@ -193,8 +208,31 @@ fun ContactsScreen(
         return out.distinctBy { Phones.normalize(it.second) }
     }
 
-    val filtered = remember(query, visibleContacts, groupFilter, sortMode, calls) {
+    // 1.10 tags: definitions + assignments, refreshed with metaTick.
+    val allTags = remember(metaTick, contacts) { ContactTags.all(context) }
+    val tagAssignments = remember(metaTick, contacts) {
+        ContactTags.assignments(context)
+    }
+    val tagsById = remember(allTags) { allTags.associateBy { it.id } }
+
+    val filtered = remember(
+        query, visibleContacts, effectiveGroupFilter, sortMode, calls,
+        tagFilter, tagAssignments, allTags
+    ) {
         var list = Search.contacts(visibleContacts, query)
+        // Tag-name search.
+        val tq = query.trim().lowercase()
+        if (tq.isNotEmpty()) {
+            val byTag = visibleContacts.filter { c ->
+                tagAssignments[c.lookupKey].orEmpty().any { id ->
+                    tagsById[id]?.name?.lowercase()?.contains(tq) == true
+                }
+            }
+            list = (list + byTag).distinctBy { it.id }
+        }
+        if (tagFilter != null) {
+            list = list.filter { tagFilter in tagAssignments[it.lookupKey].orEmpty() }
+        }
         // Email search: Search.contacts knows names/numbers only.
         val q = query.trim().lowercase()
         if (q.isNotEmpty()) {
@@ -203,7 +241,9 @@ fun ContactsScreen(
             }
             list = (list + byEmail).distinctBy { it.id }
         }
-        if (groupFilter >= 0) list = list.filter { it.groupIds.contains(groupFilter) }
+        if (effectiveGroupFilter >= 0) {
+            list = list.filter { it.groupIds.contains(effectiveGroupFilter) }
+        }
         sortContacts(list, sortMode, calls)
     }
     val favourites = remember(visibleContacts) { visibleContacts.filter { it.starred } }
@@ -446,11 +486,11 @@ fun ContactsScreen(
                 }
             }
 
-            if (groupsTab && openGroup != null) {
+            if (groupsTab && openGroupVisible != null) {
                 // Re-read the group from the flows so a rename / new photo shows
                 // immediately instead of the stale copy that was tapped.
-                val tapped = openGroup!!
-                val open = (myGroups + systemGroups).firstOrNull {
+                val tapped = openGroupVisible
+                val open = (visibleMyGroups + visibleSystemGroups).firstOrNull {
                     it.id == tapped.id && it.system == tapped.system
                 } ?: tapped
                 val (members, numberMembers) = groupMembers(open)
@@ -489,6 +529,13 @@ fun ContactsScreen(
                                 Text(
                                     localizeDigits(memberCount.toString(), arabicDigits) + " " +
                                         stringResource(R.string.members),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                GroupSourceBadge(open)
+                                Text(
+                                    groupSavedWhere(open),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -671,14 +718,16 @@ fun ContactsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(myGroups.size + systemGroups.size) { index ->
-                        val mine = index < myGroups.size
-                        val g = if (mine) myGroups[index] else systemGroups[index - myGroups.size]
+                    items(visibleMyGroups.size + visibleSystemGroups.size) { index ->
+                        val mine = index < visibleMyGroups.size
+                        val g = if (mine) visibleMyGroups[index]
+                        else visibleSystemGroups[index - visibleMyGroups.size]
                         FolderCard(
                             title = g.title,
                             count = g.count,
                             image = g.image,
                             mine = mine,
+                            group = g,
                             onClick = { openGroup = g },
                             onLongClick = { if (mine) startEditingGroup(g) }
                         )
@@ -746,7 +795,7 @@ fun ContactsScreen(
                     }
                 }
 
-                if (showGroups && systemGroups.isNotEmpty()) {
+                if (showGroups && visibleSystemGroups.isNotEmpty()) {
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -755,23 +804,59 @@ fun ContactsScreen(
                     ) {
                         item {
                             FilterChip(
-                                selected = groupFilter == -1L,
+                                selected = effectiveGroupFilter == -1L,
                                 onClick = { groupFilter = -1L },
                                 label = { Text(stringResource(R.string.all)) }
                             )
                         }
-                        items(systemGroups) { g ->
+                        items(visibleSystemGroups) { g ->
                             FilterChip(
-                                selected = groupFilter == g.id,
-                                onClick = { groupFilter = if (groupFilter == g.id) -1L else g.id },
+                                selected = effectiveGroupFilter == g.id,
+                                onClick = {
+                                    groupFilter =
+                                        if (effectiveGroupFilter == g.id) -1L else g.id
+                                },
                                 label = { Text(g.title) }
                             )
                         }
                     }
                 }
 
+                if (allTags.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = tagFilter == null,
+                                onClick = { tagFilter = null },
+                                label = {
+                                    Text(stringResource(R.string.c19_all_tags))
+                                }
+                            )
+                        }
+                        items(allTags) { tag ->
+                            FilterChip(
+                                selected = tagFilter == tag.id,
+                                onClick = {
+                                    tagFilter = if (tagFilter == tag.id) {
+                                        null
+                                    } else {
+                                        tag.id
+                                    }
+                                },
+                                leadingIcon = { TagDot(tag.color) },
+                                label = { Text(tag.name) }
+                            )
+                        }
+                    }
+                }
+
                 LazyColumn(Modifier.fillMaxSize().imePadding()) {
-                    if (favouritesFirst && query.isBlank() && groupFilter < 0 && favourites.isNotEmpty()) {
+                    if (favouritesFirst && query.isBlank() && effectiveGroupFilter < 0 && favourites.isNotEmpty()) {
                         item {
                             Text(
                                 stringResource(R.string.favourites),
@@ -864,6 +949,29 @@ fun ContactsScreen(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
+                                val contactTags = tagAssignments[c.lookupKey]
+                                    ?.mapNotNull { tagsById[it] }
+                                    .orEmpty()
+                                if (contactTags.isNotEmpty()) {
+                                    Row(
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        contactTags.take(3).forEach { tag ->
+                                            TagDot(tag.color, size = 8)
+                                            Text(
+                                                text = tag.name,
+                                                style = MaterialTheme.typography
+                                                    .labelSmall,
+                                                color = MaterialTheme.colorScheme
+                                                    .onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             c.emails.firstOrNull()?.let { email ->
                                 IconButton(onClick = { sendEmail(context, email.address) }) {
@@ -887,9 +995,9 @@ fun ContactsScreen(
             }
         }
 
-        if (groupsTab && openGroup != null && openGroup!!.system.not()) {
+        if (groupsTab && openGroupVisible != null && openGroupVisible.system.not()) {
             FloatingActionButton(
-                onClick = { addingMembersTo = openGroup },
+                onClick = { addingMembersTo = openGroupVisible },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -899,7 +1007,7 @@ fun ContactsScreen(
             }
         }
 
-        if (groupsTab && openGroup == null) {
+        if (groupsTab && openGroupVisible == null) {
             FloatingActionButton(
                 onClick = { creatingGroup = true },
                 modifier = Modifier
@@ -1338,10 +1446,10 @@ fun ContactsScreen(
             title = { Text(stringResource(R.string.add_to_group)) },
             text = {
                 Column {
-                    if (myGroups.isEmpty()) {
+                    if (visibleMyGroups.isEmpty()) {
                         Text(stringResource(R.string.no_groups_yet))
                     }
-                    myGroups.forEach { g ->
+                    visibleMyGroups.forEach { g ->
                         TextButton(onClick = {
                             selected.forEach { key -> model.setMember(g.id, key, true) }
                             selected = emptySet()
@@ -1479,6 +1587,7 @@ private fun FolderCard(
     count: Int,
     image: String?,
     mine: Boolean,
+    group: Group? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
 ) {
@@ -1526,10 +1635,23 @@ private fun FolderCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = localizeDigits(count.toString(), com.lephono.bisto.ui.LocalDigits.current),
+                text = localizeDigits(count.toString(), com.lephono.bisto.ui.LocalDigits.current) +
+                    " " + stringResource(R.string.members),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (group != null) {
+                Spacer(Modifier.size(6.dp))
+                GroupSourceBadge(group)
+                Spacer(Modifier.size(4.dp))
+                Text(
+                    text = groupSavedWhere(group),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

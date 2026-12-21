@@ -44,6 +44,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -75,6 +76,8 @@ import com.lephono.bisto.data.AppLockGate
 import com.lephono.bisto.data.AppLockGateScreen
 import com.lephono.bisto.data.Backup
 import com.lephono.bisto.data.CallScreenPrefs
+import com.lephono.bisto.data.ContactTags
+import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.ScheduledBackup
 import com.lephono.bisto.platform.Diagnostics
@@ -85,7 +88,11 @@ import com.lephono.bisto.ui.CallEndButton
 import com.lephono.bisto.ui.CallScreenBackground
 import com.lephono.bisto.ui.IncomingStylePreview
 import com.lephono.bisto.ui.Accents
+import com.lephono.bisto.ui.GroupSourceBadge
+import com.lephono.bisto.ui.RemindersListDialog
 import com.lephono.bisto.ui.SectionCard
+import com.lephono.bisto.ui.TagDot
+import com.lephono.bisto.ui.groupSavedWhere
 import com.lephono.bisto.ui.SettingsRow
 import com.lephono.bisto.ui.ThemeBuilderSwatches
 import com.lephono.bisto.ui.lephonoTabIcon
@@ -142,17 +149,53 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 try {
-                    val text = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.use { it.readText() } ?: ""
-                    val count = model.importContacts(text)
-                    status = if (count > 0) context.getString(R.string.import_done)
-                    else context.getString(R.string.backup_failed)
+                    val count = withContext(Dispatchers.IO) {
+                        val text = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() } ?: ""
+                        model.importContacts(text)
+                    }
+                    status = if (count > 0) {
+                        context.getString(R.string.l19_import_vcf_done, count)
+                    } else {
+                        context.getString(R.string.c18_import_none)
+                    }
                 } catch (t: Throwable) {
                     status = context.getString(R.string.backup_failed)
                 }
             }
         }
     }
+
+    // 1.9 Settings > Contacts data: export every contact to one .vcf.
+    // (The import entry in the Backup card and in Contacts stays as it was.)
+    val vcfExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/x-vcard")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) {
+                        val (text, total) = model.exportAllContactsText()
+                        if (total > 0) {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(text.toByteArray(Charsets.UTF_8))
+                            } ?: throw IllegalStateException("no output stream")
+                        }
+                        total
+                    }
+                    status = if (count > 0) {
+                        context.getString(R.string.l19_export_vcf_done, count)
+                    } else {
+                        context.getString(R.string.l19_export_vcf_none)
+                    }
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+    var showReminders by remember { mutableStateOf(false) }
+    var hiddenGroupsTick by remember { mutableStateOf(0) }
 
     // 1.8 managers: each opens as its own sub-screen inside Settings.
     var manager by rememberSaveable { mutableStateOf<String?>(null) }
@@ -849,7 +892,7 @@ fun SettingsScreen(
                 )
             }
             if (settings.accent == Settings.ACCENT_CUSTOM) {
-                var hexText by remember(settings.customAccent) {
+                var hexText by remember {
                     mutableStateOf(
                         if (settings.customAccent != 0) AccentColor.formatHex(settings.customAccent)
                         else ""
@@ -858,13 +901,44 @@ fun SettingsScreen(
                 var hexError by remember { mutableStateOf(false) }
                 Spacer(Modifier.size(6.dp))
                 Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    (ThemeBuilderSwatches + Accents.map { it.toArgb() })
+                        .distinct().forEach { swatch ->
+                            AccentSwatch(
+                                color = Color(swatch),
+                                selected = settings.customAccent == swatch,
+                                onClick = {
+                                    set {
+                                        it.copy(
+                                            accent = Settings.ACCENT_CUSTOM,
+                                            customAccent = swatch
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                }
+                Spacer(Modifier.size(6.dp))
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     androidx.compose.material3.OutlinedTextField(
                         value = hexText,
-                        onValueChange = { hexText = it; hexError = false },
+                        onValueChange = { v ->
+                            hexText = v; hexError = false
+                            AccentColor.parseHex(v)?.let { parsed ->
+                                set {
+                                    it.copy(
+                                        accent = Settings.ACCENT_CUSTOM,
+                                        customAccent = parsed
+                                    )
+                                }
+                            }
+                        },
                         singleLine = true,
                         isError = hexError,
                         modifier = Modifier.weight(1f),
@@ -976,6 +1050,132 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
+        }
+
+        // 1.9: Settings > Contacts data — VCF import/export in Settings.
+        // The existing import entries (Backup card above, Contacts tab)
+        // stay; this is the same import plus a full .vcf export.
+        SectionCard {
+            Text(
+                stringResource(R.string.l19_contacts_data),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                stringResource(R.string.l19_contacts_data_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = {
+                importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*"))
+            }) {
+                Text(stringResource(R.string.c18_import_vcf))
+            }
+            Spacer(Modifier.size(6.dp))
+            Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+                Text(stringResource(R.string.c18_export_all))
+            }
+            if (status != null) {
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = status ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        // 1.9: Samsung-style show/hide per group. Hidden groups stay
+        // manageable here; Contacts excludes them from its group list,
+        // filter chips and counts. Each row badges where the group lives.
+        SectionCard {
+            Text(
+                stringResource(R.string.l19_hide_groups),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                stringResource(R.string.l19_hide_groups_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val allGroups = model.myGroups.collectAsState().value +
+                model.systemGroups.collectAsState().value
+            val hiddenKeys = remember(hiddenGroupsTick) {
+                GroupPrefs.hiddenKeys(context)
+            }
+            if (allGroups.isEmpty()) {
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    stringResource(R.string.l19_no_groups),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            allGroups.forEach { group ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                group.title + " (" + group.count + ")",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            GroupSourceBadge(group)
+                        }
+                        Text(
+                            groupSavedWhere(group),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            stringResource(R.string.l19_show_group),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = group.hideKey !in hiddenKeys,
+                        onCheckedChange = { show ->
+                            GroupPrefs.setHidden(context, group, !show)
+                            hiddenGroupsTick++
+                        }
+                    )
+                }
+            }
+        }
+
+        // 1.9: reminders list (edit / snooze / delete).
+        SectionCard {
+            Text(
+                stringResource(R.string.l19_reminders),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                stringResource(R.string.l19_reminders_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = { showReminders = true }) {
+                Text(stringResource(R.string.l19_reminders))
+            }
+        }
+        if (showReminders) {
+            val contactsNow = model.contacts.collectAsState().value
+            RemindersListDialog(
+                nameForLookup = { key ->
+                    contactsNow.firstOrNull { it.lookupKey == key }?.name
+                },
+                onDismiss = { showReminders = false }
+            )
         }
 
         SectionCard {
@@ -1237,7 +1437,7 @@ private fun CallScreenSection(onOpenBlocked: () -> Unit) {
             }
         }
         Spacer(Modifier.size(8.dp))
-        var hexText by remember(config.endColorHex) { mutableStateOf(config.endColorHex) }
+        var hexText by remember { mutableStateOf(config.endColorHex) }
         var hexError by remember { mutableStateOf(false) }
         Row(
             Modifier.fillMaxWidth(),
@@ -1246,7 +1446,12 @@ private fun CallScreenSection(onOpenBlocked: () -> Unit) {
         ) {
             androidx.compose.material3.OutlinedTextField(
                 value = hexText,
-                onValueChange = { hexText = it; hexError = false },
+                onValueChange = { v ->
+                    hexText = v; hexError = false
+                    if (CallScreenPrefs.parseColorHexOrNull(v) != null) {
+                        update(config.copy(endColorHex = v.trim()))
+                    }
+                },
                 singleLine = true,
                 isError = hexError,
                 modifier = Modifier.weight(1f),
@@ -1477,7 +1682,8 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "diagnostics" to R.string.s18_diag_title,
     "features" to R.string.s18_features_title,
     "experimental" to R.string.s18_exp_title,
-    "applock" to R.string.s18_lock_title
+    "applock" to R.string.s18_lock_title,
+    "tags" to R.string.c19_tags
 )
 
 @Composable
@@ -1522,6 +1728,7 @@ private fun ManagerScreen(
             "features" -> FeatureTogglesManager(settings, set)
             "experimental" -> ExperimentalManager(settings, set)
             "applock" -> AppLockManager(settings, set)
+            "tags" -> TagsManager()
         }
         Spacer(Modifier.size(30.dp))
     }
@@ -1576,6 +1783,182 @@ private fun AccentSwatch(color: Color, selected: Boolean, onClick: () -> Unit) {
             )
             .clickable { onClick() }
     )
+}
+
+
+// ---- Tags Manager (1.9) -------------------------------------------------------
+// Create / rename / recolour / delete the Lephono-local contact tags that the
+// add/edit screens assign and the contact list filters by. Deleting a tag
+// strips it from every contact; contacts themselves are never touched.
+
+@Composable
+private fun TagsManager() {
+    val context = LocalContext.current
+    var tags by remember { mutableStateOf(ContactTags.all(context)) }
+    var assignments by remember { mutableStateOf(ContactTags.assignments(context)) }
+    var newName by remember { mutableStateOf("") }
+    var newColor by remember { mutableStateOf(ContactTags.PALETTE[0]) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<ContactTags.Tag?>(null) }
+
+    fun refresh() {
+        tags = ContactTags.all(context)
+        assignments = ContactTags.assignments(context)
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.c19_tags)
+        ManagerBody(R.string.c19_tags_body)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                label = { Text(stringResource(R.string.c19_tag_name)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(
+                enabled = newName.isNotBlank(),
+                onClick = {
+                    val name = newName.trim()
+                    if (tags.any { it.name.equals(name, ignoreCase = true) }) {
+                        error = context.getString(R.string.c19_tag_exists)
+                    } else {
+                        ContactTags.create(context, name, newColor)
+                        newName = ""
+                        error = null
+                        refresh()
+                    }
+                }
+            ) { Text(stringResource(R.string.c19_create_tag)) }
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.c19_tag_colour),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ContactTags.PALETTE.forEach { color ->
+                AccentSwatch(
+                    color = Color(color),
+                    selected = newColor == color,
+                    onClick = { newColor = color }
+                )
+            }
+        }
+        if (error != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                error ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+
+    SectionCard {
+        if (tags.isEmpty()) {
+            Text(
+                stringResource(R.string.c19_no_tags),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        tags.forEach { tag ->
+            var draftName by remember(tag.id, tag.name) {
+                mutableStateOf(tag.name)
+            }
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TagDot(tag.color, size = 14)
+                    Spacer(Modifier.size(10.dp))
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        label = { Text(stringResource(R.string.c19_tag_name)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    TextButton(
+                        enabled = draftName.isNotBlank() &&
+                            draftName.trim() != tag.name,
+                        onClick = {
+                            if (ContactTags.rename(context, tag.id, draftName)) {
+                                error = null
+                                refresh()
+                            } else {
+                                error = context.getString(R.string.c19_tag_exists)
+                                draftName = tag.name
+                            }
+                        }
+                    ) { Text(stringResource(R.string.c19_rename_tag)) }
+                    TextButton(onClick = { deleting = tag }) {
+                        Text(stringResource(R.string.delete))
+                    }
+                }
+                Text(
+                    stringResource(
+                        R.string.c19_tag_count,
+                        assignments.values.count { tag.id in it }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 24.dp, top = 4.dp)
+                )
+                Spacer(Modifier.size(6.dp))
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ContactTags.PALETTE.forEach { color ->
+                        AccentSwatch(
+                            color = Color(color),
+                            selected = tag.color == color,
+                            onClick = {
+                                ContactTags.recolor(context, tag.id, color)
+                                refresh()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    deleting?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.c19_delete_tag)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.c19_delete_tag_body, tag.name,
+                        assignments.values.count { tag.id in it }
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ContactTags.delete(context, tag.id)
+                    deleting = null
+                    refresh()
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 private fun openIntent(context: Context, intent: Intent) {
@@ -2254,17 +2637,17 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
         ColorPickerField(
             labelRes = R.string.s18_theme_background,
             argb = settings.customThemeBackground,
-            onPick = { c -> set { it.copy(customThemeBackground = c) } }
+            onPick = { c -> set { it.copy(theme = Settings.THEME_CUSTOM, customThemeBackground = c) } }
         )
         ColorPickerField(
             labelRes = R.string.s18_theme_surface,
             argb = settings.customThemeSurface,
-            onPick = { c -> set { it.copy(customThemeSurface = c) } }
+            onPick = { c -> set { it.copy(theme = Settings.THEME_CUSTOM, customThemeSurface = c) } }
         )
         ColorPickerField(
             labelRes = R.string.s18_theme_text,
             argb = settings.customThemeText,
-            onPick = { c -> set { it.copy(customThemeText = c) } }
+            onPick = { c -> set { it.copy(theme = Settings.THEME_CUSTOM, customThemeText = c) } }
         )
         ColorPickerField(
             labelRes = R.string.accent,
@@ -2385,7 +2768,7 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
 
 @Composable
 private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
-    var hexText by remember(argb) {
+    var hexText by remember {
         mutableStateOf(if (argb != 0) AccentColor.formatHex(argb) else "")
     }
     var hexError by remember { mutableStateOf(false) }
@@ -2412,7 +2795,12 @@ private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
     ) {
         androidx.compose.material3.OutlinedTextField(
             value = hexText,
-            onValueChange = { hexText = it; hexError = false },
+            onValueChange = { v ->
+                hexText = v; hexError = false
+                // Live preview: a complete valid hex applies at once instead
+                // of waiting for Apply (which read as "colour doesn't work").
+                AccentColor.parseHex(v)?.let { onPick(it) }
+            },
             singleLine = true,
             isError = hexError,
             modifier = Modifier.weight(1f),
@@ -2886,6 +3274,9 @@ private fun DiagnosticsManager() {
     val role = remember(tick) { Role.diagnose(context) }
     val screeningLog = remember(tick) { ScreeningPrefs.log(context) }
     val crashLog = remember(tick) { Diagnostics.crashLog(context) }
+    val ussdHistory = remember(tick) {
+        com.lephono.bisto.data.UssdHistoryStore.all(context)
+    }
 
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -2948,6 +3339,29 @@ private fun DiagnosticsManager() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(
+            stringResource(R.string.ussd_history),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (ussdHistory.isEmpty()) {
+            ManagerBody(R.string.ussd_history_empty)
+        } else {
+            ussdHistory.take(20).forEach { entry ->
+                Text(
+                    formatTime(entry.timeMillis) + " · " + entry.code + " · " +
+                        entry.simLabel + " · " + entry.result,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = {
+                com.lephono.bisto.data.UssdHistoryStore.clear(context)
+                tick++
+            }) {
+                Text(stringResource(R.string.ussd_clear_history))
             }
         }
         Spacer(Modifier.size(12.dp))

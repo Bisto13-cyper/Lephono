@@ -430,26 +430,68 @@ object ContactsWriter {
         return addFull(context, draft) != null
     }
 
+    /**
+     * Rename on every raw contact that will take it. The old version wrote
+     * only the first raw contact, which for an aggregated old device contact
+     * is often a read-only messenger/SIM row, so the rename silently failed.
+     */
     fun rename(context: Context, lookupKey: String, newName: String): Boolean {
-        return try {
-            val rawId = rawContactId(context, lookupKey) ?: return false
-            val values = ContentValues().apply {
-                put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, newName)
-                put(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, newName)
-            }
-            val updated = context.contentResolver.update(
-                ContactsContract.Data.CONTENT_URI,
-                values,
-                "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
-                arrayOf(
-                    rawId.toString(),
-                    ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+        val clean = newName.trim()
+        if (clean.isBlank()) return false
+        var ok = false
+        for (raw in rawContacts(context, lookupKey)) {
+            try {
+                val values = ContentValues().apply {
+                    put(
+                        ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                        clean
+                    )
+                    put(
+                        ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME,
+                        clean
+                    )
+                }
+                val updated = context.contentResolver.update(
+                    ContactsContract.Data.CONTENT_URI,
+                    values,
+                    "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
+                        "${ContactsContract.Data.MIMETYPE} = ?",
+                    arrayOf(
+                        raw.id.toString(),
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                    )
                 )
-            )
-            updated > 0
-        } catch (t: Throwable) {
-            false
+                if (updated > 0) ok = true
+            } catch (t: Throwable) {
+            }
         }
+        if (!ok) {
+            // No structured-name row anywhere (number-only raw contact):
+            // insert one on the most writable raw contact.
+            val rawId = bestRawContactId(context, lookupKey) ?: return false
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                    put(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                    )
+                    put(
+                        ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                        clean
+                    )
+                    put(
+                        ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME,
+                        clean
+                    )
+                }
+                ok = context.contentResolver.insert(
+                    ContactsContract.Data.CONTENT_URI, values
+                ) != null
+            } catch (t: Throwable) {
+            }
+        }
+        return ok
     }
 
     fun addNumber(
@@ -460,7 +502,7 @@ object ContactsWriter {
         label: String = ""
     ): Boolean {
         return try {
-            val rawId = rawContactId(context, lookupKey) ?: return false
+            val rawId = bestRawContactId(context, lookupKey) ?: return false
             val values = ContentValues().apply {
                 put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                 put(
@@ -487,7 +529,7 @@ object ContactsWriter {
         label: String = ""
     ): Boolean {
         return try {
-            val rawId = rawContactId(context, lookupKey) ?: return false
+            val rawId = bestRawContactId(context, lookupKey) ?: return false
             val values = ContentValues().apply {
                 put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                 put(
@@ -508,7 +550,7 @@ object ContactsWriter {
 
     fun deleteEmail(context: Context, lookupKey: String, address: String): Boolean {
         return try {
-            val rawId = rawContactId(context, lookupKey) ?: return false
+            val rawId = bestRawContactId(context, lookupKey) ?: return false
             context.contentResolver.delete(
                 ContactsContract.Data.CONTENT_URI,
                 "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
@@ -557,6 +599,381 @@ object ContactsWriter {
         } catch (t: Throwable) {
             false
         }
+    }
+
+
+    /** One raw contact behind an aggregated contact. */
+    data class RawInfo(
+        val id: Long,
+        val accountName: String?,
+        val accountType: String?,
+        val writable: Boolean
+    )
+
+    /** Aggregated contact id for [lookupKey], or null when it cannot be found. */
+    fun contactId(context: Context, lookupKey: String): Long? {
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.Contacts.CONTENT_LOOKUP_URI, lookupKey
+            )
+            context.contentResolver.query(
+                uri, arrayOf(ContactsContract.Contacts._ID), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Every raw contact behind [lookupKey], writable sources first. Editing
+     * must try these in order: the first raw contact of an old aggregated
+     * contact is frequently a read-only messenger/SIM row, and writing only
+     * there (the old behaviour) made the whole contact look uneditable.
+     */
+    fun rawContacts(context: Context, lookupKey: String): List<RawInfo> {
+        val id = contactId(context, lookupKey) ?: return emptyList()
+        val out = ArrayList<RawInfo>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.RawContacts._ID,
+                    ContactsContract.RawContacts.ACCOUNT_NAME,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                ),
+                "${ContactsContract.RawContacts.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.RawContacts.DELETED} = 0",
+                arrayOf(id.toString()),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val account = ContactAccount(c.getString(1), c.getString(2))
+                    out.add(
+                        RawInfo(
+                            c.getLong(0), account.name, account.type,
+                            isWritableSource(account)
+                        )
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        return out.sortedWith(
+            compareByDescending<RawInfo> { it.writable }.thenBy { it.id }
+        )
+    }
+
+    /** The raw contact most likely to accept a write, or null when none exists. */
+    fun bestRawContactId(context: Context, lookupKey: String): Long? =
+        rawContacts(context, lookupKey).firstOrNull()?.id
+            ?: rawContactId(context, lookupKey)
+
+    private data class DataRow(
+        val id: Long,
+        val rawId: Long,
+        val value: String,
+        val type: Int,
+        val label: String
+    )
+
+    private fun dataRows(
+        context: Context,
+        lookupKey: String,
+        mimeType: String,
+        valueColumn: String,
+        typeColumn: String?,
+        labelColumn: String?
+    ): List<DataRow> {
+        val id = contactId(context, lookupKey) ?: return emptyList()
+        val projection = arrayOf(
+            ContactsContract.Data._ID,
+            ContactsContract.Data.RAW_CONTACT_ID,
+            valueColumn,
+            typeColumn ?: ContactsContract.Data.DATA2,
+            labelColumn ?: ContactsContract.Data.DATA3
+        )
+        val out = ArrayList<DataRow>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                projection,
+                "${ContactsContract.Data.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(id.toString(), mimeType),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        DataRow(
+                            id = c.getLong(0),
+                            rawId = c.getLong(1),
+                            value = c.getString(2)?.trim().orEmpty(),
+                            type = if (c.isNull(3)) 0 else c.getInt(3),
+                            label = c.getString(4)?.trim().orEmpty()
+                        )
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        return out
+    }
+
+    private fun deleteDataRow(context: Context, rowId: Long): Boolean = try {
+        val uri = Uri.withAppendedPath(
+            ContactsContract.Data.CONTENT_URI, rowId.toString()
+        )
+        context.contentResolver.delete(uri, null, null) > 0
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun insertDataRow(
+        context: Context,
+        lookupKey: String,
+        mimeType: String,
+        fill: ContentValues.() -> Unit
+    ): Boolean {
+        // Try writable raw contacts first, then the rest: an account that
+        // refuses one field must not sink the whole staged save.
+        for (raw in rawContacts(context, lookupKey)) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, raw.id)
+                    put(ContactsContract.Data.MIMETYPE, mimeType)
+                    fill()
+                }
+                if (context.contentResolver.insert(
+                        ContactsContract.Data.CONTENT_URI, values
+                    ) != null
+                ) {
+                    return true
+                }
+            } catch (t: Throwable) {
+            }
+        }
+        return false
+    }
+
+    /**
+     * Make the provider's phone rows match [desired] (staged editing): rows
+     * that did not change are left untouched on whichever raw contact holds
+     * them, removed rows are deleted one by one, new rows are inserted on
+     * the most writable raw contact. False when some change was refused.
+     */
+    fun syncPhones(
+        context: Context,
+        lookupKey: String,
+        desired: List<PhoneEntry>
+    ): Boolean {
+        val want = desired
+            .map {
+                PhoneEntry(
+                    it.number.trim(), it.type,
+                    if (it.type == ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM) {
+                        it.label.trim()
+                    } else {
+                        ""
+                    }
+                )
+            }
+            .filter { it.number.isNotBlank() }
+            .distinct()
+        val existing = dataRows(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.TYPE,
+            ContactsContract.CommonDataKinds.Phone.LABEL
+        ).filter { it.value.isNotBlank() }
+        var ok = true
+        val matched = HashSet<Long>()
+        val toInsert = ArrayList<PhoneEntry>()
+        for (entry in want) {
+            val row = existing.firstOrNull { candidate ->
+                candidate.id !in matched &&
+                    candidate.value == entry.number &&
+                    candidate.type == entry.type &&
+                    (entry.type !=
+                        ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM ||
+                        candidate.label == entry.label)
+            }
+            if (row == null) toInsert.add(entry) else matched.add(row.id)
+        }
+        for (row in existing) {
+            if (row.id !in matched && !deleteDataRow(context, row.id)) ok = false
+        }
+        for (entry in toInsert) {
+            val inserted = insertDataRow(
+                context, lookupKey,
+                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+            ) {
+                put(ContactsContract.CommonDataKinds.Phone.NUMBER, entry.number)
+                put(ContactsContract.CommonDataKinds.Phone.TYPE, entry.type)
+                if (entry.label.isNotBlank()) {
+                    put(ContactsContract.CommonDataKinds.Phone.LABEL, entry.label)
+                }
+            }
+            if (!inserted) ok = false
+        }
+        return ok
+    }
+
+    /** Email twin of [syncPhones]. */
+    fun syncEmails(
+        context: Context,
+        lookupKey: String,
+        desired: List<EmailEntry>
+    ): Boolean {
+        val want = desired
+            .map {
+                EmailEntry(
+                    it.address.trim(), it.type,
+                    if (it.type == ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM) {
+                        it.label.trim()
+                    } else {
+                        ""
+                    }
+                )
+            }
+            .filter { it.address.isNotBlank() }
+            .distinctBy { Triple(it.address.lowercase(), it.type, it.label) }
+        val existing = dataRows(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Email.ADDRESS,
+            ContactsContract.CommonDataKinds.Email.TYPE,
+            ContactsContract.CommonDataKinds.Email.LABEL
+        ).filter { it.value.isNotBlank() }
+        var ok = true
+        val matched = HashSet<Long>()
+        val toInsert = ArrayList<EmailEntry>()
+        for (entry in want) {
+            val row = existing.firstOrNull { candidate ->
+                candidate.id !in matched &&
+                    candidate.value.equals(entry.address, ignoreCase = true) &&
+                    candidate.type == entry.type &&
+                    (entry.type !=
+                        ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM ||
+                        candidate.label == entry.label)
+            }
+            if (row == null) toInsert.add(entry) else matched.add(row.id)
+        }
+        for (row in existing) {
+            if (row.id !in matched && !deleteDataRow(context, row.id)) ok = false
+        }
+        for (entry in toInsert) {
+            val inserted = insertDataRow(
+                context, lookupKey,
+                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
+            ) {
+                put(ContactsContract.CommonDataKinds.Email.ADDRESS, entry.address)
+                put(ContactsContract.CommonDataKinds.Email.TYPE, entry.type)
+                if (entry.label.isNotBlank()) {
+                    put(ContactsContract.CommonDataKinds.Email.LABEL, entry.label)
+                }
+            }
+            if (!inserted) ok = false
+        }
+        return ok
+    }
+
+    /** Website twin of [syncPhones] (links are plain URL rows). */
+    fun syncWebsites(
+        context: Context,
+        lookupKey: String,
+        desired: List<String>
+    ): Boolean {
+        val want = desired.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val existing = dataRows(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Website.URL,
+            ContactsContract.CommonDataKinds.Website.TYPE,
+            null
+        ).filter { it.value.isNotBlank() }
+        var ok = true
+        val matched = HashSet<Long>()
+        val toInsert = ArrayList<String>()
+        for (url in want) {
+            val row = existing.firstOrNull {
+                it.id !in matched && it.value == url
+            }
+            if (row == null) toInsert.add(url) else matched.add(row.id)
+        }
+        for (row in existing) {
+            if (row.id !in matched && !deleteDataRow(context, row.id)) ok = false
+        }
+        for (url in toInsert) {
+            val inserted = insertDataRow(
+                context, lookupKey,
+                ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE
+            ) {
+                put(ContactsContract.CommonDataKinds.Website.URL, url)
+                put(
+                    ContactsContract.CommonDataKinds.Website.TYPE,
+                    ContactsContract.CommonDataKinds.Website.TYPE_HOMEPAGE
+                )
+            }
+            if (!inserted) ok = false
+        }
+        return ok
+    }
+
+    /**
+     * Make system-group membership match [desiredGroupIds]: membership rows
+     * for other groups are deleted, missing ones inserted on the most
+     * writable raw contact. A group from a foreign account may refuse; that
+     * is reported, not fatal to the rest of the save.
+     */
+    fun setSystemGroups(
+        context: Context,
+        lookupKey: String,
+        desiredGroupIds: Set<Long>
+    ): Boolean {
+        val id = contactId(context, lookupKey) ?: return desiredGroupIds.isEmpty()
+        val existing = ArrayList<Pair<Long, Long>>() // row id to group id
+        try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data._ID,
+                    ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID
+                ),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(
+                    id.toString(),
+                    ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
+                ),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    if (!c.isNull(1)) existing.add(c.getLong(0) to c.getLong(1))
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        var ok = true
+        val have = existing.map { it.second }.toSet()
+        for ((rowId, groupId) in existing) {
+            if (groupId !in desiredGroupIds && !deleteDataRow(context, rowId)) {
+                ok = false
+            }
+        }
+        for (groupId in desiredGroupIds - have) {
+            val inserted = insertDataRow(
+                context, lookupKey,
+                ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
+            ) {
+                put(
+                    ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID,
+                    groupId
+                )
+            }
+            if (!inserted) ok = false
+        }
+        return ok
     }
 
     fun rawContactId(context: Context, lookupKey: String): Long? {

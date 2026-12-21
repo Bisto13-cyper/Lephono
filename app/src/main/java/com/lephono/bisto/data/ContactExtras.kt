@@ -1,6 +1,5 @@
 package com.lephono.bisto.data
 
-import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
 import android.provider.CallLog
@@ -43,121 +42,274 @@ object ContactExtras {
         var company = ""
         val sites = ArrayList<String>()
         try {
+            // Every kind below keeps its value in data1; data2 is the type.
+            // The old projection read Website.URL from the type column and
+            // took any Event (anniversary included) as the birthday.
             context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
                 arrayOf(
                     ContactsContract.Data.MIMETYPE,
-                    ContactsContract.CommonDataKinds.Event.START_DATE,
-                    ContactsContract.CommonDataKinds.Website.URL
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA2
                 ),
                 "${ContactsContract.Data.CONTACT_ID} = ?",
                 arrayOf(contactId.toString()),
                 null
             )?.use { c ->
                 while (c.moveToNext()) {
+                    val value = c.getString(1)
                     when (c.getString(0)) {
                         ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE -> {
-                            val v = c.getString(1)
-                            if (!v.isNullOrBlank()) birthday = v
+                            val type = if (c.isNull(2)) 0 else c.getInt(2)
+                            if (type ==
+                                ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY &&
+                                !value.isNullOrBlank()
+                            ) {
+                                birthday = value
+                            }
                         }
                         ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE -> {
-                            val v = c.getString(2)
-                            if (!v.isNullOrBlank()) sites.add(v)
+                            if (!value.isNullOrBlank()) sites.add(value)
                         }
                         ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                            val v = c.getString(1)
-                            if (!v.isNullOrBlank()) note = v
+                            if (!value.isNullOrBlank()) note = value
                         }
                         ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
-                            val v = c.getString(1)
-                            if (!v.isNullOrBlank()) company = v
+                            if (!value.isNullOrBlank()) company = value
                         }
                     }
                 }
             }
         } catch (t: Throwable) {
         }
-        return Extras(birthday, sites, note, company)
+        return Extras(birthday, sites.distinct(), note, company)
     }
 
+    /**
+     * Write the birthday Event row, trying every raw contact (writable
+     * first). Only birthday events are touched — the old version deleted
+     * every Event row on the first raw contact, anniversaries included.
+     * False means the account(s) refused; the caller then keeps the value
+     * Lephono-locally (ContactMeta.localBirthday) so the save still sticks.
+     */
     fun setBirthday(context: Context, lookupKey: String, date: String): Boolean {
-        val rawId = ContactsWriter.rawContactId(context, lookupKey) ?: return false
-        return try {
-            context.contentResolver.delete(
+        val clean = date.trim()
+        val contactId = ContactsWriter.contactId(context, lookupKey) ?: return false
+        // Remove existing birthday rows wherever they live, one by one so a
+        // read-only row cannot block removing the writable ones.
+        var removedAll = true
+        try {
+            val rowIds = ArrayList<Long>()
+            context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
-                "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.Data._ID),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ? AND " +
+                    "${ContactsContract.CommonDataKinds.Event.TYPE} = ?",
                 arrayOf(
-                    rawId.toString(),
-                    ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE
-                )
-            )
-            if (date.isBlank()) return true
-            val values = ContentValues().apply {
-                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                put(
-                    ContactsContract.Data.MIMETYPE,
-                    ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE
-                )
-                put(
-                    ContactsContract.CommonDataKinds.Event.TYPE,
-                    ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY
-                )
-                put(ContactsContract.CommonDataKinds.Event.START_DATE, date)
+                    contactId.toString(),
+                    ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY.toString()
+                ),
+                null
+            )?.use { c -> while (c.moveToNext()) rowIds.add(c.getLong(0)) }
+            for (rowId in rowIds) {
+                try {
+                    val uri = android.net.Uri.withAppendedPath(
+                        ContactsContract.Data.CONTENT_URI, rowId.toString()
+                    )
+                    if (context.contentResolver.delete(uri, null, null) <= 0) {
+                        removedAll = false
+                    }
+                } catch (t: Throwable) {
+                    removedAll = false
+                }
             }
-            context.contentResolver.insert(ContactsContract.Data.CONTENT_URI, values) != null
         } catch (t: Throwable) {
-            false
+            removedAll = false
         }
+        if (clean.isBlank()) return removedAll
+        for (raw in ContactsWriter.rawContacts(context, lookupKey)) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, raw.id)
+                    put(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE
+                    )
+                    put(
+                        ContactsContract.CommonDataKinds.Event.TYPE,
+                        ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY
+                    )
+                    put(ContactsContract.CommonDataKinds.Event.START_DATE, clean)
+                }
+                if (context.contentResolver.insert(
+                        ContactsContract.Data.CONTENT_URI, values
+                    ) != null
+                ) {
+                    return true
+                }
+            } catch (t: Throwable) {
+            }
+        }
+        return false
     }
 
     fun addWebsite(context: Context, lookupKey: String, url: String): Boolean {
-        val rawId = ContactsWriter.rawContactId(context, lookupKey) ?: return false
-        return try {
-            val values = ContentValues().apply {
-                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                put(
-                    ContactsContract.Data.MIMETYPE,
-                    ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE
-                )
-                put(ContactsContract.CommonDataKinds.Website.URL, url)
-                put(ContactsContract.CommonDataKinds.Website.TYPE, ContactsContract.CommonDataKinds.Website.TYPE_HOMEPAGE)
+        for (raw in ContactsWriter.rawContacts(context, lookupKey)) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, raw.id)
+                    put(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE
+                    )
+                    put(ContactsContract.CommonDataKinds.Website.URL, url)
+                    put(
+                        ContactsContract.CommonDataKinds.Website.TYPE,
+                        ContactsContract.CommonDataKinds.Website.TYPE_HOMEPAGE
+                    )
+                }
+                if (context.contentResolver.insert(
+                        ContactsContract.Data.CONTENT_URI, values
+                    ) != null
+                ) {
+                    return true
+                }
+            } catch (t: Throwable) {
             }
-            context.contentResolver.insert(ContactsContract.Data.CONTENT_URI, values) != null
-        } catch (t: Throwable) {
-            false
         }
+        return false
     }
 
+    /**
+     * Write a contact photo to the provider, trying in order:
+     *  1. the aggregated contact's display-photo URI (the route the system
+     *     contacts app uses; the provider picks a raw contact that can hold
+     *     a full-size photo and derives the thumbnail),
+     *  2. updating an existing Photo data row in place on each raw contact,
+     *  3. inserting a Photo row on each raw contact, writable sources first.
+     *
+     * The old version deleted + inserted on the FIRST raw contact only and
+     * ignored failure: for old aggregated contacts that first row is often
+     * a read-only messenger/SIM raw contact, so the photo never changed and
+     * the contact looked uneditable. False here means every provider route
+     * was refused; the caller must fall back to [ContactPhotoOverrides] so
+     * the owner's save still succeeds inside Lephono.
+     */
     fun setPhoto(context: Context, lookupKey: String, jpeg: ByteArray): Boolean {
-        val rawId = ContactsWriter.rawContactId(context, lookupKey) ?: return false
-        return try {
-            val values = ContentValues().apply {
-                put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                put(
-                    ContactsContract.Data.MIMETYPE,
-                    ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
-                )
-                put(ContactsContract.CommonDataKinds.Photo.PHOTO, jpeg)
-            }
-            val ops = ArrayList<ContentProviderOperation>()
-            ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                    .withSelection(
-                        "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
-                        arrayOf(
-                            rawId.toString(),
-                            ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
-                        )
+        if (jpeg.isEmpty()) return false
+        val contactId = ContactsWriter.contactId(context, lookupKey) ?: return false
+
+        // 1. Display photo.
+        try {
+            val contactUri = android.content.ContentUris.withAppendedId(
+                ContactsContract.Contacts.CONTENT_URI, contactId
+            )
+            val displayPhotoUri = android.net.Uri.withAppendedPath(
+                contactUri, ContactsContract.Contacts.Photo.DISPLAY_PHOTO
+            )
+            val written = context.contentResolver
+                .openOutputStream(displayPhotoUri, "w")?.use { out ->
+                    out.write(jpeg)
+                    true
+                } ?: false
+            if (written && hasProviderPhoto(context, contactId)) return true
+        } catch (t: Throwable) {
+        }
+
+        val raws = ContactsWriter.rawContacts(context, lookupKey)
+        // 2. Update an existing Photo row in place (keeps its row id, which
+        //    some sync adapters require instead of delete + insert).
+        for (raw in raws) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.CommonDataKinds.Photo.PHOTO, jpeg)
+                }
+                val updated = context.contentResolver.update(
+                    ContactsContract.Data.CONTENT_URI,
+                    values,
+                    "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
+                        "${ContactsContract.Data.MIMETYPE} = ?",
+                    arrayOf(
+                        raw.id.toString(),
+                        ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
                     )
-                    .build()
+                )
+                if (updated > 0) return true
+            } catch (t: Throwable) {
+            }
+        }
+        // 3. Insert a fresh Photo row.
+        for (raw in raws) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, raw.id)
+                    put(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
+                    )
+                    put(ContactsContract.CommonDataKinds.Photo.PHOTO, jpeg)
+                }
+                if (context.contentResolver.insert(
+                        ContactsContract.Data.CONTENT_URI, values
+                    ) != null
+                ) {
+                    return true
+                }
+            } catch (t: Throwable) {
+            }
+        }
+        return false
+    }
+
+    /**
+     * Remove the provider photo: Photo rows on every raw contact plus the
+     * display photo. False when a row survives (read-only account); the
+     * caller then hides it with a local tombstone override.
+     */
+    fun clearPhoto(context: Context, lookupKey: String): Boolean {
+        val contactId = ContactsWriter.contactId(context, lookupKey) ?: return false
+        try {
+            val contactUri = android.content.ContentUris.withAppendedId(
+                ContactsContract.Contacts.CONTENT_URI, contactId
             )
-            ops.add(
-                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                    .withValues(values)
-                    .build()
+            val displayPhotoUri = android.net.Uri.withAppendedPath(
+                contactUri, ContactsContract.Contacts.Photo.DISPLAY_PHOTO
             )
-            context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
-            true
+            context.contentResolver.delete(displayPhotoUri, null, null)
+        } catch (t: Throwable) {
+        }
+        for (raw in ContactsWriter.rawContacts(context, lookupKey)) {
+            try {
+                context.contentResolver.delete(
+                    ContactsContract.Data.CONTENT_URI,
+                    "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
+                        "${ContactsContract.Data.MIMETYPE} = ?",
+                    arrayOf(
+                        raw.id.toString(),
+                        ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
+                    )
+                )
+            } catch (t: Throwable) {
+            }
+        }
+        return !hasProviderPhoto(context, contactId)
+    }
+
+    private fun hasProviderPhoto(context: Context, contactId: Long): Boolean {
+        return try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data._ID),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(
+                    contactId.toString(),
+                    ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
+                ),
+                null
+            )?.use { it.moveToFirst() } ?: false
         } catch (t: Throwable) {
             false
         }

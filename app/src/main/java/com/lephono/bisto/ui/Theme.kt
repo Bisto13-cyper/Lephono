@@ -160,7 +160,7 @@ fun LephonoTheme(
         else Accents.getOrElse(accentIndex) { Accents[0] }
     // Presets are pastels and take dark text; a custom colour can be anything,
     // so its on-colour follows its luminance instead.
-    val onAccent = if (custom && accent.luminance() <= 0.5f) Color.White
+    val onAccent = if (accent.luminance() <= 0.5f) Color.White
         else Color(0xFF06121C)
 
     val isCustomTheme = theme == Settings.THEME_CUSTOM
@@ -217,9 +217,11 @@ fun LephonoTheme(
             // Preset pastels are too pale on white, so light keeps its blue;
             // a custom colour is the owner's explicit choice and is honoured.
             // A custom light theme honours the chosen accent the same way.
-            primary = if (custom || isCustomTheme) accent else Color(0xFF0B62A8),
-            onPrimary = if (custom || isCustomTheme) onAccent else Color.White,
-            secondary = if (custom || isCustomTheme) accent else Color(0xFF0B62A8),
+            // Honoured in light too: swapping in a fixed blue made colour
+            // picks look broken in light mode.
+            primary = accent,
+            onPrimary = onAccent,
+            secondary = accent,
             background = bg,
             onBackground = onBg,
             surface = surface,

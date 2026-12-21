@@ -180,6 +180,33 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Staged-editor save: completes before the Saved confirmation shows. */
+    suspend fun saveStyleNow(style: ContactStyle) = withContext(Dispatchers.IO) {
+        stylesRepo.put(style)
+        val s = stylesRepo.all()
+        withContext(Dispatchers.Main) { styles.value = s }
+    }
+
+    /** Staged-editor save: create a group invented while editing, at Save. */
+    suspend fun addGroupNow(title: String): Long = withContext(Dispatchers.IO) {
+        val id = groupsRepo.add(title)
+        val g = groupsRepo.all()
+        withContext(Dispatchers.Main) { myGroups.value = g }
+        id
+    }
+
+    /** Staged-editor save: completes before the Saved confirmation shows. */
+    suspend fun setMemberNow(groupId: Long, lookupKey: String, member: Boolean) =
+        withContext(Dispatchers.IO) {
+            groupsRepo.setMember(groupId, lookupKey, member)
+            val m = groupsRepo.membership()
+            val g = groupsRepo.all()
+            withContext(Dispatchers.Main) {
+                myMembership.value = m
+                myGroups.value = g
+            }
+        }
+
     /**
      * Speed dial 1 is the voicemail slot, the way stock dialers do it, but the number is
      * the owner's to set: the carrier voicemail getter is not usable on every API level.
@@ -276,17 +303,64 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         return com.lephono.bisto.data.VCard.build(contact, extras.birthday, extras.websites)
     }
 
+    /**
+     * Full-fidelity .vcf import for Settings > Contacts data (and the older
+     * entries that share it): every number, email, link, birthday, company,
+     * note and Lephono custom field on the card, not just name + first
+     * number. Call on a background dispatcher.
+     */
     fun importContacts(text: String): Int {
         val parsed = com.lephono.bisto.data.VCard.parse(text)
         var added = 0
         for (p in parsed) {
-            val ok = com.lephono.bisto.data.ContactsWriter.add(
-                getApplication(), p.name, p.numbers.firstOrNull() ?: ""
+            val parts = p.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val created = com.lephono.bisto.data.ContactsWriter.addFull(
+                getApplication(),
+                com.lephono.bisto.data.ContactsWriter.NewContact(
+                    givenName = parts.firstOrNull() ?: p.name,
+                    familyName = parts.drop(1).joinToString(" "),
+                    phones = p.numbers.map {
+                        com.lephono.bisto.data.ContactsWriter.PhoneEntry(it)
+                    },
+                    emails = p.emails.map {
+                        com.lephono.bisto.data.ContactsWriter.EmailEntry(it)
+                    },
+                    note = p.note,
+                    birthday = p.birthday ?: "",
+                    websites = p.urls,
+                    company = p.company
+                )
             )
-            if (ok) added++
+            if (created != null) {
+                added++
+                val key = created.lookupKey
+                if (key != null && p.customFields.isNotEmpty()) {
+                    com.lephono.bisto.data.ContactMeta.update(getApplication(), key) {
+                        it.copy(customFields = p.customFields, contactName = p.name)
+                    }
+                }
+            }
         }
         if (added > 0) refreshContacts()
         return added
+    }
+
+    /**
+     * Every contact as one .vcf text for Settings > Contacts data export,
+     * with birthday/links/custom fields. Returns the text and how many
+     * contacts it holds. Call on a background dispatcher.
+     */
+    fun exportAllContactsText(): Pair<String, Int> {
+        val all = contacts.value
+        val text = com.lephono.bisto.data.VCard.buildAll(all) { c ->
+            val extras = com.lephono.bisto.data.ContactExtras.load(getApplication(), c.id)
+            Triple(
+                extras.birthday, extras.websites,
+                com.lephono.bisto.data.ContactMeta.load(getApplication(), c.lookupKey)
+                    .customFields
+            )
+        }
+        return text to all.size
     }
 
     fun exportData(): String = com.lephono.bisto.data.Backup.export(

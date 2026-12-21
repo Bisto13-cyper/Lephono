@@ -11,6 +11,7 @@ import android.telephony.SubscriptionManager
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.data.Prefs
 
 /**
  * SIM lines and the subId <-> PhoneAccountHandle mapping.
@@ -63,6 +64,19 @@ object Lines {
 
     fun colourForSlot(slot: Int): Int =
         if (slot < 0) 0xFF9AA2AE.toInt() else SLOT_COLOURS[slot % SLOT_COLOURS.size]
+
+    /**
+     * Badge colour for a line: the owner's custom SIM colour (Settings ->
+     * SIM Manager, Settings.simColors) when set, else the slot colour. The
+     * custom colour used to be saved but read nowhere outside Settings, so
+     * picking one changed nothing on the dialpad or in-call badges.
+     */
+    fun colourFor(context: Context, subId: Int, slot: Int): Int =
+        try {
+            Prefs(context).load().simColor(subId) ?: colourForSlot(slot)
+        } catch (t: Throwable) {
+            colourForSlot(slot)
+        }
 
     fun shortLabelForSlot(slot: Int): String = if (slot < 0) "SIM" else "SIM ${slot + 1}"
 
@@ -123,7 +137,7 @@ object Lines {
             slot = line.slot,
             label = line.label,
             shortLabel = shortLabelForSlot(line.slot),
-            colourArgb = colourForSlot(line.slot)
+            colourArgb = colourFor(context, line.subId, line.slot)
         )
     }
 
@@ -133,7 +147,7 @@ object Lines {
             slot = line.slot,
             label = line.label,
             shortLabel = shortLabelForSlot(line.slot),
-            colourArgb = colourForSlot(line.slot)
+            colourArgb = colourFor(context, line.subId, line.slot)
         )
     }
 
@@ -301,7 +315,7 @@ object Lines {
                 label = label,
                 subId = subId,
                 slot = slot,
-                colourArgb = colourForSlot(slot),
+                colourArgb = if (subId >= 0) colourFor(context, subId, slot) else colourForSlot(slot),
                 isSim = option.isSim
             )
         }

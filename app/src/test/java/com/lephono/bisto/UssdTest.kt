@@ -1,6 +1,8 @@
 package com.lephono.bisto
 
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.UssdHistoryCodec
+import com.lephono.bisto.core.UssdHistoryEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -122,5 +124,42 @@ class SimSelectionTest {
         assertNull(Phones.resolveSimSelection(22, listOf(11)))
         assertNull(Phones.resolveSimSelection(null, listOf(11, 22)))
         assertNull(Phones.resolveSimSelection(22, emptyList()))
+    }
+}
+
+
+class UssdReplyAndServiceTest {
+    @Test
+    fun replyNormalisesArabicDigitsAndSpaces() {
+        assertEquals("1", Phones.ussdReply(" ١ "))
+        assertEquals("*100#", Phones.ussdReply("* ١٠٠ #"))
+        assertNull(Phones.ussdReply(""))
+        assertNull(Phones.ussdReply("abc"))
+    }
+
+    @Test
+    fun serviceCodesAreDetectedForHandoff() {
+        assertTrue(Phones.isServiceCode("*#*#4636#*#*"))
+        assertFalse(Phones.isServiceCode("*100#"))
+        assertFalse(Phones.isServiceCode("*#06#"))
+    }
+}
+
+class UssdHistoryCodecTest {
+    @Test
+    fun roundTripsAndCaps() {
+        val entry = UssdHistoryEntry("*100#", 7, "SIM 1 · Vodafone", 1234L, "Balance\t10\nEGP")
+        val decoded = UssdHistoryCodec.decode(UssdHistoryCodec.encode(listOf(entry)))
+        assertEquals(1, decoded.size)
+        assertEquals("*100#", decoded[0].code)
+        assertEquals(7, decoded[0].subId)
+        assertEquals("Balance 10 EGP", decoded[0].result)
+        val many = (1..80).map { UssdHistoryEntry("*$it#", -1, "Auto", it.toLong(), "ok") }
+        assertEquals(
+            UssdHistoryCodec.MAX_ENTRIES,
+            UssdHistoryCodec.decode(UssdHistoryCodec.encode(many)).size
+        )
+        assertTrue(UssdHistoryCodec.decode(null).isEmpty())
+        assertTrue(UssdHistoryCodec.decode("garbage").isEmpty())
     }
 }

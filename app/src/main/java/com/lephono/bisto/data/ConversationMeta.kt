@@ -131,11 +131,22 @@ object ConversationMeta {
  */
 object RecentActivityLog {
 
+    /**
+     * One call reminder. [id] is stable across edits; [requestCode] is the
+     * AlarmManager PendingIntent code it was scheduled with, so the
+     * reminders list (1.9) can cancel/reschedule exactly this alarm.
+     * Entries written before 1.9 have requestCode 0 (unknown): they can be
+     * removed from the list, but their already-armed alarm cannot be
+     * cancelled by code and will still fire once.
+     */
     data class ReminderEntry(
         val number: String,
         val title: String,
         val triggerAt: Long,
-        val createdAt: Long
+        val createdAt: Long,
+        val id: Long = createdAt,
+        val requestCode: Int = 0,
+        val body: String = ""
     )
 
     private const val MAX = 50
@@ -144,19 +155,57 @@ object RecentActivityLog {
     private fun prefs(context: Context) =
         context.getSharedPreferences("lephono_recent_activity", Context.MODE_PRIVATE)
 
-    fun recordReminder(context: Context, number: String, title: String, triggerAt: Long) {
+    fun recordReminder(
+        context: Context,
+        number: String,
+        title: String,
+        triggerAt: Long,
+        requestCode: Int = 0,
+        body: String = ""
+    ): ReminderEntry {
         val now = System.currentTimeMillis()
-        val entries = (reminders(context) + ReminderEntry(number, title, triggerAt, now))
+        val entry = ReminderEntry(
+            number = number,
+            title = title,
+            triggerAt = triggerAt,
+            createdAt = now,
+            id = now * 1000 + (0..999).random(),
+            requestCode = requestCode,
+            body = body
+        )
+        save(context, reminders(context) + entry)
+        return entry
+    }
+
+    /** Replace the entry with [updated]'s id (edit / snooze from the list). */
+    fun updateReminder(context: Context, updated: ReminderEntry) {
+        save(
+            context,
+            reminders(context).map { if (it.id == updated.id) updated else it }
+        )
+    }
+
+    fun deleteReminder(context: Context, id: Long) {
+        save(context, reminders(context).filter { it.id != id })
+    }
+
+    private fun save(context: Context, all: List<ReminderEntry>) {
+        val now = System.currentTimeMillis()
+        val entries = all
             .filter { it.triggerAt > now - KEEP_AFTER_MS }
             .sortedByDescending { it.createdAt }
             .take(MAX)
         // One string per entry; tab-separated, tabs/newlines stripped from fields.
+        fun clean(s: String) = s.replace('\t', ' ').replace('\n', ' ')
         val encoded = entries.map {
             listOf(
-                it.number.replace('\t', ' ').replace('\n', ' '),
-                it.title.replace('\t', ' ').replace('\n', ' '),
+                clean(it.number),
+                clean(it.title),
                 it.triggerAt.toString(),
-                it.createdAt.toString()
+                it.createdAt.toString(),
+                it.id.toString(),
+                it.requestCode.toString(),
+                clean(it.body)
             ).joinToString("\t")
         }.toSet()
         prefs(context).edit().putStringSet("reminders", encoded).apply()
@@ -167,10 +216,19 @@ object RecentActivityLog {
         return (prefs(context).getStringSet("reminders", emptySet()) ?: emptySet())
             .mapNotNull { line ->
                 val parts = line.split("\t")
-                if (parts.size != 4) return@mapNotNull null
+                if (parts.size < 4) return@mapNotNull null
                 val trigger = parts[2].toLongOrNull() ?: return@mapNotNull null
                 val created = parts[3].toLongOrNull() ?: return@mapNotNull null
-                ReminderEntry(parts[0], parts[1], trigger, created)
+                ReminderEntry(
+                    number = parts[0],
+                    title = parts[1],
+                    triggerAt = trigger,
+                    createdAt = created,
+                    // Pre-1.9 lines have only 4 fields.
+                    id = parts.getOrNull(4)?.toLongOrNull() ?: created,
+                    requestCode = parts.getOrNull(5)?.toIntOrNull() ?: 0,
+                    body = parts.getOrNull(6) ?: ""
+                )
             }
             .filter { it.triggerAt > now - KEEP_AFTER_MS }
             .sortedByDescending { it.triggerAt }

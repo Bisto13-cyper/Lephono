@@ -1,21 +1,23 @@
 package com.lephono.bisto.core
 
 /**
- * Pure hex-colour parsing for the custom accent, kept out of the UI so it can be
- * unit-tested without Android. Colours are ARGB ints; 0 means "no custom colour"
- * (fully transparent is never a usable accent).
+ * Pure hex-colour parsing for custom colours, kept out of the UI so it can be
+ * unit-tested without Android. Colours are ARGB ints; 0 means "no custom
+ * colour". Alpha is always forced opaque: an entered #00RRGGBB used to parse
+ * to a non-zero but fully transparent colour, so the accent silently vanished
+ * ("custom colour doesn't work") even though it had saved.
  */
 object AccentColor {
 
-    /**
-     * Accepts "#RRGGBB", "RRGGBB" and "#AARRGGBB" (alpha kept). A 6-digit value gets
-     * an opaque alpha. Anything else — wrong length, non-hex, empty — is null.
-     */
+    /** Accepts "#RGB", "#RRGGBB", "RRGGBB" and "#AARRGGBB" (alpha ignored). */
     fun parseHex(input: String): Int? {
         val hex = input.trim().removePrefix("#")
-        if (hex.length != 6 && hex.length != 8) return null
-        val value = hex.toLongOrNull(16) ?: return null
-        return if (hex.length == 6) (0xFF000000L or value).toInt() else value.toInt()
+        val expanded = if (hex.length == 3) {
+            buildString(6) { for (c in hex) { append(c); append(c) } }
+        } else hex
+        if (expanded.length != 6 && expanded.length != 8) return null
+        val value = expanded.toLongOrNull(16) ?: return null
+        return (0xFF000000L or (value and 0xFFFFFFL)).toInt()
     }
 
     /** "#RRGGBB" for display in the picker; alpha is not shown. */

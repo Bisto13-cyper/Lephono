@@ -292,7 +292,9 @@ private fun AppRoot(
     ) {
     LephonoTheme(
         settings = settings,
-        themeOverride = settings.themeFor(
+        // Settings edits the global theme; a per-tab override here would
+        // hide the very colours being picked.
+        themeOverride = if (showSettings) settings.theme else settings.themeFor(
             when {
                 tab == Tab.Contacts && contactsGroups -> "groups"
                 tab == Tab.Messages && messagesGroups -> "messages_groups"

@@ -1,0 +1,42 @@
+package com.lephono.bisto.data
+
+import android.content.Context
+import com.lephono.bisto.core.Group
+
+/**
+ * Samsung-style per-group visibility (1.9): the user can hide specific
+ * groups in Settings. A hidden group leaves the Contacts group list, the
+ * group filter chips and their counts (and the other group pickers), but
+ * stays listed in Settings so it can be shown again. Nothing is deleted
+ * and membership is untouched.
+ *
+ * Keys are [Group.hideKey] ("sys:<provider id>" / "my:<Lephono id>") in
+ * their own SharedPreferences file — no database migration.
+ */
+object GroupPrefs {
+
+    private const val KEY_HIDDEN = "hidden_groups"
+
+    private fun prefs(context: Context) =
+        context.applicationContext
+            .getSharedPreferences("lephono_group_prefs", Context.MODE_PRIVATE)
+
+    fun hiddenKeys(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_HIDDEN, emptySet())?.toSet() ?: emptySet()
+
+    fun isHidden(context: Context, group: Group): Boolean =
+        group.hideKey in hiddenKeys(context)
+
+    fun setHidden(context: Context, group: Group, hidden: Boolean) {
+        val next = hiddenKeys(context).toMutableSet()
+        if (hidden) next.add(group.hideKey) else next.remove(group.hideKey)
+        prefs(context).edit().putStringSet(KEY_HIDDEN, next).apply()
+    }
+
+    /** [groups] minus the hidden ones, order preserved. */
+    fun visible(context: Context, groups: List<Group>): List<Group> {
+        val hidden = hiddenKeys(context)
+        return if (hidden.isEmpty()) groups
+        else groups.filter { it.hideKey !in hidden }
+    }
+}

@@ -1,10 +1,12 @@
 package com.lephono.bisto.platform
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.telecom.TelecomManager
@@ -12,6 +14,8 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.UssdHistoryEntry
+import com.lephono.bisto.data.UssdHistoryStore
 
 /**
  * USSD through [TelephonyManager.sendUssdRequest], not ACTION_CALL, so a code
@@ -55,6 +59,10 @@ object Ussd {
 
         /** No telephony service / the platform threw before sending. */
         object Unavailable : Result()
+
+        /** Handed to the system dialer (service codes, which the public
+         *  sendUssdRequest API cannot run). Nothing more will arrive. */
+        object HandedOff : Result()
     }
 
     fun hasCallPermission(context: Context): Boolean =
@@ -69,7 +77,13 @@ object Ussd {
     fun send(context: Context, code: String, subId: Int?, onResult: (Result) -> Unit) {
         val normalized = Phones.ussdCode(code)
         if (normalized == null) {
+            record(context, code.trim(), subId, "invalid code")
             onResult(Result.InvalidCode)
+            return
+        }
+        if (Phones.isServiceCode(normalized)) {
+            val opened = openInSystemDialer(context, normalized, subId)
+            onResult(if (opened) Result.HandedOff else Result.Unavailable)
             return
         }
         request(context, normalized, subId, onResult)
@@ -81,8 +95,8 @@ object Ussd {
      * the original session, because Android exposes no session to continue.
      */
     fun sendReply(context: Context, reply: String, subId: Int?, onResult: (Result) -> Unit) {
-        val text = reply.trim()
-        if (text.isEmpty() || text.any { it !in '0'..'9' && it != '*' && it != '#' && it != '+' }) {
+        val text = Phones.ussdReply(reply)
+        if (text == null) {
             onResult(Result.InvalidCode)
             return
         }
@@ -107,9 +121,14 @@ object Ussd {
      * passed as a phone-account extra where it can be mapped; dialers that
      * ignore it use their own default. Returns false when nothing opened.
      */
+    // Guarded by hasCallPermission() + try/catch below.
+    @SuppressLint("MissingPermission")
     fun openInSystemDialer(context: Context, code: String, subId: Int? = null): Boolean {
-        val normalized = Phones.ussdCode(code) ?: code.trim()
-        if (normalized.isEmpty()) return false
+        // Incomplete codes are refused outright: handing "*100" to Telecom
+        // would voice-dial 100, the exact bug the code path exists to avoid.
+        val normalized = Phones.ussdCode(code) ?: return false
+        // '#' must be percent-encoded or the URI parser treats it as a
+        // fragment and dials "*100" instead of running *100#.
         val uri = Uri.parse("tel:" + Uri.encode(normalized))
         val handle = subId?.takeIf { it >= 0 }?.let {
             try {
@@ -118,30 +137,103 @@ object Ussd {
                 null
             }
         }
+        var opened = false
         if (hasCallPermission(context)) {
+            // Telecom first: it runs the MMI/USSD code itself on the picked
+            // phone account. A plain ACTION_CALL intent was the old fallback
+            // and it resolves to Lephono itself (it declares ACTION_CALL and
+            // is usually the default dialer), so the code just re-opened the
+            // dialpad prefilled and never ran — "USSD doesn't work".
             try {
-                val intent = Intent(Intent.ACTION_CALL, uri)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (handle != null) {
-                    intent.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                val telecom = context.getSystemService(TelecomManager::class.java)
+                if (telecom != null) {
+                    val extras = Bundle()
+                    if (handle != null) {
+                        extras.putParcelable(
+                            TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle
+                        )
+                    }
+                    telecom.placeCall(uri, extras)
+                    opened = true
                 }
+            } catch (t: Throwable) {
+                // fall through to the intents below
+            }
+            if (!opened) {
+                opened = startDialIntent(context, Intent.ACTION_CALL, uri, handle)
+            }
+        }
+        if (!opened) {
+            // No CALL_PHONE (or Telecom refused): prefill in another dialer.
+            opened = startDialIntent(context, Intent.ACTION_DIAL, uri, handle)
+        }
+        record(
+            context, normalized, subId,
+            if (opened) "opened in system dialer" else "system dialer unavailable"
+        )
+        return opened
+    }
+
+    /**
+     * Start a CALL/DIAL intent pinned to a dialer that is NOT Lephono, so the
+     * fallback cannot loop back into our own dialpad. Unpinned only when no
+     * other dialer exists (then ACTION_DIAL at least prefills the code).
+     */
+    private fun startDialIntent(
+        context: Context,
+        action: String,
+        uri: Uri,
+        handle: android.telecom.PhoneAccountHandle?
+    ): Boolean {
+        val base = Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (handle != null) {
+            base.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+        }
+        val other = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.queryIntentActivities(base, 0)
+                .map { it.activityInfo.packageName }
+                .firstOrNull { it != context.packageName }
+        } catch (t: Throwable) {
+            null
+        }
+        val attempts = listOfNotNull(
+            other?.let { Intent(base).setPackage(it) },
+            if (other == null) base else null
+        )
+        for (intent in attempts) {
+            try {
                 context.startActivity(intent)
                 return true
             } catch (t: Throwable) {
-                // fall through to ACTION_DIAL below
+                // try the next shape
             }
         }
-        return try {
-            val intent = Intent(Intent.ACTION_DIAL, uri)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (handle != null) {
-                intent.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+        return false
+    }
+
+    private fun record(context: Context, code: String, subId: Int?, result: String) {
+        val label = subId?.takeIf { it >= 0 }?.let {
+            try {
+                Lines.labelFor(context, it, "SIM")
+            } catch (t: Throwable) {
+                "SIM"
             }
-            context.startActivity(intent)
-            true
-        } catch (t: Throwable) {
-            false
-        }
+        } ?: "Auto"
+        UssdHistoryStore.record(
+            context,
+            UssdHistoryEntry(code, subId ?: -1, label, System.currentTimeMillis(), result)
+        )
+    }
+
+    private fun describe(result: Result): String = when (result) {
+        is Result.Response -> result.text.ifBlank { "empty response" }
+        is Result.Failed -> "failed (${result.failure}, code ${result.failureCode})"
+        Result.TimedOut -> "timed out"
+        Result.PermissionDenied -> "call permission denied"
+        Result.InvalidCode -> "invalid code"
+        Result.Unavailable -> "unavailable on this line"
+        Result.HandedOff -> "opened in system dialer"
     }
 
     private fun request(
@@ -151,11 +243,13 @@ object Ussd {
         onResult: (Result) -> Unit
     ) {
         if (!hasCallPermission(context)) {
+            record(context, code, subId, describe(Result.PermissionDenied))
             onResult(Result.PermissionDenied)
             return
         }
         val tm = telephonyFor(context, subId)
         if (tm == null) {
+            record(context, code, subId, describe(Result.Unavailable))
             onResult(Result.Unavailable)
             return
         }
@@ -167,6 +261,7 @@ object Ussd {
             if (delivered) return
             delivered = true
             handler.removeCallbacksAndMessages(null)
+            record(context, code, subId, describe(result))
             onResult(result)
         }
         handler.postDelayed({ deliver(Result.TimedOut) }, TIMEOUT_MS)
@@ -210,10 +305,31 @@ object Ussd {
             null
         }
         if (wanted == null) return base
+        // A chosen SIM that is no longer active must fail loudly (the UI then
+        // offers the other SIM) instead of silently sending on the default
+        // line, which is how a balance code landed on the wrong carrier.
+        if (subId != null && subId >= 0 && !isActiveSubscription(context, wanted)) {
+            return null
+        }
         return try {
-            base.createForSubscriptionId(wanted) ?: base
+            base.createForSubscriptionId(wanted)
         } catch (t: Throwable) {
-            base
+            if (subId != null && subId >= 0) null else base
+        }
+    }
+
+    /** True when [subId] is an active subscription; unknown (no permission
+     *  to list them) counts as active so we never block a valid send. */
+    // Wrapped in try/catch; unknown counts as active.
+    @SuppressLint("MissingPermission")
+    private fun isActiveSubscription(context: Context, subId: Int): Boolean {
+        return try {
+            val sm = context.getSystemService(SubscriptionManager::class.java)
+                ?: return true
+            val active = sm.activeSubscriptionInfoList ?: return true
+            active.any { it.subscriptionId == subId }
+        } catch (t: Throwable) {
+            true
         }
     }
 }

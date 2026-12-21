@@ -72,6 +72,9 @@ import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.LinkifiedText
+import com.lephono.bisto.ui.ReminderPickerDialog
+import com.lephono.bisto.ui.RemindersListDialog
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,6 +96,7 @@ fun RecentScreen(
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var noteFor by remember { mutableStateOf<CallRow?>(null) }
     var remindFor by remember { mutableStateOf<CallRow?>(null) }
+    var showReminders by remember { mutableStateOf(false) }
     var detailsFor by remember { mutableStateOf<CallRow?>(null) }
     var noteDraft by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -151,19 +155,23 @@ fun RecentScreen(
         withContext(Dispatchers.IO) {
             if (CallNotes.lastMissedReminded(context) != missed.id) {
                 val who = model.nameFor(missed.number, missed.name) ?: missed.number
+                val code = ("missed" + missed.id).hashCode()
+                val body = who + " · " + Phones.format(missed.number)
                 val ok = CallReminders.scheduleInMinutes(
                     context, missed.number,
                     context.getString(R.string.missed_reminder),
-                    who + " · " + Phones.format(missed.number),
+                    body,
                     settings.missedReminderMinutes,
-                    ("missed" + missed.id).hashCode()
+                    code
                 )
                 if (ok) {
                     CallNotes.markMissedReminded(context, missed.id)
                     RecentActivityLog.recordReminder(
                         context, missed.number, who,
                         System.currentTimeMillis() +
-                            settings.missedReminderMinutes.coerceAtLeast(1) * 60_000L
+                            settings.missedReminderMinutes.coerceAtLeast(1) * 60_000L,
+                        requestCode = code,
+                        body = body
                     )
                 }
             }
@@ -302,6 +310,30 @@ fun RecentScreen(
                             }
                         )
                     }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                ) {
+                    val upcoming = reminderLog.count {
+                        it.triggerAt > System.currentTimeMillis()
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { showReminders = true },
+                        label = {
+                            Text(
+                                stringResource(R.string.l19_reminders) +
+                                    if (upcoming == 0) ""
+                                    else " (" + localizeDigits(
+                                        upcoming.toString(), arabic
+                                    ) + ")"
+                            )
+                        }
+                    )
                 }
             }
             item {
@@ -571,61 +603,45 @@ fun RecentScreen(
 
     remindFor?.let { target ->
         val who = model.nameFor(target.number, target.name) ?: Phones.format(target.number)
-        fun remind(triggerAt: Long) {
-            val ok = CallReminders.schedule(
-                context, target.number,
-                context.getString(R.string.remind_me),
-                who + " · " + Phones.format(target.number) +
-                    (notes[target.id]?.let { "\n" + it } ?: ""),
-                triggerAt,
-                ("remind" + target.id + triggerAt).hashCode()
-            )
-            if (ok) {
-                RecentActivityLog.recordReminder(context, target.number, who, triggerAt)
-                activityTick++
-            }
-            message = context.getString(
-                if (ok) R.string.reminder_set else R.string.reminder_failed
-            )
-            remindFor = null; selected = emptySet()
-        }
-        AlertDialog(
-            onDismissRequest = { remindFor = null; selected = emptySet() },
-            title = { Text(stringResource(R.string.remind_me)) },
-            text = {
-                Column {
-                    Text(who, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 15 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_15m)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 5 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_5m)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 30 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_30m)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 60 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_1h)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 2 * 60 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_2h)) }
-                    TextButton(onClick = {
-                        val cal = Calendar.getInstance().apply {
-                            add(Calendar.DAY_OF_YEAR, 1)
-                            set(Calendar.HOUR_OF_DAY, 9)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                        }
-                        remind(cal.timeInMillis)
-                    }) { Text(stringResource(R.string.remind_tomorrow)) }
+        ReminderPickerDialog(
+            title = stringResource(R.string.remind_me),
+            subtitle = who,
+            quickMinutes = listOf(5, 15, 30, 60, 120),
+            onDismiss = { remindFor = null; selected = emptySet() },
+            onConfirm = { _, triggerAt ->
+                val body = who + " · " + Phones.format(target.number) +
+                    (notes[target.id]?.let { "\n" + it } ?: "")
+                val code = ("remind" + target.id + triggerAt).hashCode()
+                val ok = CallReminders.schedule(
+                    context, target.number,
+                    context.getString(R.string.remind_me),
+                    body,
+                    triggerAt,
+                    code
+                )
+                if (ok) {
+                    RecentActivityLog.recordReminder(
+                        context, target.number, who, triggerAt,
+                        requestCode = code, body = body
+                    )
+                    activityTick++
                 }
+                message = context.getString(
+                    if (ok) R.string.reminder_set else R.string.reminder_failed
+                )
+                remindFor = null; selected = emptySet()
+            }
+        )
+    }
+
+    if (showReminders) {
+        val contactsNow = model.contacts.collectAsState().value
+        RemindersListDialog(
+            nameForLookup = { key ->
+                contactsNow.firstOrNull { it.lookupKey == key }?.name
             },
-            confirmButton = {
-                TextButton(onClick = { remindFor = null; selected = emptySet() }) {
-                    Text(stringResource(R.string.close))
-                }
-            }
+            onChanged = { activityTick++ },
+            onDismiss = { showReminders = false }
         )
     }
 
@@ -734,7 +750,7 @@ private fun CallRowItem(
                 }
             }
             if (!note.isNullOrBlank()) {
-                Text(
+                LinkifiedText(
                     text = note,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

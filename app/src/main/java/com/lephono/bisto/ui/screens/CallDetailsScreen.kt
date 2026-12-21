@@ -60,6 +60,8 @@ import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.LinkifiedText
+import com.lephono.bisto.ui.ReminderPickerDialog
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.localizeDigits
@@ -625,7 +627,7 @@ fun CallDetailsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(note.text, style = MaterialTheme.typography.bodyMedium)
+                        LinkifiedText(note.text, style = MaterialTheme.typography.bodyMedium)
                         if (note.offsetSec > 0) {
                             Text(
                                 localizeDigits(offsetLabel(note.offsetSec * 1000L), arabic),
@@ -682,50 +684,31 @@ fun CallDetailsScreen(
 
     if (remindOpen) {
         val who = name ?: Phones.format(call.number)
-        fun remind(triggerAt: Long) {
-            val ok = CallReminders.schedule(
-                context, call.number,
-                context.getString(R.string.remind_me),
-                who + " · " + Phones.format(call.number),
-                triggerAt,
-                ("remind" + call.id + triggerAt).hashCode()
-            )
-            if (ok) RecentActivityLog.recordReminder(context, call.number, who, triggerAt)
-            message = context.getString(
-                if (ok) R.string.reminder_set else R.string.reminder_failed
-            )
-            remindOpen = false
-        }
-        AlertDialog(
-            onDismissRequest = { remindOpen = false },
-            title = { Text(stringResource(R.string.remind_me)) },
-            text = {
-                Column {
-                    Text(who, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 15 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_15m)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 30 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_30m)) }
-                    TextButton(onClick = {
-                        remind(System.currentTimeMillis() + 60 * 60_000L)
-                    }) { Text(stringResource(R.string.remind_1h)) }
-                    TextButton(onClick = {
-                        val cal = Calendar.getInstance().apply {
-                            add(Calendar.DAY_OF_YEAR, 1)
-                            set(Calendar.HOUR_OF_DAY, 9)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                        }
-                        remind(cal.timeInMillis)
-                    }) { Text(stringResource(R.string.remind_tomorrow)) }
+        ReminderPickerDialog(
+            title = stringResource(R.string.remind_me),
+            subtitle = who,
+            quickMinutes = listOf(15, 30, 60),
+            onDismiss = { remindOpen = false },
+            onConfirm = { _, triggerAt ->
+                val body = who + " · " + Phones.format(call.number)
+                val code = ("remind" + call.id + triggerAt).hashCode()
+                val ok = CallReminders.schedule(
+                    context, call.number,
+                    context.getString(R.string.remind_me),
+                    body,
+                    triggerAt,
+                    code
+                )
+                if (ok) {
+                    RecentActivityLog.recordReminder(
+                        context, call.number, who, triggerAt,
+                        requestCode = code, body = body
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { remindOpen = false }) {
-                    Text(stringResource(R.string.close))
-                }
+                message = context.getString(
+                    if (ok) R.string.reminder_set else R.string.reminder_failed
+                )
+                remindOpen = false
             }
         )
     }

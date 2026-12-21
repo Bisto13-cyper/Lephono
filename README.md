@@ -7,6 +7,38 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.10.0
+
+Versioning continues 1.10, 1.11, ... (no 2.0 yet).
+USSD fixed: the system-dialer fallback no longer loops back into Lephono
+itself (Telecom placeCall with the chosen SIM, else a pinned non-Lephono
+dialer); codes vault requests CALL_PHONE, human error messages, retry on
+the other SIM, service codes handed off, USSD history on the dialpad and
+in Settings -> Diagnostics.
+Settings gains Contacts data (VCF import/export) and Show or hide groups:
+every group shows its source (Google account / device / SIM / Lephono /
+other account) and where it is saved; hidden groups leave Contacts but
+stay manageable in Settings.
+Contact editing is staged: Add opens a new inline editable field (no
+popups), nothing is saved until Save, then a Saved confirmation shows;
+leaving with unsaved changes asks first. Tags are managed in Settings
+(name/colour) and used in add/edit, filtering and detail chips. Birthday
+uses a date picker with optional year, age and reminder toggle. Old
+device-photo contacts edit across all raw contacts, with a Lephono-local
+photo fallback when the account refuses.
+Links in contacts, messages and notes open in the browser/app (safe
+schemes only). Reminders use Today/Tomorrow/Next week chips + time
+picker, with an edit/snooze/delete list. Custom colours apply
+immediately everywhere (theme builder, accent, SIM, conversation,
+per-contact).
+
+Device checklist: run a USSD code on each SIM (and from the codes vault),
+retry-on-other-SIM, USSD history; import/export VCF from Settings; check
+group source badges and hide a Samsung/Google group; add contact fields
+inline, discard unsaved, save and see Saved; create a tag in Settings and
+filter by it; yearless birthday + reminder; open a link from a message;
+edit an old contact's photo; change custom colours and watch them apply.
+
 ## 1.9.0
 
 Post-call bar: when a call ends, a bar above the tab bar offers recall (same

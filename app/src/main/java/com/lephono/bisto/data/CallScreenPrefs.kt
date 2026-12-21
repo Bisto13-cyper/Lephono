@@ -387,12 +387,10 @@ object CallScreenPrefs {
     // ---- Colour parsing ------------------------------------------------------------
 
     /** Parse "#RRGGBB", "#AARRGGBB" (with or without '#') to ARGB; null if invalid. */
-    fun parseColorHexOrNull(hex: String?): Int? {
-        val clean = hex?.trim()?.removePrefix("#") ?: return null
-        if (clean.length != 6 && clean.length != 8) return null
-        val value = clean.toLongOrNull(16) ?: return null
-        return if (clean.length == 6) (0xFF000000L or value).toInt() else value.toInt()
-    }
+    fun parseColorHexOrNull(hex: String?): Int? =
+        // Shared parser: alpha forced opaque so #00RRGGBB cannot make the
+        // end-call button invisible.
+        hex?.let { com.lephono.bisto.core.AccentColor.parseHex(it) }
 
     fun parseColorHex(hex: String?): Int =
         parseColorHexOrNull(hex) ?: parseColorHexOrNull(DEFAULT_END_COLOR_HEX)!!

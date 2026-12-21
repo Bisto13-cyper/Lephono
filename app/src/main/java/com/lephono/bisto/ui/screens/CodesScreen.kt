@@ -141,6 +141,87 @@ private fun CodesList(model: AppModel) {
     var query by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    // Code whose USSD run failed, so the system-dialer fallback can be offered.
+    var failedCode by remember { mutableStateOf<String?>(null) }
+    var pendingCode by remember { mutableStateOf<CodeEntry?>(null) }
+
+    fun runCode(code: CodeEntry) {
+        val normalized = Phones.ussdCode(code.payload)
+        if (normalized == null) {
+            status = context.getString(R.string.ussd_incomplete)
+            failedCode = null
+            return
+        }
+        status = context.getString(R.string.ussd_running)
+        failedCode = null
+        // Same line the dialpad would use.
+        val subId = model.prefs.dialpadSimSubId()
+        Ussd.send(context, normalized, subId) { result ->
+            when (result) {
+                is Ussd.Result.Response ->
+                    if (result.text.isBlank()) {
+                        status = context.getString(R.string.ussd_failed)
+                        failedCode = normalized
+                    } else {
+                        status = result.text
+                    }
+                is Ussd.Result.Failed -> {
+                    status = context.getString(
+                        when (result.failure) {
+                            Phones.UssdFailure.RETURN_FAILURE -> R.string.ussd_rejected
+                            Phones.UssdFailure.SERVICE_UNAVAILABLE ->
+                                R.string.ussd_unavailable_line
+                            Phones.UssdFailure.UNKNOWN -> R.string.ussd_failed
+                        }
+                    )
+                    failedCode = normalized
+                }
+                Ussd.Result.TimedOut -> {
+                    status = context.getString(R.string.ussd_timeout)
+                    failedCode = normalized
+                }
+                Ussd.Result.PermissionDenied -> {
+                    status = context.getString(R.string.ussd_permission)
+                    failedCode = normalized
+                }
+                Ussd.Result.InvalidCode ->
+                    status = context.getString(R.string.ussd_incomplete)
+                Ussd.Result.Unavailable -> {
+                    status = context.getString(R.string.ussd_failed)
+                    failedCode = normalized
+                }
+                Ussd.Result.HandedOff ->
+                    status = context.getString(R.string.ussd_opened_system)
+            }
+        }
+        model.markCodeUsed(code.id)
+    }
+
+    // CALL_PHONE is requested before sending, like the dialpad; the old code
+    // sent without it and every vault USSD run failed silently as "no answer".
+    val ussdPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val code = pendingCode
+        pendingCode = null
+        if (code != null) {
+            if (granted) {
+                runCode(code)
+            } else {
+                status = context.getString(R.string.ussd_permission)
+                failedCode = Phones.ussdCode(code.payload)
+            }
+        }
+    }
+
+    fun startCode(code: CodeEntry) {
+        if (Ussd.hasCallPermission(context)) {
+            runCode(code)
+        } else {
+            pendingCode = code
+            ussdPermissionLauncher.launch(android.Manifest.permission.CALL_PHONE)
+        }
+    }
 
     val codes = model.codes.collectAsState().value
     val shown = remember(codes, query) { Search.codes(codes, query) }
@@ -174,6 +255,19 @@ private fun CodesList(model: AppModel) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
+        failedCode?.let { code ->
+            TextButton(
+                onClick = {
+                    Ussd.openInSystemDialer(
+                        context, code, model.prefs.dialpadSimSubId()
+                    )
+                    failedCode = null
+                },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Text(stringResource(R.string.open_system_dialer))
+            }
+        }
 
         if (codes.isEmpty()) {
             EmptyState(
@@ -186,15 +280,10 @@ private fun CodesList(model: AppModel) {
                     CodeRow(
                         code = code,
                         onRun = {
-                            if (Phones.isCode(code.payload)) {
-                                Ussd.send(context, code.payload) { response ->
-                                    status = if (response.isNullOrBlank()) {
-                                        context.getString(R.string.ussd_failed)
-                                    } else {
-                                        response
-                                    }
-                                }
-                                model.markCodeUsed(code.id)
+                            if (code.kind == CodeEntry.KIND_USSD &&
+                                Phones.isCode(code.payload)
+                            ) {
+                                startCode(code)
                             } else {
                                 copyCode(context, code.payload)
                                 status = context.getString(R.string.copied)

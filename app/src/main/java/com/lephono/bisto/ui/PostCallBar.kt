@@ -51,6 +51,7 @@ import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.Db
 import com.lephono.bisto.data.PostCall
+import com.lephono.bisto.data.RecentActivityLog
 import com.lephono.bisto.platform.Dialer
 import java.io.File
 import java.util.Calendar
@@ -336,14 +337,22 @@ private fun PostCallBarContent(
                     }) { Text(stringResource(R.string.remind_in_60)) }
                     TextButton(onClick = {
                         showRemind = false
+                        val trigger = tomorrowMorningMillis()
+                        val code = ("postcall-remind" + info.number + trigger).hashCode()
                         val ok = CallReminders.schedule(
                             context, info.number,
                             context.getString(R.string.remind_me),
                             reminderBody(info),
-                            tomorrowMorningMillis(),
-                            ("postcall-remind" + info.number +
-                                tomorrowMorningMillis()).hashCode()
+                            trigger,
+                            code
                         )
+                        if (ok) {
+                            RecentActivityLog.recordReminder(
+                                context, info.number,
+                                info.name.ifBlank { info.number }, trigger,
+                                requestCode = code, body = reminderBody(info)
+                            )
+                        }
                         toastReminder(context, ok)
                         dismiss()
                     }) { Text(stringResource(R.string.remind_tomorrow)) }
@@ -529,7 +538,7 @@ private fun PostCallNotesDialog(info: PostCall.Info, onClose: () -> Unit) {
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(text = note.text, modifier = Modifier.weight(1f))
+                        LinkifiedText(text = note.text, modifier = Modifier.weight(1f))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -575,13 +584,21 @@ private fun reminderBody(info: PostCall.Info): String =
     }
 
 private fun remindInMinutes(context: Context, info: PostCall.Info, minutes: Int) {
+    val code = ("postcall-remind" + info.number + minutes).hashCode()
     val ok = CallReminders.scheduleInMinutes(
         context, info.number,
         context.getString(R.string.remind_me),
         reminderBody(info),
         minutes,
-        ("postcall-remind" + info.number + minutes).hashCode()
+        code
     )
+    if (ok) {
+        RecentActivityLog.recordReminder(
+            context, info.number, info.name.ifBlank { info.number },
+            System.currentTimeMillis() + minutes.coerceAtLeast(1) * 60_000L,
+            requestCode = code, body = reminderBody(info)
+        )
+    }
     toastReminder(context, ok)
 }
 
@@ -664,13 +681,23 @@ class PostCallReceiver : BroadcastReceiver() {
             ACTION_REMIND -> {
                 if (number.isNotBlank()) {
                     val info = last?.takeIf { it.number == number }
+                    val code = ("postcall-remind" + number + 15).hashCode()
+                    val body = info?.let { reminderBody(it) } ?: number
                     val ok = CallReminders.scheduleInMinutes(
                         context, number,
                         context.getString(R.string.remind_me),
-                        info?.let { reminderBody(it) } ?: number,
+                        body,
                         15,
-                        ("postcall-remind" + number + 15).hashCode()
+                        code
                     )
+                    if (ok) {
+                        RecentActivityLog.recordReminder(
+                            context, number,
+                            info?.name?.ifBlank { number } ?: number,
+                            System.currentTimeMillis() + 15 * 60_000L,
+                            requestCode = code, body = body
+                        )
+                    }
                     toastReminder(context, ok)
                 }
                 dismiss(context)

@@ -70,6 +70,25 @@ object Phones {
 
     fun isUssd(s: String): Boolean = ussdCode(s) != null
 
+    /** Hidden service code (*#*#4636#*#*): only the system dialer can run it;
+     *  sendUssdRequest rejects it, so callers hand it off instead. */
+    fun isServiceCode(s: String): Boolean =
+        ussdCode(s)?.startsWith("*#*#") == true
+
+    /** A USSD menu reply, normalised (Arabic digits, spaces), or null. */
+    fun ussdReply(s: String): String? {
+        val t = buildString(s.length) {
+            for (c in s.trim()) when {
+                c == ' ' || c == '\u00A0' -> Unit
+                c in '\u0660'..'\u0669' -> append('0' + (c - '\u0660'))
+                c in '\u06F0'..'\u06F9' -> append('0' + (c - '\u06F0'))
+                else -> append(c)
+            }
+        }
+        return t.takeIf { it.isNotEmpty() && it.length <= 32 &&
+            it.all { ch -> ch in '0'..'9' || ch == '*' || ch == '#' || ch == '+' } }
+    }
+
     /**
      * True for anything that is meant to be a code rather than a number,
      * complete or not. Callers use this to refuse voice-dialling a half-typed

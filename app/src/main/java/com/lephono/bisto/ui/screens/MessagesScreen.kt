@@ -58,11 +58,14 @@ import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.SmsThread
 import com.lephono.bisto.data.ConversationMeta
+import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.GroupSourceBadge
+import com.lephono.bisto.ui.LinkifiedText
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,6 +95,8 @@ fun MessagesScreen(
     val threads = model.threads.collectAsState().value
     val contacts = model.contacts.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
+    // 1.9: groups hidden in Settings stay out of here too.
+    val visibleMyGroups = GroupPrefs.visible(context, myGroups)
     val membership = model.myMembership.collectAsState().value
     val meta = remember(metaTick, threads) { ConversationMeta.all(context) }
     fun metaOf(t: SmsThread) = meta[t.threadId] ?: ConversationMeta.Meta()
@@ -196,7 +201,7 @@ fun MessagesScreen(
         }
 
         if (groupsTab && openGroup == null) {
-            val gridGroups = myGroups
+            val gridGroups = visibleMyGroups
             if (gridGroups.isEmpty()) {
                 EmptyState(
                     title = stringResource(R.string.no_groups_yet),
@@ -221,6 +226,7 @@ fun MessagesScreen(
                             title = g.title,
                             count = count,
                             image = g.image,
+                            group = g,
                             onClick = { openGroup = g }
                         )
                     }
@@ -419,14 +425,14 @@ fun MessagesScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else if (myGroups.isEmpty()) {
+                    } else if (visibleMyGroups.isEmpty()) {
                         Text(
                             stringResource(R.string.no_groups_yet),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        myGroups.forEach { g ->
+                        visibleMyGroups.forEach { g ->
                             val keys = membership[g.id] ?: emptySet()
                             val inside = keys.contains(c.lookupKey)
                             TextButton(onClick = {
@@ -677,6 +683,7 @@ private fun MsgFolderCard(
     title: String,
     count: Int,
     image: String?,
+    group: Group? = null,
     onClick: () -> Unit
 ) {
     androidx.compose.material3.Card(
@@ -722,6 +729,10 @@ private fun MsgFolderCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (group != null) {
+                Spacer(Modifier.size(6.dp))
+                GroupSourceBadge(group)
+            }
         }
     }
 }
@@ -802,6 +813,7 @@ fun ThreadScreen(
     var draft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var metaTick by remember { mutableStateOf(0) }
+    var showColourPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val meta = remember(metaTick, threadId) { ConversationMeta.get(context, threadId) }
     val shape = remember(metaTick) { ConversationMeta.bubbleShape(context) }
@@ -810,6 +822,24 @@ fun ThreadScreen(
     LaunchedEffect(threadId) {
         messages = model.messages(threadId)
         model.markThreadRead(threadId)
+    }
+
+    if (showColourPicker) {
+        AlertDialog(
+            onDismissRequest = { showColourPicker = false },
+            title = { Text(stringResource(R.string.m18_conversation_colour)) },
+            text = {
+                ColourSwatches(selected = meta.colorArgb) { colour ->
+                    ConversationMeta.setColor(context, threadId, colour, address)
+                    metaTick++
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showColourPicker = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
     }
 
     Column(
@@ -846,6 +876,12 @@ fun ThreadScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            FilterChip(
+                selected = meta.colorArgb != 0,
+                onClick = { showColourPicker = true },
+                label = { Text(stringResource(R.string.m18_conversation_colour)) }
+            )
+            Spacer(Modifier.size(6.dp))
             FilterChip(
                 selected = meta.pinned,
                 onClick = {
@@ -900,10 +936,12 @@ fun ThreadScreen(
                                 .background(bg, bubbleShape(shape, mine))
                                 .padding(horizontal = 14.dp, vertical = 9.dp)
                         ) {
-                            Text(
+                            LinkifiedText(
                                 text = m.body,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = fg
+                                color = fg,
+                                linkColor = if (mine) fg
+                                else MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = Format.time(m.date),

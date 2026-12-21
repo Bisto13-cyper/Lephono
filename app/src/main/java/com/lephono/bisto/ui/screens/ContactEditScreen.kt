@@ -1,6 +1,7 @@
 package com.lephono.bisto.ui.screens
 
 import android.provider.ContactsContract
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -43,6 +44,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -52,11 +55,20 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.data.ContactMeta
+import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.ContactReminders
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.PhotoLoader
+import com.lephono.bisto.ui.BirthdayField
 import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.DiscardChangesDialog
+import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
+import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
+import com.lephono.bisto.ui.TagSelector
+import com.lephono.bisto.ui.TypeChipsRow
 import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.groupSourceLabel
 import com.lephono.bisto.ui.SectionCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,24 +134,52 @@ fun ContactEditScreen(
     var ringtoneTitle by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 1.9 tags: existing definitions plus any invented inline, staged until Save.
+    var allTags by remember { mutableStateOf(ContactTags.all(context)) }
+    var selectedTagIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmingDiscard by remember { mutableStateOf(false) }
+    // Inline rows: Add appends a blank editable row and focuses it.
+    var focusPhoneIndex by remember { mutableStateOf(-1) }
+    var focusEmailIndex by remember { mutableStateOf(-1) }
+    var focusFieldIndex by remember { mutableStateOf(-1) }
 
-    val myGroups = model.myGroups.collectAsState().value
-    val systemGroups = model.systemGroups.collectAsState().value
+    // 1.9: groups hidden in Settings are not offered here either.
+    val myGroups = GroupPrefs.visible(
+        context, model.myGroups.collectAsState().value
+    )
+    val systemGroups = GroupPrefs.visible(
+        context, model.systemGroups.collectAsState().value
+    )
     val lines = model.lines.collectAsState().value
 
     LaunchedEffect(Unit) {
         accounts = withContext(Dispatchers.IO) { ContactsWriter.accounts(context) }
     }
 
+    // OpenDocument (not GetContent) so a persistable read grant can be taken:
+    // the picked URI stays readable for the staged preview, and the JPEG is
+    // decoded immediately while the grant is unquestionably alive. The photo
+    // itself is only staged here; nothing is written until Save.
     val photoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (t: Throwable) {
+            }
             scope.launch {
                 val jpeg = PhotoLoader.toJpeg(context, uri)
                 if (jpeg != null) {
                     photoJpeg = jpeg
                     photoUri = uri.toString()
+                } else {
+                    android.widget.Toast.makeText(
+                        context, R.string.c19_photo_pick_failed,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
@@ -172,6 +212,22 @@ fun ContactEditScreen(
             phones.any { it.number.isNotBlank() } ||
             emails.any { it.address.isNotBlank() }
         )
+
+    // Staged editing: every field above is local state, so dirty is simply
+    // "differs from the blank form". Back asks before discarding.
+    val fingerprint = listOf(
+        givenName, middleName, familyName, nickname, phones.toString(),
+        emails.toString(), photoJpeg?.contentHashCode().toString(), birthday,
+        website, company, jobTitle, address, note, starred.toString(),
+        colour.toString(), ringMode.toString(), lineSubId.toString(),
+        myGroupIds.toString(), systemGroupIds.toString(),
+        chosenAccount.toString(), customFields.toString(),
+        hiddenContact.toString(), birthdayReminder.toString(),
+        ringtoneUri ?: "", selectedTagIds.toString()
+    ).joinToString("|")
+    val initialFingerprint = remember { fingerprint }
+    val dirty = fingerprint != initialFingerprint
+    BackHandler(enabled = dirty && !saving) { confirmingDiscard = true }
 
     val save: () -> Unit = {
                     saving = true
@@ -206,6 +262,14 @@ fun ContactEditScreen(
                         } else {
                             val lookupKey = created.lookupKey
                             if (lookupKey != null) {
+                                // Tags (including any created inline) are only
+                                // persisted now, at Save.
+                                ContactTags.setFor(
+                                    context, lookupKey,
+                                    ContactTags.resolveStaged(
+                                        context, selectedTagIds
+                                    )
+                                )
                                 for (groupId in myGroupIds) {
                                     model.setMember(groupId, lookupKey, true)
                                 }
@@ -270,6 +334,10 @@ fun ContactEditScreen(
                             }
                             model.refreshContacts()
                             model.refreshLocal()
+                            android.widget.Toast.makeText(
+                                context, R.string.saved,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                             onDone()
                         }
                     }
@@ -287,14 +355,24 @@ fun ContactEditScreen(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onDone) {
+            IconButton(onClick = {
+                if (dirty && !saving) confirmingDiscard = true else onDone()
+            }) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
-            Text(
-                stringResource(R.string.add_contact),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f)
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.add_contact),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (dirty) {
+                    Text(
+                        stringResource(R.string.c19_unsaved),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             TextButton(enabled = canSave, onClick = save) {
                 Text(stringResource(R.string.save))
             }
@@ -305,7 +383,7 @@ fun ContactEditScreen(
             Modifier.fillMaxWidth().padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(Modifier.clickable { photoLauncher.launch("image/*") }) {
+            Box(Modifier.clickable { photoLauncher.launch(arrayOf("image/*")) }) {
                 PhotoAvatar(
                     photoUri = photoUri,
                     initials = initialsOf(displayName),
@@ -314,7 +392,7 @@ fun ContactEditScreen(
                 )
             }
             Row {
-                TextButton(onClick = { photoLauncher.launch("image/*") }) {
+                TextButton(onClick = { photoLauncher.launch(arrayOf("image/*")) }) {
                     Text(
                         stringResource(
                             if (photoJpeg == null) R.string.add_photo
@@ -343,6 +421,18 @@ fun ContactEditScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val phoneFocus = remember(phones.size) {
+                List(phones.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusPhoneIndex, phones.size) {
+                if (focusPhoneIndex in phoneFocus.indices) {
+                    try {
+                        phoneFocus[focusPhoneIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusPhoneIndex = -1
+                }
+            }
             phones.forEachIndexed { index, phone ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -355,6 +445,7 @@ fun ContactEditScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.weight(1f)
+                            .focusRequester(phoneFocus[index])
                     )
                     if (phones.size > 1) {
                         IconButton(onClick = {
@@ -364,8 +455,8 @@ fun ContactEditScreen(
                         }
                     }
                 }
-                TypeChips(
-                    options = PHONE_TYPES,
+                TypeChipsRow(
+                    options = PHONE_TYPE_OPTIONS,
                     selected = phone.type,
                     onSelect = { type ->
                         phones = phones.toMutableList()
@@ -383,7 +474,10 @@ fun ContactEditScreen(
                     )
                 }
             }
-            TextButton(onClick = { phones = phones + ContactsWriter.PhoneEntry("") }) {
+            TextButton(onClick = {
+                phones = phones + ContactsWriter.PhoneEntry("")
+                focusPhoneIndex = phones.lastIndex
+            }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_number))
@@ -396,6 +490,18 @@ fun ContactEditScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val emailFocus = remember(emails.size) {
+                List(emails.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusEmailIndex, emails.size) {
+                if (focusEmailIndex in emailFocus.indices) {
+                    try {
+                        emailFocus[focusEmailIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusEmailIndex = -1
+                }
+            }
             emails.forEachIndexed { index, email ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -408,6 +514,7 @@ fun ContactEditScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.weight(1f)
+                            .focusRequester(emailFocus[index])
                     )
                     if (emails.size > 1) {
                         IconButton(onClick = {
@@ -417,8 +524,8 @@ fun ContactEditScreen(
                         }
                     }
                 }
-                TypeChips(
-                    options = EMAIL_TYPES,
+                TypeChipsRow(
+                    options = EMAIL_TYPE_OPTIONS,
                     selected = email.type,
                     onSelect = { type ->
                         emails = emails.toMutableList()
@@ -436,7 +543,10 @@ fun ContactEditScreen(
                     )
                 }
             }
-            TextButton(onClick = { emails = emails + ContactsWriter.EmailEntry("") }) {
+            TextButton(onClick = {
+                emails = emails + ContactsWriter.EmailEntry("")
+                focusEmailIndex = emails.lastIndex
+            }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_email))
@@ -444,7 +554,12 @@ fun ContactEditScreen(
         }
 
         SectionCard {
-            Field(birthday, { birthday = it }, stringResource(R.string.birthday) + " (YYYY-MM-DD)")
+            BirthdayField(
+                birthday = birthday,
+                onBirthdayChange = { birthday = it },
+                reminder = birthdayReminder,
+                onReminderChange = { birthdayReminder = it }
+            )
             Field(website, { website = it }, stringResource(R.string.links))
             Field(company, { company = it }, stringResource(R.string.company))
             Field(jobTitle, { jobTitle = it }, stringResource(R.string.job_title))
@@ -504,7 +619,9 @@ fun ContactEditScreen(
                                     systemGroupIds + g.id
                                 }
                             },
-                            label = { Text(g.title) }
+                            label = {
+                                Text(g.title + " · " + groupSourceLabel(g))
+                            }
                         )
                     }
                 }
@@ -598,6 +715,18 @@ fun ContactEditScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val fieldFocus = remember(customFields.size) {
+                List(customFields.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusFieldIndex, customFields.size) {
+                if (focusFieldIndex in fieldFocus.indices) {
+                    try {
+                        fieldFocus[focusFieldIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusFieldIndex = -1
+                }
+            }
             customFields.forEachIndexed { index, field ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -609,6 +738,7 @@ fun ContactEditScreen(
                         label = { Text(stringResource(R.string.c18_field_label)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                            .focusRequester(fieldFocus[index])
                     )
                     Spacer(Modifier.size(8.dp))
                     OutlinedTextField(
@@ -636,24 +766,11 @@ fun ContactEditScreen(
             }
             TextButton(onClick = {
                 customFields = customFields + ContactMeta.CustomField("", "")
+                focusFieldIndex = customFields.lastIndex
             }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_field))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.c18_birthday_reminder),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = birthdayReminder,
-                    onCheckedChange = { birthdayReminder = it }
-                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -712,6 +829,37 @@ fun ContactEditScreen(
                     }) { Text(stringResource(R.string.c18_clear_ringtone)) }
                 }
             }
+        }
+
+        SectionCard {
+            TagSelector(
+                tags = allTags,
+                selectedIds = selectedTagIds,
+                onToggle = { id ->
+                    selectedTagIds = if (id in selectedTagIds) {
+                        selectedTagIds - id
+                    } else {
+                        selectedTagIds + id
+                    }
+                },
+                onAddNewTag = { name ->
+                    val existing = allTags.firstOrNull {
+                        it.name.equals(name, ignoreCase = true)
+                    }
+                    if (existing != null) {
+                        selectedTagIds = selectedTagIds + existing.id
+                    } else {
+                        val staged = ContactTags.Tag(
+                            ContactTags.STAGED_PREFIX + name, name,
+                            ContactTags.PALETTE[
+                                Math.floorMod(name.hashCode(), ContactTags.PALETTE.size)
+                            ]
+                        )
+                        allTags = allTags + staged
+                        selectedTagIds = selectedTagIds + staged.id
+                    }
+                }
+            )
         }
 
         SectionCard {
@@ -785,6 +933,15 @@ fun ContactEditScreen(
         }
         Spacer(Modifier.size(24.dp))
     }
+
+    DiscardChangesDialog(
+        show = confirmingDiscard,
+        onDiscard = {
+            confirmingDiscard = false
+            onDone()
+        },
+        onKeepEditing = { confirmingDiscard = false }
+    )
 }
 
 @Composable
@@ -798,28 +955,6 @@ private fun Field(value: String, onChange: (String) -> Unit, label: String) {
     )
 }
 
-@Composable
-private fun TypeChips(
-    options: List<Pair<Int, Int>>,
-    selected: Int,
-    onSelect: (Int) -> Unit
-) {
-    Row(
-        Modifier
-            .horizontalScroll(rememberScrollState())
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        options.forEach { (type, label) ->
-            FilterChip(
-                selected = selected == type,
-                onClick = { onSelect(type) },
-                label = { Text(stringResource(label)) }
-            )
-        }
-    }
-}
-
 private fun initialsOf(name: String): String {
     val parts = name.trim().split(" ").filter { it.isNotEmpty() }
     return when {
@@ -828,19 +963,3 @@ private fun initialsOf(name: String): String {
         else -> parts[0].take(1) + parts[1].take(1)
     }
 }
-
-private val PHONE_TYPES = listOf(
-    ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE to R.string.type_mobile,
-    ContactsContract.CommonDataKinds.Phone.TYPE_HOME to R.string.type_home,
-    ContactsContract.CommonDataKinds.Phone.TYPE_WORK to R.string.type_work,
-    ContactsContract.CommonDataKinds.Phone.TYPE_MAIN to R.string.type_main,
-    ContactsContract.CommonDataKinds.Phone.TYPE_FAX_WORK to R.string.type_fax,
-    ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM to R.string.type_custom
-)
-
-private val EMAIL_TYPES = listOf(
-    ContactsContract.CommonDataKinds.Email.TYPE_HOME to R.string.type_home,
-    ContactsContract.CommonDataKinds.Email.TYPE_WORK to R.string.type_work,
-    ContactsContract.CommonDataKinds.Email.TYPE_MOBILE to R.string.type_mobile,
-    ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM to R.string.type_custom
-)

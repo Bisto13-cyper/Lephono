@@ -1,16 +1,13 @@
 package com.lephono.bisto.ui.screens
 
-import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.ContactsContract
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,18 +15,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -45,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,33 +57,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactStyle
-import com.lephono.bisto.core.PhoneRow
+import com.lephono.bisto.core.Links
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactExtras
 import com.lephono.bisto.data.ContactMeta
+import com.lephono.bisto.data.ContactPhotoOverrides
 import com.lephono.bisto.data.ContactReminders
+import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.platform.Share
+import com.lephono.bisto.ui.BirthdayField
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.ContactQrDialog
-import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.DiscardChangesDialog
+import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.LinkifiedText
+import com.lephono.bisto.ui.ReminderPickerDialog
+import com.lephono.bisto.ui.groupSourceLabel
+import com.lephono.bisto.ui.openLink
+import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
+import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.SectionCard
+import com.lephono.bisto.ui.TagChips
+import com.lephono.bisto.ui.TagSelector
+import com.lephono.bisto.ui.TypeChipsRow
 import com.lephono.bisto.ui.localizeDigits
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Detail entry point. Related contacts navigate by pushing onto a small stack
@@ -105,6 +129,61 @@ fun ContactDetailScreen(
     )
 }
 
+private data class PhoneDraft(
+    val id: Long, val number: String, val type: Int, val label: String
+)
+
+private data class EmailDraft(
+    val id: Long, val address: String, val type: Int, val label: String
+)
+
+private data class FieldDraft(val id: Long, val label: String, val value: String)
+
+private data class LinkDraft(val id: Long, val url: String)
+
+/**
+ * Everything the staged editor can change, in comparable form. Dirty is
+ * simply "current snapshot != baseline snapshot"; the baseline only moves
+ * when a save succeeds (or when a still-untouched segment finishes loading).
+ */
+private data class EditorSnapshot(
+    val name: String,
+    val phones: List<Triple<String, Int, String>>,
+    val emails: List<Triple<String, Int, String>>,
+    val customFields: List<Pair<String, String>>,
+    val relations: List<ContactMeta.Relation>,
+    val customReminders: List<ContactMeta.Reminder>,
+    val hidden: Boolean,
+    val ringtoneUri: String?,
+    val ringtoneTitle: String?,
+    val tagIds: Set<String>,
+    val myGroupIds: Set<Long>,
+    val stagedNewGroups: List<String>,
+    val systemGroupIds: Set<Long>,
+    val colour: Int,
+    val ringMode: Int,
+    val lineSubId: Int,
+    val note: String,
+    val birthday: String,
+    val birthdayReminder: Boolean,
+    val websites: List<String>,
+    val photoHash: Int,
+    val photoRemoved: Boolean,
+    val callBgPath: String?
+)
+
+/**
+ * Contact detail + staged editor (1.9).
+ *
+ * Nothing here is written as the owner types: name, numbers, emails, links,
+ * custom fields, birthday + reminder, photo, tags, groups, relations,
+ * reminders, ringtone, hidden, colour/ring/line/note and the call background
+ * all live in local state until Save is pressed. Add buttons append a new
+ * inline editable row (never a popup) with its label chips underneath.
+ * Leaving with unsaved changes asks first; a successful save confirms with
+ * a Saved toast. A photo the contact's account refuses is kept as a
+ * Lephono-local override, so the save still succeeds.
+ */
 @Composable
 private fun ContactDetailContent(
     model: AppModel,
@@ -115,112 +194,270 @@ private fun ContactDetailContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val style = model.styleFor(contact.lookupKey)
-    var colour by remember(contact.lookupKey) { mutableStateOf(style.colour) }
-    var ringMode by remember(contact.lookupKey) { mutableStateOf(style.ringMode) }
-    var lineSubId by remember(contact.lookupKey) { mutableStateOf(style.lineSubId) }
-    var note by remember(contact.lookupKey) { mutableStateOf(style.note) }
-    var newGroup by remember { mutableStateOf(false) }
-    var groupName by remember { mutableStateOf("") }
-    var renaming by remember { mutableStateOf(false) }
-    var newName by remember(contact.id) { mutableStateOf(contact.name) }
-    var addingNumber by remember { mutableStateOf(false) }
-    var numberDraft by remember { mutableStateOf("") }
-    var addingLink by remember { mutableStateOf(false) }
-    var linkDraft by remember { mutableStateOf("") }
-    var editingBirthday by remember { mutableStateOf(false) }
-    var birthdayDraft by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(false) }
-    var showQr by remember { mutableStateOf(false) }
-    var extras by remember(contact.id) { mutableStateOf(ContactExtras.Extras(null, emptyList())) }
-    // 1.8 app-private meta: custom fields, relations, reminders, hidden, ringtone.
-    var meta by remember(contact.lookupKey) {
-        mutableStateOf(ContactMeta.load(context, contact.lookupKey))
+    val lookupKey = contact.lookupKey
+
+    // ---- Saved state (what is on disk / in the provider right now) ----
+    var metaSaved by remember(lookupKey) {
+        mutableStateOf(ContactMeta.load(context, lookupKey))
+    }
+    var extras by remember(contact.id) {
+        mutableStateOf(ContactExtras.Extras(null, emptyList()))
     }
     var history by remember(contact.id) {
         mutableStateOf<List<ContactExtras.HistoryItem>>(emptyList())
     }
-    var addingEmail by remember { mutableStateOf(false) }
-    var emailDraft by remember { mutableStateOf("") }
-    var fieldIndex by remember { mutableStateOf(-2) } // -2 closed, -1 new, else edit index
-    var fieldLabel by remember { mutableStateOf("") }
-    var fieldValue by remember { mutableStateOf("") }
+    var savedReminders by remember(lookupKey) { mutableStateOf(metaSaved.reminders) }
+    var localBirthday by remember(lookupKey) {
+        mutableStateOf(metaSaved.localBirthday)
+    }
+
+    // ---- Staged editor state ----
+    var name by remember(lookupKey) { mutableStateOf(contact.name) }
+    var phoneRows by remember(lookupKey) {
+        mutableStateOf(contact.numbers.mapIndexed { i, row ->
+            PhoneDraft(i.toLong(), row.number, row.type, row.label)
+        })
+    }
+    var emailRows by remember(lookupKey) {
+        mutableStateOf(contact.emails.mapIndexed { i, row ->
+            EmailDraft(i.toLong(), row.address, row.type, row.label)
+        })
+    }
+    var customFields by remember(lookupKey) {
+        mutableStateOf(metaSaved.customFields.mapIndexed { i, field ->
+            FieldDraft(i.toLong(), field.label, field.value)
+        })
+    }
+    var relations by remember(lookupKey) { mutableStateOf(metaSaved.relations) }
+    var customReminders by remember(lookupKey) {
+        mutableStateOf(
+            metaSaved.reminders.filter {
+                it.kind == ContactMeta.Reminder.KIND_CUSTOM
+            }
+        )
+    }
+    var birthdayReminder by remember(lookupKey) {
+        mutableStateOf(
+            metaSaved.reminders.any {
+                it.kind == ContactMeta.Reminder.KIND_BIRTHDAY
+            }
+        )
+    }
+    var birthday by remember(lookupKey) {
+        mutableStateOf(metaSaved.localBirthday ?: "")
+    }
+    var birthdayTouched by remember(lookupKey) { mutableStateOf(false) }
+    var linkRows by remember(lookupKey) { mutableStateOf<List<LinkDraft>>(emptyList()) }
+    var websitesTouched by remember(lookupKey) { mutableStateOf(false) }
+    var hidden by remember(lookupKey) { mutableStateOf(metaSaved.hidden) }
+    var ringtoneUri by remember(lookupKey) {
+        mutableStateOf(metaSaved.ringtoneUri ?: contact.customRingtone)
+    }
+    var ringtoneTitle by remember(lookupKey) {
+        mutableStateOf(metaSaved.ringtoneTitle)
+    }
+    var allTags by remember(lookupKey) { mutableStateOf(ContactTags.all(context)) }
+    var selectedTagIds by remember(lookupKey) {
+        mutableStateOf(ContactTags.idsFor(context, lookupKey))
+    }
+    var myGroupIds by remember(lookupKey) { mutableStateOf<Set<Long>>(emptySet()) }
+    var stagedNewGroups by remember(lookupKey) {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    var groupsTouched by remember(lookupKey) { mutableStateOf(false) }
+    var systemGroupIds by remember(lookupKey) {
+        mutableStateOf(contact.groupIds.toSet())
+    }
+    val initialStyle = model.styleFor(lookupKey)
+    var colour by remember(lookupKey) { mutableStateOf(initialStyle.colour) }
+    var ringMode by remember(lookupKey) { mutableStateOf(initialStyle.ringMode) }
+    var lineSubId by remember(lookupKey) { mutableStateOf(initialStyle.lineSubId) }
+    var note by remember(lookupKey) { mutableStateOf(initialStyle.note) }
+    var styleTouched by remember(lookupKey) { mutableStateOf(false) }
+    var photoJpeg by remember(lookupKey) { mutableStateOf<ByteArray?>(null) }
+    var photoPreviewUri by remember(lookupKey) { mutableStateOf<String?>(null) }
+    var photoRemoved by remember(lookupKey) { mutableStateOf(false) }
+    var callBgPath by remember(lookupKey) {
+        mutableStateOf(CallScreenPrefs.contactBackgroundPath(context, lookupKey))
+    }
+
+    var saving by remember { mutableStateOf(false) }
+    var savedFlash by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    var confirmingDiscard by remember { mutableStateOf(false) }
+    var pendingExit by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showQr by remember { mutableStateOf(false) }
+    var newGroup by remember { mutableStateOf(false) }
+    var groupName by remember { mutableStateOf("") }
     var addingRelation by remember { mutableStateOf(false) }
     var relationQuery by remember { mutableStateOf("") }
     var relationKind by remember { mutableStateOf(ContactMeta.Relation.FAMILY) }
     var relationLabel by remember { mutableStateOf("") }
     var addingReminder by remember { mutableStateOf(false) }
-    var reminderTitle by remember { mutableStateOf("") }
-    var reminderDate by remember { mutableStateOf("") }
-    var reminderTime by remember { mutableStateOf("09:00") }
-    var reminderError by remember { mutableStateOf(false) }
-
-    fun saveMeta(next: ContactMeta.Meta) {
-        val stamped = next.copy(contactName = contact.name)
-        meta = stamped
-        ContactMeta.save(context, contact.lookupKey, stamped)
+    var editingReminder by remember {
+        mutableStateOf<ContactMeta.Reminder?>(null)
     }
+    var focusPhoneIndex by remember { mutableStateOf(-1) }
+    var focusEmailIndex by remember { mutableStateOf(-1) }
+    var focusFieldIndex by remember { mutableStateOf(-1) }
+    var focusLinkIndex by remember { mutableStateOf(-1) }
+    var nextRowId by remember { mutableLongStateOf(10_000L) }
+    fun rowId(): Long = nextRowId++
 
     val lines = model.lines.collectAsState().value
-    val myGroups = model.myGroups.collectAsState().value
+    // 1.9: groups hidden in Settings are not offered here either.
+    val myGroups = GroupPrefs.visible(
+        context, model.myGroups.collectAsState().value
+    )
+    val systemGroups = GroupPrefs.visible(
+        context, model.systemGroups.collectAsState().value
+    )
     val membership = model.myMembership.collectAsState().value
+    val styles = model.styles.collectAsState().value
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
     val blockedNow = model.blocked.collectAsState().value
     val allContacts = model.contacts.collectAsState().value
 
+    fun snapshot(): EditorSnapshot = EditorSnapshot(
+        name = name,
+        phones = phoneRows.map { Triple(it.number, it.type, it.label) },
+        emails = emailRows.map { Triple(it.address, it.type, it.label) },
+        customFields = customFields.map { it.label to it.value },
+        relations = relations,
+        customReminders = customReminders,
+        hidden = hidden,
+        ringtoneUri = ringtoneUri,
+        ringtoneTitle = ringtoneTitle,
+        tagIds = selectedTagIds,
+        myGroupIds = myGroupIds,
+        stagedNewGroups = stagedNewGroups,
+        systemGroupIds = systemGroupIds,
+        colour = colour,
+        ringMode = ringMode,
+        lineSubId = lineSubId,
+        note = note,
+        birthday = birthday,
+        birthdayReminder = birthdayReminder,
+        websites = linkRows.map { it.url },
+        photoHash = photoJpeg?.contentHashCode() ?: 0,
+        photoRemoved = photoRemoved,
+        callBgPath = callBgPath
+    )
+
+    var baseline by remember(lookupKey) { mutableStateOf(snapshot()) }
+    val current = snapshot()
+    val dirty = current != baseline
+    val canSave = dirty && !saving && (
+        name.isNotBlank() ||
+            phoneRows.any { it.number.isNotBlank() } ||
+            emailRows.any { it.address.isNotBlank() }
+        )
+
+    fun requestExit(action: () -> Unit) {
+        if (dirty && !saving) {
+            pendingExit = action
+            confirmingDiscard = true
+        } else {
+            action()
+        }
+    }
+    BackHandler(enabled = dirty && !saving) { requestExit(onBack) }
+
+    // Segments that load asynchronously sync into the staged state (and the
+    // baseline) only while the owner has not touched them.
     LaunchedEffect(contact.id) {
-        extras = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             ContactExtras.load(context, contact.id)
         }
-        birthdayDraft = extras.birthday ?: ""
-        meta = ContactMeta.load(context, contact.lookupKey)
-        history = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        extras = loaded
+        if (!birthdayTouched && localBirthday == null) {
+            birthday = loaded.birthday ?: ""
+            baseline = baseline.copy(birthday = birthday)
+        }
+        if (!websitesTouched) {
+            linkRows = loaded.websites.mapIndexed { i, url ->
+                LinkDraft(i.toLong(), url)
+            }
+            baseline = baseline.copy(websites = linkRows.map { it.url })
+        }
+        history = withContext(Dispatchers.IO) {
             ContactExtras.history(context, contact)
         }
     }
+    LaunchedEffect(membership) {
+        if (!groupsTouched) {
+            myGroupIds = membership
+                .filterValues { lookupKey in it }.keys.toSet()
+            baseline = baseline.copy(myGroupIds = myGroupIds)
+        }
+    }
+    LaunchedEffect(styles) {
+        if (!styleTouched) {
+            val style = styles[lookupKey]
+            if (style != null) {
+                colour = style.colour
+                ringMode = style.ringMode
+                lineSubId = style.lineSubId
+                note = style.note
+                baseline = baseline.copy(
+                    colour = colour, ringMode = ringMode,
+                    lineSubId = lineSubId, note = note
+                )
+            }
+        }
+    }
 
+    // Photo pick: OpenDocument for a persistable grant; decoded at once and
+    // staged as JPEG bytes. Nothing is written until Save.
     val photoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (t: Throwable) {
+            }
             scope.launch {
                 val jpeg = PhotoLoader.toJpeg(context, uri)
                 if (jpeg != null) {
-                    ContactExtras.setPhoto(context, contact.lookupKey, jpeg)
-                    model.refreshContacts()
+                    photoJpeg = jpeg
+                    photoPreviewUri = uri.toString()
+                    photoRemoved = false
+                } else {
+                    android.widget.Toast.makeText(
+                        context, R.string.c19_photo_pick_failed,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
     }
 
-    // Per-contact call-screen background (CallScreenPrefs, keyed by lookup key).
-    var callBgPath by remember(contact.lookupKey) {
-        mutableStateOf(CallScreenPrefs.contactBackgroundPath(context, contact.lookupKey))
-    }
-    var callBgPreview by remember(contact.lookupKey) {
+    var callBgPreview by remember(lookupKey) {
         mutableStateOf<android.graphics.Bitmap?>(null)
     }
     LaunchedEffect(callBgPath) {
         callBgPreview = if (callBgPath == null) {
             null
         } else {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 CallScreenPrefs.loadCenterCropBitmap(callBgPath, 720, 360)
             }
         }
     }
     val callBgLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val path = CallScreenPrefs.importBackground(
-                    context, uri, contactKey = contact.lookupKey
-                )
-                if (path != null) {
-                    callBgPath = path
-                    saved = true
+                // Copy into private storage now (the grant may not survive),
+                // but only point the contact at it on Save.
+                val path = withContext(Dispatchers.IO) {
+                    CallScreenPrefs.copyImageToPrivate(context, uri, "contact")
                 }
+                if (path != null) callBgPath = path
             }
         }
     }
@@ -231,7 +468,12 @@ private fun ContactDetailContent(
         if (uri != null) {
             scope.launch {
                 val text = com.lephono.bisto.data.VCard.build(
-                    contact, extras.birthday, extras.websites, meta.customFields, note
+                    contact, birthday.ifBlank { null },
+                    linkRows.map { it.url }.filter { it.isNotBlank() },
+                    customFields
+                        .filter { it.label.isNotBlank() && it.value.isNotBlank() }
+                        .map { ContactMeta.CustomField(it.label, it.value) },
+                    note
                 )
                 try {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -251,7 +493,8 @@ private fun ContactDetailContent(
             val uri = result.data?.getParcelableExtra<android.net.Uri>(
                 android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI
             )
-            val title = uri?.let {
+            ringtoneUri = uri?.toString()
+            ringtoneTitle = uri?.let {
                 try {
                     android.media.RingtoneManager.getRingtone(context, it)
                         ?.getTitle(context)
@@ -259,16 +502,222 @@ private fun ContactDetailContent(
                     null
                 }
             }
-            ContactsWriter.setCustomRingtone(context, contact.id, uri?.toString())
-            saveMeta(meta.copy(ringtoneUri = uri?.toString(), ringtoneTitle = title))
-            saved = true
-            model.refreshContacts()
         }
     }
+
+    // ---- The one and only write path ----
+    fun save() {
+        if (!canSave) return
+        saving = true
+        savedFlash = false
+        saveError = null
+        val staged = current
+        val base = baseline
+        scope.launch {
+            var partial = false
+            var photoLocal = false
+            var newLocalBirthday = localBirthday
+            val finalMyGroupIds = myGroupIds.toMutableSet()
+            var resolvedTagIds = selectedTagIds
+
+            withContext(Dispatchers.IO) {
+                if (staged.name.trim() != base.name.trim() &&
+                    staged.name.isNotBlank()
+                ) {
+                    if (!ContactsWriter.rename(context, lookupKey, staged.name)) {
+                        partial = true
+                    }
+                }
+                if (staged.phones != base.phones) {
+                    val ok = ContactsWriter.syncPhones(
+                        context, lookupKey,
+                        phoneRows.map {
+                            ContactsWriter.PhoneEntry(it.number, it.type, it.label)
+                        }
+                    )
+                    if (!ok) partial = true
+                }
+                if (staged.emails != base.emails) {
+                    val ok = ContactsWriter.syncEmails(
+                        context, lookupKey,
+                        emailRows.map {
+                            ContactsWriter.EmailEntry(it.address, it.type, it.label)
+                        }
+                    )
+                    if (!ok) partial = true
+                }
+                if (staged.websites != base.websites) {
+                    if (!ContactsWriter.syncWebsites(
+                            context, lookupKey, staged.websites
+                        )
+                    ) {
+                        partial = true
+                    }
+                }
+                if (staged.birthday != base.birthday || newLocalBirthday != null) {
+                    newLocalBirthday = if (
+                        ContactExtras.setBirthday(context, lookupKey, staged.birthday)
+                    ) {
+                        null
+                    } else {
+                        // Account refused: keep it Lephono-local so it sticks.
+                        staged.birthday
+                    }
+                }
+                val jpeg = photoJpeg
+                if (jpeg != null) {
+                    if (ContactExtras.setPhoto(context, lookupKey, jpeg)) {
+                        ContactPhotoOverrides.clear(context, lookupKey)
+                    } else if (
+                        ContactPhotoOverrides.store(context, lookupKey, jpeg) != null
+                    ) {
+                        photoLocal = true
+                    } else {
+                        partial = true
+                    }
+                    PhotoLoader.invalidate(contact.photoUri)
+                } else if (staged.photoRemoved && !base.photoRemoved) {
+                    if (ContactExtras.clearPhoto(context, lookupKey)) {
+                        ContactPhotoOverrides.clear(context, lookupKey)
+                    } else {
+                        ContactPhotoOverrides.hide(context, lookupKey)
+                        photoLocal = true
+                    }
+                    PhotoLoader.invalidate(contact.photoUri)
+                }
+                resolvedTagIds = ContactTags.resolveStaged(context, selectedTagIds)
+                ContactTags.setFor(context, lookupKey, resolvedTagIds)
+                if (staged.systemGroupIds != base.systemGroupIds) {
+                    if (!ContactsWriter.setSystemGroups(
+                            context, lookupKey, staged.systemGroupIds
+                        )
+                    ) {
+                        partial = true
+                    }
+                }
+                if (staged.ringtoneUri != base.ringtoneUri) {
+                    ContactsWriter.setCustomRingtone(
+                        context, contact.id, staged.ringtoneUri
+                    )
+                }
+                if (staged.callBgPath != base.callBgPath) {
+                    if (staged.callBgPath == null) {
+                        CallScreenPrefs.removeContactBackground(context, lookupKey)
+                    } else {
+                        CallScreenPrefs.setContactBackgroundPath(
+                            context, lookupKey, staged.callBgPath
+                        )
+                    }
+                }
+            }
+
+            // Groups invented while editing are created only now.
+            for (title in staged.stagedNewGroups) {
+                val id = model.addGroupNow(title)
+                if (id > 0) finalMyGroupIds.add(id)
+            }
+            for (groupId in finalMyGroupIds - base.myGroupIds) {
+                model.setMemberNow(groupId, lookupKey, true)
+            }
+            for (groupId in base.myGroupIds - finalMyGroupIds) {
+                model.setMemberNow(groupId, lookupKey, false)
+            }
+            model.saveStyleNow(
+                ContactStyle(lookupKey, colour, ringMode, lineSubId, note)
+            )
+
+            val reminders = ArrayList<ContactMeta.Reminder>()
+            reminders.addAll(customReminders)
+            if (birthdayReminder && birthday.isNotBlank()) {
+                ContactMeta.nextBirthdayMillis(birthday.trim())?.let { next ->
+                    val existingId = savedReminders.firstOrNull {
+                        it.kind == ContactMeta.Reminder.KIND_BIRTHDAY
+                    }?.id ?: System.currentTimeMillis()
+                    reminders.add(
+                        ContactMeta.Reminder(
+                            id = existingId,
+                            title = context.getString(
+                                R.string.c18_birthday_today, name
+                            ),
+                            triggerAt = next,
+                            kind = ContactMeta.Reminder.KIND_BIRTHDAY,
+                            birthday = birthday.trim()
+                        )
+                    )
+                }
+            }
+            val newMeta = ContactMeta.Meta(
+                hidden = hidden,
+                customFields = customFields
+                    .filter { it.label.isNotBlank() && it.value.isNotBlank() }
+                    .map {
+                        ContactMeta.CustomField(it.label.trim(), it.value.trim())
+                    },
+                relations = relations,
+                reminders = reminders,
+                ringtoneUri = ringtoneUri,
+                ringtoneTitle = ringtoneTitle,
+                contactName = name,
+                localBirthday = newLocalBirthday
+            )
+            withContext(Dispatchers.IO) {
+                ContactMeta.save(context, lookupKey, newMeta)
+                savedReminders.forEach {
+                    ContactReminders.cancel(context, lookupKey, it)
+                }
+                reminders.forEach {
+                    ContactReminders.schedule(context, lookupKey, name, it)
+                }
+            }
+            metaSaved = newMeta
+            savedReminders = reminders
+            localBirthday = newLocalBirthday
+            selectedTagIds = resolvedTagIds
+            allTags = ContactTags.all(context)
+            myGroupIds = finalMyGroupIds
+            stagedNewGroups = emptyList()
+            groupsTouched = true
+            model.refreshContacts()
+            model.refreshLocal()
+            extras = withContext(Dispatchers.IO) {
+                ContactExtras.load(context, contact.id)
+            }
+            saving = false
+            if (partial) {
+                // Local parts are saved; provider parts can be retried with
+                // another Save press, so the baseline stays put.
+                saveError = context.getString(R.string.c19_save_partial)
+                android.widget.Toast.makeText(
+                    context, R.string.c19_save_partial,
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            } else {
+                baseline = snapshot()
+                savedFlash = true
+                android.widget.Toast.makeText(
+                    context,
+                    if (photoLocal) R.string.c19_photo_saved_local
+                    else R.string.saved,
+                    if (photoLocal) android.widget.Toast.LENGTH_LONG
+                    else android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    val nameFocus = remember { FocusRequester() }
+    val displayPhotoUri = when {
+        photoRemoved -> null
+        photoPreviewUri != null -> photoPreviewUri
+        else -> contact.photoUri
+    }
+    val primaryNumber = phoneRows.firstOrNull { it.number.isNotBlank() }?.number
+    val selectedTags = allTags.filter { it.id in selectedTagIds }
 
     Column(
         Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
     ) {
         Row(
@@ -277,10 +726,31 @@ private fun ContactDetailContent(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+            IconButton(onClick = { requestExit(onBack) }) {
+                Icon(
+                    Icons.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back)
+                )
             }
-            Text(stringResource(R.string.contact_detail), style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.contact_detail),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (dirty) {
+                    Text(
+                        stringResource(R.string.c19_unsaved),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            TextButton(enabled = canSave, onClick = { save() }) {
+                Text(
+                    if (saving) stringResource(R.string.saving)
+                    else stringResource(R.string.save)
+                )
+            }
         }
 
         Box(
@@ -293,27 +763,55 @@ private fun ContactDetailContent(
                 Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(Modifier.clickable { photoLauncher.launch("image/*") }) {
+                Box(Modifier.clickable {
+                    photoLauncher.launch(arrayOf("image/*"))
+                }) {
                     PhotoAvatar(
-                        photoUri = contact.photoUri,
+                        photoUri = displayPhotoUri,
                         initials = contact.initials,
-                        colour = ContactColours[Math.floorMod(colour, ContactColours.size)],
+                        colour = ContactColours[
+                            Math.floorMod(colour, ContactColours.size)
+                        ],
                         size = 116
                     )
                 }
-                Spacer(Modifier.size(12.dp))
+                Row {
+                    TextButton(onClick = {
+                        photoLauncher.launch(arrayOf("image/*"))
+                    }) {
+                        Text(
+                            stringResource(
+                                if (displayPhotoUri == null) R.string.add_photo
+                                else R.string.change_photo
+                            )
+                        )
+                    }
+                    if (displayPhotoUri != null) {
+                        TextButton(onClick = {
+                            photoJpeg = null
+                            photoPreviewUri = null
+                            photoRemoved = true
+                        }) {
+                            Text(stringResource(R.string.remove_photo))
+                        }
+                    }
+                }
                 Text(
-                    contact.name,
+                    name.ifBlank { contact.name },
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
-                contact.primary?.let {
+                primaryNumber?.let {
                     Text(
-                        localizeDigits(Phones.format(it.number), arabicDigits),
+                        localizeDigits(Phones.format(it), arabicDigits),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (selectedTags.isNotEmpty()) {
+                    Spacer(Modifier.size(10.dp))
+                    TagChips(selectedTags)
                 }
             }
         }
@@ -327,19 +825,28 @@ private fun ContactDetailContent(
             QuickAction(
                 icon = Icons.Filled.Call,
                 label = stringResource(R.string.call_contact)
-            ) { contact.primary?.let { onCall(it.number) } }
+            ) { primaryNumber?.let { onCall(it) } }
             QuickAction(
                 icon = Icons.Filled.Send,
                 label = stringResource(R.string.send_a_message)
-            ) { contact.primary?.let { com.lephono.bisto.platform.SmsCompose.open(context, it.number) } }
+            ) {
+                primaryNumber?.let {
+                    com.lephono.bisto.platform.SmsCompose.open(context, it)
+                }
+            }
             QuickAction(
                 icon = Icons.Filled.Edit,
                 label = stringResource(R.string.rename_contact)
-            ) { renaming = true }
+            ) {
+                try {
+                    nameFocus.requestFocus()
+                } catch (t: Throwable) {
+                }
+            }
             QuickAction(
                 icon = Icons.Filled.Share,
                 label = stringResource(R.string.share_contact)
-            ) { exportLauncher.launch(contact.name.replace(" ", "-") + ".vcf") }
+            ) { exportLauncher.launch(name.replace(" ", "-") + ".vcf") }
         }
 
         Row(
@@ -354,23 +861,25 @@ private fun ContactDetailContent(
                 label = { Text(stringResource(R.string.qr_code)) }
             )
             AssistChip(
-                onClick = { contact.primary?.let { Share.whatsapp(context, it.number) } },
+                onClick = { primaryNumber?.let { Share.whatsapp(context, it) } },
                 label = { Text("WhatsApp") }
             )
             AssistChip(
-                onClick = { contact.primary?.let { Share.telegram(context, it.number) } },
+                onClick = { primaryNumber?.let { Share.telegram(context, it) } },
                 label = { Text("Telegram") }
             )
-            contact.primary?.let { p ->
-                val isBlocked = blockedNow.contains(p.normalized)
+            primaryNumber?.let { number ->
+                val normalized = Phones.normalize(number)
+                val isBlocked = blockedNow.contains(normalized)
                 AssistChip(
                     onClick = {
-                        if (isBlocked) model.unblock(p.number) else model.block(p.number)
+                        if (isBlocked) model.unblock(number) else model.block(number)
                     },
                     label = {
                         Text(
                             stringResource(
-                                if (isBlocked) R.string.unblock_number else R.string.block_number
+                                if (isBlocked) R.string.unblock_number
+                                else R.string.block_number
                             )
                         )
                     }
@@ -385,38 +894,101 @@ private fun ContactDetailContent(
         }
         Spacer(Modifier.size(10.dp))
 
+        // ---- Inline staged editor: Add appends a row, never a popup ----
+        SectionCard {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.c19_name)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
+            )
+        }
+
         SectionCard {
             Text(
                 stringResource(R.string.numbers),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            contact.numbers.forEach { n ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssistChip(onClick = { }, label = { Text(typeLabel(n)) })
-                    Spacer(Modifier.size(10.dp))
-                    Text(
-                        localizeDigits(Phones.format(n.number), arabicDigits),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { onCall(n.number) }) {
-                        Icon(Icons.Filled.Call, contentDescription = null)
+            val phoneFocus = remember(phoneRows.size) {
+                List(phoneRows.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusPhoneIndex, phoneRows.size) {
+                if (focusPhoneIndex in phoneFocus.indices) {
+                    try {
+                        phoneFocus[focusPhoneIndex].requestFocus()
+                    } catch (t: Throwable) {
                     }
+                    focusPhoneIndex = -1
                 }
             }
-            TextButton(onClick = { addingNumber = true }) {
+            phoneRows.forEachIndexed { index, row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = row.number,
+                        onValueChange = { v ->
+                            phoneRows = phoneRows.toMutableList()
+                                .also { it[index] = row.copy(number = v) }
+                        },
+                        label = { Text(stringResource(R.string.phone_label)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Phone
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .focusRequester(phoneFocus[index])
+                    )
+                    if (row.number.isNotBlank()) {
+                        IconButton(onClick = { onCall(row.number) }) {
+                            Icon(Icons.Filled.Call, contentDescription = null)
+                        }
+                    }
+                    IconButton(onClick = {
+                        phoneRows = phoneRows.toMutableList()
+                            .also { it.removeAt(index) }
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.delete)
+                        )
+                    }
+                }
+                TypeChipsRow(
+                    options = PHONE_TYPE_OPTIONS,
+                    selected = row.type,
+                    onSelect = { type ->
+                        phoneRows = phoneRows.toMutableList()
+                            .also { it[index] = row.copy(type = type) }
+                    }
+                )
+                if (row.type ==
+                    ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM
+                ) {
+                    OutlinedTextField(
+                        value = row.label,
+                        onValueChange = { v ->
+                            phoneRows = phoneRows.toMutableList()
+                                .also { it[index] = row.copy(label = v) }
+                        },
+                        label = { Text(stringResource(R.string.label_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    )
+                }
+            }
+            TextButton(onClick = {
+                phoneRows = phoneRows + PhoneDraft(
+                    rowId(), "",
+                    ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, ""
+                )
+                focusPhoneIndex = phoneRows.lastIndex
+            }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_number))
             }
         }
-
 
         SectionCard {
             Text(
@@ -424,51 +996,84 @@ private fun ContactDetailContent(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            contact.emails.forEach { email ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssistChip(
-                        onClick = { },
-                        label = {
-                            Text(
-                                email.label.ifBlank {
-                                    when (email.type) {
-                                        android.provider.ContactsContract.CommonDataKinds.Email.TYPE_WORK -> "Work"
-                                        android.provider.ContactsContract.CommonDataKinds.Email.TYPE_MOBILE -> "Mobile"
-                                        else -> "Home"
-                                    }
-                                }
+            val emailFocus = remember(emailRows.size) {
+                List(emailRows.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusEmailIndex, emailRows.size) {
+                if (focusEmailIndex in emailFocus.indices) {
+                    try {
+                        emailFocus[focusEmailIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusEmailIndex = -1
+                }
+            }
+            emailRows.forEachIndexed { index, row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = row.address,
+                        onValueChange = { v ->
+                            emailRows = emailRows.toMutableList()
+                                .also { it[index] = row.copy(address = v) }
+                        },
+                        label = { Text(stringResource(R.string.email_label)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .focusRequester(emailFocus[index])
+                    )
+                    if (row.address.contains("@")) {
+                        IconButton(onClick = { sendEmail(context, row.address) }) {
+                            Icon(
+                                Icons.Filled.Email,
+                                contentDescription = stringResource(
+                                    R.string.c18_send_email
+                                )
                             )
                         }
-                    )
-                    Spacer(Modifier.size(10.dp))
-                    Text(
-                        email.address,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { sendEmail(context, email.address) }) {
-                        Icon(
-                            Icons.Filled.Email,
-                            contentDescription = stringResource(R.string.c18_send_email)
-                        )
                     }
                     IconButton(onClick = {
-                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            ContactsWriter.deleteEmail(context, contact.lookupKey, email.address)
-                            model.refreshContacts()
-                        }
+                        emailRows = emailRows.toMutableList()
+                            .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Delete,
+                            Icons.Filled.Close,
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
                 }
+                TypeChipsRow(
+                    options = EMAIL_TYPE_OPTIONS,
+                    selected = row.type,
+                    onSelect = { type ->
+                        emailRows = emailRows.toMutableList()
+                            .also { it[index] = row.copy(type = type) }
+                    }
+                )
+                if (row.type ==
+                    ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM
+                ) {
+                    OutlinedTextField(
+                        value = row.label,
+                        onValueChange = { v ->
+                            emailRows = emailRows.toMutableList()
+                                .also { it[index] = row.copy(label = v) }
+                        },
+                        label = { Text(stringResource(R.string.label_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    )
+                }
             }
-            TextButton(onClick = { addingEmail = true }) {
+            TextButton(onClick = {
+                emailRows = emailRows + EmailDraft(
+                    rowId(), "",
+                    ContactsContract.CommonDataKinds.Email.TYPE_HOME, ""
+                )
+                focusEmailIndex = emailRows.lastIndex
+            }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_email))
@@ -476,25 +1081,48 @@ private fun ContactDetailContent(
         }
 
         SectionCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.birthday),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = extras.birthday ?: "0000-00-00",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+            BirthdayField(
+                birthday = birthday,
+                onBirthdayChange = {
+                    birthday = it
+                    birthdayTouched = true
+                },
+                reminder = birthdayReminder,
+                onReminderChange = { birthdayReminder = it }
+            )
+        }
+
+        SectionCard {
+            TagSelector(
+                tags = allTags,
+                selectedIds = selectedTagIds,
+                onToggle = { id ->
+                    selectedTagIds = if (id in selectedTagIds) {
+                        selectedTagIds - id
+                    } else {
+                        selectedTagIds + id
+                    }
+                },
+                onAddNewTag = { tagName ->
+                    val existing = allTags.firstOrNull {
+                        it.name.equals(tagName, ignoreCase = true)
+                    }
+                    if (existing != null) {
+                        selectedTagIds = selectedTagIds + existing.id
+                    } else {
+                        val staged = ContactTags.Tag(
+                            ContactTags.STAGED_PREFIX + tagName, tagName,
+                            ContactTags.PALETTE[
+                                Math.floorMod(
+                                    tagName.hashCode(), ContactTags.PALETTE.size
+                                )
+                            ]
+                        )
+                        allTags = allTags + staged
+                        selectedTagIds = selectedTagIds + staged.id
+                    }
                 }
-                TextButton(onClick = { editingBirthday = true }) {
-                    Text(stringResource(R.string.save_changes))
-                }
-            }
+            )
         }
 
         SectionCard {
@@ -503,23 +1131,62 @@ private fun ContactDetailContent(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            extras.websites.forEach { w ->
-                Text(
-                    text = w,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { Share.copy(context, w) }
-                        .padding(vertical = 6.dp)
-                )
+            val linkFocus = remember(linkRows.size) {
+                List(linkRows.size) { FocusRequester() }
             }
-            TextButton(onClick = { addingLink = true }) {
+            LaunchedEffect(focusLinkIndex, linkRows.size) {
+                if (focusLinkIndex in linkFocus.indices) {
+                    try {
+                        linkFocus[focusLinkIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusLinkIndex = -1
+                }
+            }
+            linkRows.forEachIndexed { index, row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = row.url,
+                        onValueChange = { v ->
+                            websitesTouched = true
+                            linkRows = linkRows.toMutableList()
+                                .also { it[index] = row.copy(url = v) }
+                        },
+                        label = { Text(stringResource(R.string.links)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .focusRequester(linkFocus[index])
+                    )
+                    if (Links.isOpenable(row.url)) {
+                        TextButton(onClick = { openLink(context, row.url) }) {
+                            Text("↗")
+                        }
+                    }
+                    IconButton(onClick = {
+                        websitesTouched = true
+                        linkRows = linkRows.toMutableList()
+                            .also { it.removeAt(index) }
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.delete)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = {
+                websitesTouched = true
+                linkRows = linkRows + LinkDraft(rowId(), "")
+                focusLinkIndex = linkRows.lastIndex
+            }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_link))
             }
         }
-
 
         SectionCard {
             Text(
@@ -527,7 +1194,7 @@ private fun ContactDetailContent(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (meta.customFields.isEmpty()) {
+            if (customFields.isEmpty()) {
                 Text(
                     stringResource(R.string.c18_no_custom_fields),
                     style = MaterialTheme.typography.bodySmall,
@@ -535,42 +1202,61 @@ private fun ContactDetailContent(
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
             }
-            meta.customFields.forEachIndexed { index, field ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f).clickable {
-                        fieldIndex = index
-                        fieldLabel = field.label
-                        fieldValue = field.value
-                    }) {
-                        Text(
-                            field.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(field.value, style = MaterialTheme.typography.bodyLarge)
+            val fieldFocus = remember(customFields.size) {
+                List(customFields.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusFieldIndex, customFields.size) {
+                if (focusFieldIndex in fieldFocus.indices) {
+                    try {
+                        fieldFocus[focusFieldIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusFieldIndex = -1
+                }
+            }
+            customFields.forEachIndexed { index, field ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = field.label,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(label = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_label)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                            .focusRequester(fieldFocus[index])
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = field.value,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(value = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_value)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                    )
+                    if (Links.isOpenable(field.value)) {
+                        TextButton(onClick = { openLink(context, field.value) }) {
+                            Text("↗")
+                        }
                     }
                     IconButton(onClick = {
-                        saveMeta(
-                            meta.copy(
-                                customFields = meta.customFields
-                                    .filterIndexed { i, _ -> i != index }
-                            )
-                        )
+                        customFields = customFields.toMutableList()
+                            .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Delete,
+                            Icons.Filled.Close,
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
                 }
             }
             TextButton(onClick = {
-                fieldIndex = -1
-                fieldLabel = ""
-                fieldValue = ""
+                customFields = customFields + FieldDraft(rowId(), "", "")
+                focusFieldIndex = customFields.lastIndex
             }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
@@ -584,10 +1270,10 @@ private fun ContactDetailContent(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val incoming = remember(contact.lookupKey, meta) {
-                ContactMeta.incomingRelations(context, contact.lookupKey)
+            val incoming = remember(lookupKey, metaSaved) {
+                ContactMeta.incomingRelations(context, lookupKey)
             }
-            if (meta.relations.isEmpty() && incoming.isEmpty()) {
+            if (relations.isEmpty() && incoming.isEmpty()) {
                 Text(
                     stringResource(R.string.c18_no_relations),
                     style = MaterialTheme.typography.bodySmall,
@@ -595,15 +1281,17 @@ private fun ContactDetailContent(
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
             }
-            meta.relations.forEach { relation ->
-                val target = allContacts.firstOrNull { it.lookupKey == relation.lookupKey }
+            relations.forEach { relation ->
+                val target = allContacts.firstOrNull {
+                    it.lookupKey == relation.lookupKey
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
                         Modifier.weight(1f).clickable(enabled = target != null) {
-                            target?.let { onOpenRelated(it.id) }
+                            target?.let { t -> requestExit { onOpenRelated(t.id) } }
                         }
                     ) {
                         Text(
@@ -617,13 +1305,9 @@ private fun ContactDetailContent(
                         )
                     }
                     IconButton(onClick = {
-                        saveMeta(
-                            meta.copy(
-                                relations = meta.relations.filter {
-                                    it.lookupKey != relation.lookupKey
-                                }
-                            )
-                        )
+                        relations = relations.filter {
+                            it.lookupKey != relation.lookupKey
+                        }
                     }) {
                         Icon(
                             Icons.Filled.Delete,
@@ -634,15 +1318,18 @@ private fun ContactDetailContent(
             }
             incoming.forEach { (fromKey, relation) ->
                 val source = allContacts.firstOrNull { it.lookupKey == fromKey }
-                if (source != null && meta.relations.none { it.lookupKey == fromKey }) {
+                if (source != null && relations.none { it.lookupKey == fromKey }) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
-                            .clickable { onOpenRelated(source.id) }
+                            .clickable { requestExit { onOpenRelated(source.id) } }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(source.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                source.name,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
                             Text(
                                 relationLabel(relation),
                                 style = MaterialTheme.typography.bodySmall,
@@ -665,70 +1352,7 @@ private fun ContactDetailContent(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val birthdayReminder = meta.reminders.firstOrNull {
-                it.kind == ContactMeta.Reminder.KIND_BIRTHDAY
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.c18_birthday_reminder),
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    if (birthdayReminder != null) {
-                        Text(
-                            stringResource(
-                                R.string.c18_birthday_reminder_on,
-                                Format.dayLabel(birthdayReminder.triggerAt)
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Switch(
-                    checked = birthdayReminder != null,
-                    enabled = !extras.birthday.isNullOrBlank() || birthdayReminder != null,
-                    onCheckedChange = { on ->
-                        val birthday = extras.birthday
-                        val next = birthday?.let {
-                            ContactMeta.nextBirthdayMillis(it)
-                        }
-                        if (on && birthday != null && next != null) {
-                            val reminder = ContactMeta.Reminder(
-                                id = System.currentTimeMillis(),
-                                title = context.getString(
-                                    R.string.c18_birthday_today, contact.name
-                                ),
-                                triggerAt = next,
-                                kind = ContactMeta.Reminder.KIND_BIRTHDAY,
-                                birthday = birthday
-                            )
-                            saveMeta(meta.copy(reminders = meta.reminders + reminder))
-                            ContactReminders.schedule(
-                                context, contact.lookupKey, contact.name, reminder
-                            )
-                        } else if (birthdayReminder != null) {
-                            ContactReminders.cancel(
-                                context, contact.lookupKey, birthdayReminder
-                            )
-                            saveMeta(
-                                meta.copy(
-                                    reminders = meta.reminders.filter {
-                                        it.id != birthdayReminder.id
-                                    }
-                                )
-                            )
-                        }
-                    }
-                )
-            }
-            val customReminders = meta.reminders.filter {
-                it.kind == ContactMeta.Reminder.KIND_CUSTOM
-            }
-            if (customReminders.isEmpty() && birthdayReminder == null) {
+            if (customReminders.isEmpty() && !birthdayReminder) {
                 Text(
                     stringResource(R.string.c18_no_reminders),
                     style = MaterialTheme.typography.bodySmall,
@@ -741,21 +1365,42 @@ private fun ContactDetailContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(reminder.title, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            reminder.title,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
                         Text(
                             Format.dayLabel(reminder.triggerAt) + " · " +
                                 Format.time(reminder.triggerAt),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { editingReminder = reminder }) {
+                                Text(stringResource(R.string.l19_edit_reminder))
+                            }
+                            TextButton(onClick = {
+                                customReminders = customReminders.map {
+                                    if (it.id == reminder.id) {
+                                        it.copy(
+                                            triggerAt = maxOf(
+                                                it.triggerAt,
+                                                System.currentTimeMillis()
+                                            ) + 10 * 60_000L
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }) {
+                                Text(stringResource(R.string.reminder_snooze))
+                            }
+                        }
                     }
                     IconButton(onClick = {
-                        ContactReminders.cancel(context, contact.lookupKey, reminder)
-                        saveMeta(
-                            meta.copy(
-                                reminders = meta.reminders.filter { it.id != reminder.id }
-                            )
-                        )
+                        customReminders = customReminders.filter {
+                            it.id != reminder.id
+                        }
                     }) {
                         Icon(
                             Icons.Filled.Delete,
@@ -764,13 +1409,7 @@ private fun ContactDetailContent(
                     }
                 }
             }
-            TextButton(onClick = {
-                reminderTitle = ""
-                reminderDate = ""
-                reminderTime = "09:00"
-                reminderError = false
-                addingReminder = true
-            }) {
+            TextButton(onClick = { addingReminder = true }) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_reminder))
@@ -785,8 +1424,8 @@ private fun ContactDetailContent(
             )
             Spacer(Modifier.size(6.dp))
             Text(
-                meta.ringtoneTitle
-                    ?: contact.customRingtone?.let { stringResource(R.string.c18_ringtone) }
+                ringtoneTitle
+                    ?: ringtoneUri?.let { stringResource(R.string.c18_ringtone) }
                     ?: stringResource(R.string.c18_ringtone_default),
                 style = MaterialTheme.typography.bodyLarge
             )
@@ -803,11 +1442,11 @@ private fun ContactDetailContent(
                             android.media.RingtoneManager.EXTRA_RINGTONE_TITLE,
                             context.getString(R.string.c18_pick_ringtone)
                         )
-                        val existing = meta.ringtoneUri ?: contact.customRingtone
-                        if (!existing.isNullOrBlank()) {
+                        if (!ringtoneUri.isNullOrBlank()) {
                             putExtra(
-                                android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
-                                android.net.Uri.parse(existing)
+                                android.media.RingtoneManager
+                                    .EXTRA_RINGTONE_EXISTING_URI,
+                                android.net.Uri.parse(ringtoneUri)
                             )
                         }
                     }
@@ -816,11 +1455,10 @@ private fun ContactDetailContent(
                     } catch (t: Throwable) {
                     }
                 }) { Text(stringResource(R.string.c18_pick_ringtone)) }
-                if (meta.ringtoneUri != null || contact.customRingtone != null) {
+                if (ringtoneUri != null) {
                     TextButton(onClick = {
-                        ContactsWriter.setCustomRingtone(context, contact.id, null)
-                        saveMeta(meta.copy(ringtoneUri = null, ringtoneTitle = null))
-                        model.refreshContacts()
+                        ringtoneUri = null
+                        ringtoneTitle = null
                     }) { Text(stringResource(R.string.c18_clear_ringtone)) }
                 }
             }
@@ -832,7 +1470,7 @@ private fun ContactDetailContent(
                 Column(Modifier.weight(1f)) {
                     Text(
                         stringResource(
-                            if (meta.hidden) R.string.c18_unhide_contact
+                            if (hidden) R.string.c18_unhide_contact
                             else R.string.c18_hide_contact
                         ),
                         style = MaterialTheme.typography.bodyLarge
@@ -843,10 +1481,7 @@ private fun ContactDetailContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
-                    checked = meta.hidden,
-                    onCheckedChange = { hide -> saveMeta(meta.copy(hidden = hide)) }
-                )
+                Switch(checked = hidden, onCheckedChange = { hidden = it })
             }
         }
 
@@ -886,7 +1521,8 @@ private fun ContactDetailContent(
                         )
                         if (item.date > 0) {
                             Text(
-                                Format.dayLabel(item.date) + " · " + Format.time(item.date),
+                                Format.dayLabel(item.date) + " · " +
+                                    Format.time(item.date),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -912,7 +1548,10 @@ private fun ContactDetailContent(
                         modifier = Modifier
                             .size(38.dp)
                             .background(c, CircleShape)
-                            .clickable { colour = index },
+                            .clickable {
+                                colour = index
+                                styleTouched = true
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (index == colour) Text("✓", color = Color(0xFFE8EAEF))
@@ -928,25 +1567,40 @@ private fun ContactDetailContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.size(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilterChip(
                     selected = ringMode == ContactStyle.RING_DEFAULT,
-                    onClick = { ringMode = ContactStyle.RING_DEFAULT },
+                    onClick = {
+                        ringMode = ContactStyle.RING_DEFAULT
+                        styleTouched = true
+                    },
                     label = { Text(stringResource(R.string.ring_default)) }
                 )
                 FilterChip(
                     selected = ringMode == ContactStyle.RING_RING,
-                    onClick = { ringMode = ContactStyle.RING_RING },
+                    onClick = {
+                        ringMode = ContactStyle.RING_RING
+                        styleTouched = true
+                    },
                     label = { Text(stringResource(R.string.ring_ring)) }
                 )
                 FilterChip(
                     selected = ringMode == ContactStyle.RING_VIBRATE,
-                    onClick = { ringMode = ContactStyle.RING_VIBRATE },
+                    onClick = {
+                        ringMode = ContactStyle.RING_VIBRATE
+                        styleTouched = true
+                    },
                     label = { Text(stringResource(R.string.ring_vibrate)) }
                 )
                 FilterChip(
                     selected = ringMode == ContactStyle.RING_SILENT,
-                    onClick = { ringMode = ContactStyle.RING_SILENT },
+                    onClick = {
+                        ringMode = ContactStyle.RING_SILENT
+                        styleTouched = true
+                    },
                     label = { Text(stringResource(R.string.ring_silent)) }
                 )
             }
@@ -960,16 +1614,25 @@ private fun ContactDetailContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.size(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
                         selected = lineSubId < 0,
-                        onClick = { lineSubId = -1 },
+                        onClick = {
+                            lineSubId = -1
+                            styleTouched = true
+                        },
                         label = { Text(stringResource(R.string.line_default)) }
                     )
                     lines.forEach { line ->
                         FilterChip(
                             selected = lineSubId == line.subId,
-                            onClick = { lineSubId = line.subId },
+                            onClick = {
+                                lineSubId = line.subId
+                                styleTouched = true
+                            },
                             label = { Text(line.label) }
                         )
                     }
@@ -986,9 +1649,12 @@ private fun ContactDetailContent(
             Spacer(Modifier.size(6.dp))
             Text(
                 stringResource(
-                    if (callBgPath == null) R.string.call_background_contact_general
-                    else R.string.call_background_contact_own,
-                    contact.name
+                    if (callBgPath == null) {
+                        R.string.call_background_contact_general
+                    } else {
+                        R.string.call_background_contact_own
+                    },
+                    name.ifBlank { contact.name }
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1007,7 +1673,7 @@ private fun ContactDetailContent(
             }
             Spacer(Modifier.size(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { callBgLauncher.launch("image/*") }) {
+                Button(onClick = { callBgLauncher.launch(arrayOf("image/*")) }) {
                     Text(
                         stringResource(
                             if (callBgPath == null) R.string.call_background_set
@@ -1016,11 +1682,9 @@ private fun ContactDetailContent(
                     )
                 }
                 if (callBgPath != null) {
-                    TextButton(onClick = {
-                        CallScreenPrefs.removeContactBackground(context, contact.lookupKey)
-                        callBgPath = null
-                        saved = true
-                    }) { Text(stringResource(R.string.remove)) }
+                    TextButton(onClick = { callBgPath = null }) {
+                        Text(stringResource(R.string.remove))
+                    }
                 }
             }
         }
@@ -1028,11 +1692,21 @@ private fun ContactDetailContent(
         SectionCard {
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = {
+                    note = it
+                    styleTouched = true
+                },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.notes)) },
                 minLines = 2
             )
+            if (Links.find(note).isNotEmpty()) {
+                Spacer(Modifier.size(8.dp))
+                LinkifiedText(
+                    text = note,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
 
         SectionCard {
@@ -1050,20 +1724,54 @@ private fun ContactDetailContent(
                     Icon(Icons.Filled.Add, contentDescription = null)
                 }
             }
-            myGroups.forEach { g ->
-                val member = membership[g.id]?.contains(contact.lookupKey) == true
-                FilterChip(
-                    selected = member,
-                    onClick = { model.setMember(g.id, contact.lookupKey, !member) },
-                    label = { Text(g.title) },
-                    modifier = Modifier.padding(end = 8.dp, bottom = 4.dp)
-                )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                myGroups.forEach { g ->
+                    FilterChip(
+                        selected = g.id in myGroupIds,
+                        onClick = {
+                            groupsTouched = true
+                            myGroupIds = if (g.id in myGroupIds) {
+                                myGroupIds - g.id
+                            } else {
+                                myGroupIds + g.id
+                            }
+                        },
+                        label = { Text(g.title) }
+                    )
+                }
+                stagedNewGroups.forEach { title ->
+                    FilterChip(
+                        selected = true,
+                        onClick = {
+                            stagedNewGroups = stagedNewGroups - title
+                        },
+                        label = { Text(title) }
+                    )
+                }
+                systemGroups.forEach { g ->
+                    FilterChip(
+                        selected = g.id in systemGroupIds,
+                        onClick = {
+                            systemGroupIds = if (g.id in systemGroupIds) {
+                                systemGroupIds - g.id
+                            } else {
+                                systemGroupIds + g.id
+                            }
+                        },
+                        label = {
+                            Text(g.title + " · " + groupSourceLabel(g))
+                        }
+                    )
+                }
             }
         }
 
         SectionCard {
             TextButton(onClick = {
-                exportLauncher.launch(contact.name.replace(" ", "_") + ".vcf")
+                exportLauncher.launch(name.replace(" ", "_") + ".vcf")
             }) { Text(stringResource(R.string.export_contact)) }
         }
 
@@ -1080,6 +1788,14 @@ private fun ContactDetailContent(
             )
         }
 
+        if (saveError != null) {
+            Text(
+                saveError ?: "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1087,14 +1803,17 @@ private fun ContactDetailContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Button(
-                onClick = {
-                    model.saveStyle(ContactStyle(contact.lookupKey, colour, ringMode, lineSubId, note))
-                    saved = true
-                },
+                onClick = { save() },
+                enabled = canSave,
                 modifier = Modifier.weight(1f)
-            ) { Text(stringResource(R.string.save_changes)) }
+            ) {
+                Text(
+                    if (saving) stringResource(R.string.saving)
+                    else stringResource(R.string.save_changes)
+                )
+            }
         }
-        if (saved) {
+        if (savedFlash && !dirty) {
             Text(
                 stringResource(R.string.saved),
                 modifier = Modifier
@@ -1108,154 +1827,32 @@ private fun ContactDetailContent(
         Spacer(Modifier.size(24.dp))
     }
 
+    DiscardChangesDialog(
+        show = confirmingDiscard,
+        onDiscard = {
+            confirmingDiscard = false
+            val action = pendingExit
+            pendingExit = null
+            action?.invoke()
+        },
+        onKeepEditing = {
+            confirmingDiscard = false
+            pendingExit = null
+        }
+    )
+
     if (showQr) {
         ContactQrDialog(
-            name = contact.name,
+            name = name.ifBlank { contact.name },
             vcard = com.lephono.bisto.data.VCard.build(
-                contact, extras.birthday, extras.websites, meta.customFields, note
+                contact, birthday.ifBlank { null },
+                linkRows.map { it.url }.filter { it.isNotBlank() },
+                customFields
+                    .filter { it.label.isNotBlank() && it.value.isNotBlank() }
+                    .map { ContactMeta.CustomField(it.label, it.value) },
+                note
             ),
             onDismiss = { showQr = false }
-        )
-    }
-
-    if (renaming) {
-        TextDialog(
-            title = stringResource(R.string.rename_contact),
-            value = newName,
-            onChange = { newName = it },
-            onDismiss = { renaming = false },
-            onConfirm = {
-                if (newName.isNotBlank()) {
-                    ContactsWriter.rename(context, contact.lookupKey, newName.trim())
-                    model.refreshContacts()
-                }
-                renaming = false
-            }
-        )
-    }
-
-    if (addingNumber) {
-        TextDialog(
-            title = stringResource(R.string.add_number),
-            value = numberDraft,
-            onChange = { numberDraft = it },
-            onDismiss = { addingNumber = false },
-            onConfirm = {
-                if (numberDraft.isNotBlank()) {
-                    ContactsWriter.addNumber(context, contact.lookupKey, numberDraft.trim())
-                    numberDraft = ""
-                    model.refreshContacts()
-                }
-                addingNumber = false
-            }
-        )
-    }
-
-    if (addingLink) {
-        TextDialog(
-            title = stringResource(R.string.add_link),
-            value = linkDraft,
-            onChange = { linkDraft = it },
-            onDismiss = { addingLink = false },
-            onConfirm = {
-                if (linkDraft.isNotBlank()) {
-                    ContactExtras.addWebsite(context, contact.lookupKey, linkDraft.trim())
-                    linkDraft = ""
-                    extras = ContactExtras.load(context, contact.id)
-                }
-                addingLink = false
-            }
-        )
-    }
-
-    if (editingBirthday) {
-        TextDialog(
-            title = stringResource(R.string.birthday),
-            value = birthdayDraft,
-            onChange = { birthdayDraft = it },
-            onDismiss = { editingBirthday = false },
-            onConfirm = {
-                ContactExtras.setBirthday(context, contact.lookupKey, birthdayDraft.trim())
-                extras = ContactExtras.load(context, contact.id)
-                editingBirthday = false
-            }
-        )
-    }
-
-
-    if (addingEmail) {
-        TextDialog(
-            title = stringResource(R.string.add_email),
-            value = emailDraft,
-            onChange = { emailDraft = it },
-            onDismiss = { addingEmail = false },
-            onConfirm = {
-                if (emailDraft.contains("@")) {
-                    val address = emailDraft.trim()
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        ContactsWriter.addEmail(context, contact.lookupKey, address)
-                        model.refreshContacts()
-                    }
-                    emailDraft = ""
-                }
-                addingEmail = false
-            }
-        )
-    }
-
-    if (fieldIndex >= -1) {
-        AlertDialog(
-            onDismissRequest = { fieldIndex = -2 },
-            title = {
-                Text(
-                    stringResource(
-                        if (fieldIndex == -1) R.string.c18_add_field
-                        else R.string.c18_custom_fields
-                    )
-                )
-            },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = fieldLabel,
-                        onValueChange = { fieldLabel = it },
-                        label = { Text(stringResource(R.string.c18_field_label)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = fieldValue,
-                        onValueChange = { fieldValue = it },
-                        label = { Text(stringResource(R.string.c18_field_value)) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = fieldLabel.isNotBlank() && fieldValue.isNotBlank(),
-                    onClick = {
-                        val field = ContactMeta.CustomField(
-                            fieldLabel.trim(), fieldValue.trim()
-                        )
-                        val next = if (fieldIndex == -1) {
-                            meta.customFields + field
-                        } else {
-                            meta.customFields.mapIndexed { i, old ->
-                                if (i == fieldIndex) field else old
-                            }
-                        }
-                        saveMeta(meta.copy(customFields = next))
-                        fieldIndex = -2
-                    }
-                ) { Text(stringResource(R.string.save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { fieldIndex = -2 }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
         )
     }
 
@@ -1265,7 +1862,7 @@ private fun ContactDetailContent(
         val pool = allContacts.filter { candidate ->
             candidate.id != contact.id &&
                 (unlocked || candidate.lookupKey !in hiddenKeys) &&
-                meta.relations.none { it.lookupKey == candidate.lookupKey } &&
+                relations.none { it.lookupKey == candidate.lookupKey } &&
                 (relationQuery.isBlank() ||
                     candidate.name.contains(relationQuery, ignoreCase = true) ||
                     candidate.emails.any {
@@ -1286,10 +1883,14 @@ private fun ContactDetailContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            ContactMeta.Relation.SPOUSE to R.string.c18_relation_spouse,
-                            ContactMeta.Relation.FAMILY to R.string.c18_relation_family,
-                            ContactMeta.Relation.COLLEAGUE to R.string.c18_relation_colleague,
-                            ContactMeta.Relation.CUSTOM to R.string.c18_relation_custom
+                            ContactMeta.Relation.SPOUSE to
+                                R.string.c18_relation_spouse,
+                            ContactMeta.Relation.FAMILY to
+                                R.string.c18_relation_family,
+                            ContactMeta.Relation.COLLEAGUE to
+                                R.string.c18_relation_colleague,
+                            ContactMeta.Relation.CUSTOM to
+                                R.string.c18_relation_custom
                         ).forEach { (kind, label) ->
                             FilterChip(
                                 selected = relationKind == kind,
@@ -1302,15 +1903,20 @@ private fun ContactDetailContent(
                         OutlinedTextField(
                             value = relationLabel,
                             onValueChange = { relationLabel = it },
-                            label = { Text(stringResource(R.string.c18_relation_label)) },
+                            label = {
+                                Text(stringResource(R.string.c18_relation_label))
+                            },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 6.dp)
                         )
                     }
                     OutlinedTextField(
                         value = relationQuery,
                         onValueChange = { relationQuery = it },
-                        label = { Text(stringResource(R.string.c18_pick_contact)) },
+                        label = {
+                            Text(stringResource(R.string.c18_pick_contact))
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
                     )
@@ -1318,22 +1924,18 @@ private fun ContactDetailContent(
                         Row(
                             modifier = Modifier.fillMaxWidth()
                                 .clickable {
-                                    saveMeta(
-                                        meta.copy(
-                                            relations = meta.relations + ContactMeta.Relation(
-                                                lookupKey = candidate.lookupKey,
-                                                nameSnapshot = candidate.name,
-                                                kind = relationKind,
-                                                label = if (
-                                                    relationKind ==
-                                                    ContactMeta.Relation.CUSTOM
-                                                ) {
-                                                    relationLabel.trim()
-                                                } else {
-                                                    ""
-                                                }
-                                            )
-                                        )
+                                    relations = relations + ContactMeta.Relation(
+                                        lookupKey = candidate.lookupKey,
+                                        nameSnapshot = candidate.name,
+                                        kind = relationKind,
+                                        label = if (
+                                            relationKind ==
+                                            ContactMeta.Relation.CUSTOM
+                                        ) {
+                                            relationLabel.trim()
+                                        } else {
+                                            ""
+                                        }
                                     )
                                     addingRelation = false
                                     relationQuery = ""
@@ -1350,7 +1952,8 @@ private fun ContactDetailContent(
                                 Text(
                                     Phones.format(it.number),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
                                 )
                             }
                         }
@@ -1366,130 +1969,84 @@ private fun ContactDetailContent(
     }
 
     if (addingReminder) {
-        AlertDialog(
-            onDismissRequest = { addingReminder = false },
-            title = { Text(stringResource(R.string.c18_add_reminder)) },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = reminderTitle,
-                        onValueChange = { reminderTitle = it },
-                        label = { Text(stringResource(R.string.c18_reminder_title)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = reminderDate,
-                        onValueChange = { reminderDate = it },
-                        label = { Text(stringResource(R.string.c18_reminder_date)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = reminderTime,
-                        onValueChange = { reminderTime = it },
-                        label = { Text(stringResource(R.string.c18_reminder_time)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (reminderError) {
-                        Text(
-                            stringResource(R.string.c18_reminder_invalid),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 8.dp)
+        ReminderPickerDialog(
+            title = stringResource(R.string.c18_add_reminder),
+            initialTitle = "",
+            subtitle = name,
+            onDismiss = { addingReminder = false },
+            onConfirm = { title, trigger ->
+                // Staged only; scheduled when Save is pressed.
+                customReminders = customReminders + ContactMeta.Reminder(
+                    id = System.currentTimeMillis(),
+                    title = title.ifBlank { name },
+                    triggerAt = trigger,
+                    kind = ContactMeta.Reminder.KIND_CUSTOM
+                )
+                addingReminder = false
+            }
+        )
+    }
+
+    editingReminder?.let { existing ->
+        ReminderPickerDialog(
+            title = stringResource(R.string.l19_edit_reminder),
+            initialTitle = existing.title,
+            subtitle = name,
+            initialTriggerAt = existing.triggerAt,
+            onDismiss = { editingReminder = null },
+            onConfirm = { title, trigger ->
+                customReminders = customReminders.map {
+                    if (it.id == existing.id) {
+                        it.copy(
+                            title = title.ifBlank { existing.title },
+                            triggerAt = trigger
                         )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val trigger = try {
-                        val format = java.text.SimpleDateFormat(
-                            "yyyy-MM-dd HH:mm", java.util.Locale.US
-                        ).apply { isLenient = false }
-                        format.parse(
-                            reminderDate.trim() + " " + reminderTime.trim()
-                        )?.time
-                    } catch (t: Throwable) {
-                        null
-                    }
-                    if (trigger == null || trigger <= System.currentTimeMillis()) {
-                        reminderError = true
                     } else {
-                        val reminder = ContactMeta.Reminder(
-                            id = System.currentTimeMillis(),
-                            title = reminderTitle.trim().ifBlank { contact.name },
-                            triggerAt = trigger,
-                            kind = ContactMeta.Reminder.KIND_CUSTOM
-                        )
-                        saveMeta(meta.copy(reminders = meta.reminders + reminder))
-                        ContactReminders.schedule(
-                            context, contact.lookupKey, contact.name, reminder
-                        )
-                        addingReminder = false
+                        it
                     }
-                }) { Text(stringResource(R.string.save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { addingReminder = false }) {
-                    Text(stringResource(R.string.cancel))
                 }
+                editingReminder = null
             }
         )
     }
 
     if (newGroup) {
-        TextDialog(
-            title = stringResource(R.string.groups),
-            value = groupName,
-            onChange = { groupName = it },
-            onDismiss = { newGroup = false },
-            onConfirm = {
-                if (groupName.isNotBlank()) model.addGroup(groupName.trim())
-                groupName = ""
-                newGroup = false
+        AlertDialog(
+            onDismissRequest = { newGroup = false },
+            title = { Text(stringResource(R.string.groups)) },
+            text = {
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val title = groupName.trim()
+                    if (title.isNotBlank()) {
+                        val existing = myGroups.firstOrNull {
+                            it.title.equals(title, ignoreCase = true)
+                        }
+                        if (existing != null) {
+                            groupsTouched = true
+                            myGroupIds = myGroupIds + existing.id
+                        } else if (title !in stagedNewGroups) {
+                            stagedNewGroups = stagedNewGroups + title
+                        }
+                    }
+                    groupName = ""
+                    newGroup = false
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { newGroup = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
             }
         )
     }
-}
-
-@Composable
-private fun TextDialog(
-    title: String,
-    value: String,
-    onChange: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp)
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(stringResource(R.string.save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        }
-    )
-}
-
-private fun typeLabel(row: PhoneRow): String = when (row.type) {
-    Phone.TYPE_HOME -> "Home"
-    Phone.TYPE_WORK -> "Work"
-    Phone.TYPE_MOBILE -> "Mobile"
-    Phone.TYPE_FAX_WORK -> "Fax"
-    else -> if (row.label.isNotBlank()) row.label else "Other"
 }
 
 @Composable
@@ -1509,7 +2066,10 @@ private fun QuickAction(
                 .clickable { onClick() },
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                icon, contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
         Spacer(Modifier.size(4.dp))
         Text(
@@ -1526,6 +2086,9 @@ private fun relationLabel(relation: ContactMeta.Relation): String =
     when (relation.kind) {
         ContactMeta.Relation.SPOUSE -> stringResource(R.string.c18_relation_spouse)
         ContactMeta.Relation.FAMILY -> stringResource(R.string.c18_relation_family)
-        ContactMeta.Relation.COLLEAGUE -> stringResource(R.string.c18_relation_colleague)
-        else -> relation.label.ifBlank { stringResource(R.string.c18_relation_custom) }
+        ContactMeta.Relation.COLLEAGUE ->
+            stringResource(R.string.c18_relation_colleague)
+        else -> relation.label.ifBlank {
+            stringResource(R.string.c18_relation_custom)
+        }
     }

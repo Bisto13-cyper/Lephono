@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
@@ -71,6 +72,7 @@ import com.lephono.bisto.core.SmartSearch
 import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallNotes
 import com.lephono.bisto.data.PostCall
+import com.lephono.bisto.data.UssdHistoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.lephono.bisto.ui.toArabicDigits
@@ -132,7 +134,7 @@ fun PhoneScreen(
     var ussdSession by remember { mutableStateOf(0) }
     var pendingUssd by remember { mutableStateOf<String?>(null) }
 
-    fun runUssd(code: String, originalCode: String, isReply: Boolean) {
+    fun runUssd(code: String, originalCode: String, isReply: Boolean, subId: Int? = effectiveSubId) {
         ussdSession += 1
         val session = ussdSession
         ussdDialog = UssdDialog.Running(code, originalCode)
@@ -170,13 +172,16 @@ fun PhoneScreen(
                     Ussd.Result.Unavailable -> UssdDialog.Failed(
                         originalCode, context.getString(R.string.ussd_failed)
                     )
+                    Ussd.Result.HandedOff -> UssdDialog.Failed(
+                        originalCode, context.getString(R.string.ussd_opened_system)
+                    )
                 }
             }
         }
         if (isReply) {
-            Ussd.sendReply(context, code, effectiveSubId, onResult)
+            Ussd.sendReply(context, code, subId, onResult)
         } else {
-            Ussd.send(context, code, effectiveSubId, onResult)
+            Ussd.send(context, code, subId, onResult)
         }
     }
 
@@ -208,6 +213,7 @@ fun PhoneScreen(
         }
     }
     var showDiag by remember { mutableStateOf(false) }
+    var showUssdHistory by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf(false) }
     val clipNumber = remember {
         try {
@@ -724,11 +730,19 @@ fun PhoneScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    Row {
                     IconButton(onClick = onOpenCodes) {
                         Icon(
                             Icons.Filled.Lock,
                             contentDescription = stringResource(R.string.important_codes)
                         )
+                    }
+                    IconButton(onClick = { showUssdHistory = true }) {
+                        Icon(
+                            Icons.Filled.List,
+                            contentDescription = stringResource(R.string.ussd_history)
+                        )
+                    }
                     }
                 }
                 Box(
@@ -766,6 +780,7 @@ fun PhoneScreen(
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     if (lines.size > 1) {
                         SimSelector(
+                            simColors = settings.simColors,
                             lines = lines,
                             selectedSubId = effectiveSubId,
                             defaultSubId = remember(lines) { Lines.defaultSubId(context) },
@@ -792,9 +807,90 @@ fun PhoneScreen(
                 ussdSession += 1
                 ussdDialog = null
                 Ussd.openInSystemDialer(context, dialog.originalCode, effectiveSubId)
+            },
+            // Dual SIM: a code that fails on the picked line often works on
+            // the other carrier, so offer a one-tap retry there (and make it
+            // the dialpad's line, since that is evidently the right one).
+            retryOtherSimLabel = if (dialog is UssdDialog.Failed && lines.size > 1) {
+                lines.firstOrNull { it.subId != effectiveSubId }?.let { other ->
+                    Lines.shortLabelForSlot(other.slot) + " · " + other.label
+                }
+            } else {
+                null
+            },
+            onRetryOtherSim = {
+                val other = lines.firstOrNull { it.subId != effectiveSubId }
+                if (other != null) {
+                    selectSim(other.subId)
+                    runUssd(
+                        dialog.originalCode, dialog.originalCode,
+                        isReply = false, subId = other.subId
+                    )
+                }
             }
         )
     }
+
+    if (showUssdHistory) {
+        UssdHistoryDialog(onDismiss = { showUssdHistory = false })
+    }
+}
+
+@Composable
+private fun UssdHistoryDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val entries = remember(tick) { UssdHistoryStore.all(context) }
+    val timeFormat = remember {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ussd_history)) },
+        text = {
+            if (entries.isEmpty()) {
+                Text(stringResource(R.string.ussd_history_empty))
+            } else {
+                Column(
+                    Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    entries.forEach { entry ->
+                        Column {
+                            Text(
+                                entry.code + "  ·  " + entry.simLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                timeFormat.format(java.util.Date(entry.timeMillis)) +
+                                    " · " + entry.result,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+        dismissButton = {
+            if (entries.isNotEmpty()) {
+                androidx.compose.material3.TextButton(onClick = {
+                    UssdHistoryStore.clear(context)
+                    tick++
+                }) {
+                    Text(stringResource(R.string.ussd_clear_history))
+                }
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -969,6 +1065,7 @@ private fun RoleLine(label: Int, ok: Boolean) {
 @Composable
 private fun SimSelector(
     lines: List<LineInfo>,
+    simColors: Map<String, Int> = emptyMap(),
     selectedSubId: Int?,
     defaultSubId: Int,
     onSelect: (Int?) -> Unit
@@ -1012,7 +1109,7 @@ private fun SimSelector(
                     Modifier
                         .size(10.dp)
                         .background(
-                            Color(Lines.colourForSlot(selected?.slot ?: -1)),
+                            Color(selected?.let { simColors[it.subId.toString()] }?.takeIf { it != 0 } ?: Lines.colourForSlot(selected?.slot ?: -1)),
                             CircleShape
                         )
                 )
@@ -1083,7 +1180,7 @@ private fun SimSelector(
                         Box(
                             Modifier
                                 .size(10.dp)
-                                .background(Color(Lines.colourForSlot(line.slot)), CircleShape)
+                                .background(Color(simColors[line.subId.toString()]?.takeIf { it != 0 } ?: Lines.colourForSlot(line.slot)), CircleShape)
                         )
                     },
                     trailingIcon = { if (selected?.subId == line.subId) Text("✓") },
@@ -1112,7 +1209,9 @@ private fun UssdDialogView(
     dialog: UssdDialog,
     onDismiss: () -> Unit,
     onReply: (String) -> Unit,
-    onOpenSystemDialer: () -> Unit
+    onOpenSystemDialer: () -> Unit,
+    retryOtherSimLabel: String? = null,
+    onRetryOtherSim: () -> Unit = {}
 ) {
     when (dialog) {
         is UssdDialog.Running -> androidx.compose.material3.AlertDialog(
@@ -1185,7 +1284,22 @@ private fun UssdDialogView(
         is UssdDialog.Failed -> androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.kind_ussd) + "  " + dialog.originalCode) },
-            text = { Text(dialog.message) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(dialog.message)
+                    if (retryOtherSimLabel != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onRetryOtherSim
+                        ) {
+                            Text(
+                                stringResource(
+                                    R.string.ussd_retry_other_sim, retryOtherSimLabel
+                                )
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 androidx.compose.material3.Button(onClick = onOpenSystemDialer) {
                     Text(stringResource(R.string.open_system_dialer))

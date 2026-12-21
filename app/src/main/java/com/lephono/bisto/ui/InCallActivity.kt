@@ -71,6 +71,7 @@ import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallNotes
 import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.CallScreenPrefs
+import com.lephono.bisto.data.RecentActivityLog
 import com.lephono.bisto.platform.CallMicRecorder
 import com.lephono.bisto.platform.CallSnapshot
 import com.lephono.bisto.platform.LephonoInCallService
@@ -403,6 +404,17 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
             CallReminders.schedule(
                 context, number, context.getString(R.string.remind_me), body,
                 triggerAtMillis, requestCode
+            )
+        }
+        if (ok) {
+            RecentActivityLog.recordReminder(
+                context, number, who.ifBlank { number },
+                if (minutes != null) {
+                    System.currentTimeMillis() + minutes.coerceAtLeast(1) * 60_000L
+                } else {
+                    triggerAtMillis
+                },
+                requestCode = requestCode, body = body
             )
         }
         Toast.makeText(

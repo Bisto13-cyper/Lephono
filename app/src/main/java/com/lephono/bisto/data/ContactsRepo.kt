@@ -80,6 +80,9 @@ class ContactsRepo(private val context: Context) {
         // alone made them invisible everywhere in Lephono.
         readPhonelessContacts(builder)
 
+        // Lephono-local photo overrides (provider refused the photo write,
+        // or a removal tombstone) win over the provider thumbnail.
+        val photoOverrides = ContactPhotoOverrides.all(context)
         val collator = Collator.getInstance(Locale.getDefault())
         val contacts = builder.values.map { m ->
             Contact(
@@ -88,7 +91,11 @@ class ContactsRepo(private val context: Context) {
                 name = m.name.ifBlank { m.numbers.firstOrNull()?.number ?: "" },
                 numbers = m.numbers.distinctBy { Triple(it.normalized, it.type, it.label) },
                 starred = m.starred,
-                photoUri = m.photoUri,
+                photoUri = if (photoOverrides.containsKey(m.lookupKey)) {
+                    photoOverrides[m.lookupKey]
+                } else {
+                    m.photoUri
+                },
                 groupIds = membership[m.id] ?: emptyList(),
                 sortKey = T9.normalizeName(m.name),
                 keys = T9.keysFor(m.name),
@@ -162,7 +169,9 @@ class ContactsRepo(private val context: Context) {
                     ContactsContract.Contacts._ID,
                     ContactsContract.Contacts.LAST_TIME_CONTACTED,
                     ContactsContract.Contacts.TIMES_CONTACTED,
-                    ContactsContract.Contacts.CUSTOM_RINGTONE
+                    ContactsContract.Contacts.CUSTOM_RINGTONE,
+                    ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+                    ContactsContract.Contacts.PHOTO_URI
                 ),
                 null, null, null
             )?.use { c ->
@@ -171,6 +180,12 @@ class ContactsRepo(private val context: Context) {
                     if (!c.isNull(1)) row.lastContacted = c.getLong(1)
                     if (!c.isNull(2)) row.timesContacted = c.getInt(2)
                     row.customRingtone = c.getString(3)
+                    // Old device contacts may carry only a full-size display
+                    // photo (no thumbnail row); without this fallback they
+                    // showed initials even though a photo exists.
+                    if (row.photoUri.isNullOrBlank()) {
+                        row.photoUri = c.getString(4) ?: c.getString(5)
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -179,28 +194,67 @@ class ContactsRepo(private val context: Context) {
 
     private fun readSystemGroups(): List<Group> {
         val out = ArrayList<Group>()
-        val projection = arrayOf(
+        // ACCOUNT_NAME / ACCOUNT_TYPE / DATA_SET say where each group lives
+        // (Google account, device, SIM, another app's account) for the 1.9
+        // source badge. Read them defensively: a build that refuses one of
+        // these columns must still return the groups themselves.
+        val withAccount = arrayOf(
+            ContactsContract.Groups._ID,
+            ContactsContract.Groups.TITLE,
+            ContactsContract.Groups.DELETED,
+            ContactsContract.Groups.ACCOUNT_NAME,
+            ContactsContract.Groups.ACCOUNT_TYPE,
+            ContactsContract.Groups.DATA_SET
+        )
+        val basic = arrayOf(
             ContactsContract.Groups._ID,
             ContactsContract.Groups.TITLE,
             ContactsContract.Groups.DELETED
         )
-        try {
-            context.contentResolver.query(
-                ContactsContract.Groups.CONTENT_URI, projection, null, null, null
-            )?.use { c ->
-                val iId = c.getColumnIndexOrThrow(ContactsContract.Groups._ID)
-                val iTitle = c.getColumnIndexOrThrow(ContactsContract.Groups.TITLE)
-                val iDel = c.getColumnIndexOrThrow(ContactsContract.Groups.DELETED)
-                while (c.moveToNext()) {
-                    val title = c.getString(iTitle) ?: continue
-                    if (c.getInt(iDel) == 1) continue
-                    if (title.isBlank()) continue
-                    out.add(Group(c.getLong(iId), title, true, 0))
+        for (projection in listOf(withAccount, basic)) {
+            try {
+                context.contentResolver.query(
+                    ContactsContract.Groups.CONTENT_URI, projection, null, null, null
+                )?.use { c ->
+                    val iId = c.getColumnIndexOrThrow(ContactsContract.Groups._ID)
+                    val iTitle = c.getColumnIndexOrThrow(ContactsContract.Groups.TITLE)
+                    val iDel = c.getColumnIndexOrThrow(ContactsContract.Groups.DELETED)
+                    val iName = c.getColumnIndex(ContactsContract.Groups.ACCOUNT_NAME)
+                    val iType = c.getColumnIndex(ContactsContract.Groups.ACCOUNT_TYPE)
+                    val iSet = c.getColumnIndex(ContactsContract.Groups.DATA_SET)
+                    fun text(index: Int): String? =
+                        if (index >= 0 && !c.isNull(index)) {
+                            c.getString(index)?.trim()?.ifBlank { null }
+                        } else {
+                            null
+                        }
+                    while (c.moveToNext()) {
+                        val title = c.getString(iTitle) ?: continue
+                        if (c.getInt(iDel) == 1) continue
+                        if (title.isBlank()) continue
+                        out.add(
+                            Group(
+                                id = c.getLong(iId),
+                                title = title,
+                                system = true,
+                                count = 0,
+                                accountName = text(iName),
+                                accountType = text(iType),
+                                dataSet = text(iSet)
+                            )
+                        )
+                    }
                 }
+                if (out.isNotEmpty() || projection === basic) break
+            } catch (t: Throwable) {
+                out.clear()
             }
-        } catch (t: Throwable) {
         }
-        return out
+        return out.sortedWith(
+            compareBy<Group> { it.title.lowercase() }
+                .thenBy { it.accountName?.lowercase() ?: "" }
+                .thenBy { it.id }
+        )
     }
 
     private fun readMembership(out: HashMap<Long, MutableList<Long>>) {
@@ -229,7 +283,7 @@ class ContactsRepo(private val context: Context) {
         val lookupKey: String,
         var name: String,
         val starred: Boolean,
-        val photoUri: String?,
+        var photoUri: String?,
         var lastContacted: Long = 0L,
         var timesContacted: Int = 0,
         var customRingtone: String? = null
