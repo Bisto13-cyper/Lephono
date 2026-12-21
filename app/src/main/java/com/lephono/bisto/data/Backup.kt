@@ -733,7 +733,7 @@ object ScheduledBackup {
         try {
             ensureChannel(context)
             val openIntent = Intent().apply {
-                setClassName(context.packageName, context.packageName + ".MainActivity")
+                setClassName(context.packageName, "com.lephono.bisto.MainActivity")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val pending = PendingIntent.getActivity(

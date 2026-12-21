@@ -378,7 +378,7 @@ object PostCall {
             val body = bodyParts.joinToString(" · ")
 
             val openIntent = Intent().apply {
-                setClassName(context.packageName, context.packageName + ".MainActivity")
+                setClassName(context.packageName, "com.lephono.bisto.MainActivity")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_POSTCALL, 1)
                 putExtra(EXTRA_NUMBER, info.number)
