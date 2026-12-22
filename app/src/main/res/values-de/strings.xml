@@ -954,4 +954,10 @@
     <string name="notes_share">Notiz teilen</string>
     <string name="notes_delete_title">Diese Notiz löschen?</string>
     <string name="notes_delete_body">Die Notiz wird von diesem Telefon entfernt. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="settings_expand">Aufklappen</string>
+    <string name="settings_collapse">Zuklappen</string>
+    <string name="notes_count">%1$d Notizen</string>
+    <string name="notes_pinned_count">%1$d angeheftet</string>
+    <string name="notes_clear_all">Alle Notizen löschen</string>
+    <string name="notes_clear_all_body">Alle Notizen werden von diesem Telefon entfernt. Anrufnotizen sind nicht betroffen. Dies kann nicht rückgängig gemacht werden.</string>
 </resources>

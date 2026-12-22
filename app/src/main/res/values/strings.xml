@@ -953,4 +953,10 @@
     <string name="notes_share">Share note</string>
     <string name="notes_delete_title">Delete this note?</string>
     <string name="notes_delete_body">The note will be removed from this phone. This cannot be undone.</string>
+    <string name="settings_expand">Expand</string>
+    <string name="settings_collapse">Collapse</string>
+    <string name="notes_count">%1$d notes</string>
+    <string name="notes_pinned_count">%1$d pinned</string>
+    <string name="notes_clear_all">Clear all notes</string>
+    <string name="notes_clear_all_body">All notes will be removed from this phone. Call notes are not affected. This cannot be undone.</string>
 </resources>

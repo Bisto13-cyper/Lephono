@@ -37,10 +37,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,9 +62,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -78,6 +83,7 @@ import com.lephono.bisto.data.Backup
 import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.GroupPrefs
+import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.ScheduledBackup
 import com.lephono.bisto.platform.Diagnostics
@@ -231,7 +237,456 @@ fun SettingsScreen(
             Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleMedium)
         }
 
-        if (section == "phone") {
+        // Batch 2: six expandable Settings groups (App/Contacts/Phone/
+        // Messages/Recent/Notes). Headers expand inline; several groups can
+        // stay open at once. The section Settings was opened from starts
+        // expanded; App is always reachable as its own group.
+        val initialGroup = when (section) {
+            "groups" -> "contacts"
+            "messages_groups" -> "messages"
+            "contacts", "phone", "messages", "recent", "notes" -> section
+            else -> "app"
+        }
+        var expandedCsv by rememberSaveable { mutableStateOf(initialGroup) }
+        val expanded = expandedCsv.split(",").filter { it.isNotEmpty() }.toSet()
+        fun toggleGroup(key: String) {
+            expandedCsv = if (key in expanded) {
+                (expanded - key).joinToString(",")
+            } else {
+                (expanded + key).joinToString(",")
+            }
+        }
+
+        SettingsGroupHeader(
+            titleRes = R.string.settings_app,
+            expanded = "app" in expanded,
+            onToggle = { toggleGroup("app") }
+        )
+        if ("app" in expanded) {
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_app),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.language), style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Language names are autonyms: each is written in its own language
+                    // in every locale, so they are deliberately not string resources.
+                    listOf(
+                        Settings.LANG_SYSTEM to stringResource(R.string.language_system),
+                        Settings.LANG_EN to "English",
+                        Settings.LANG_AR to "العربية",
+                        Settings.LANG_DE to "Deutsch"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = settings.language == key,
+                            onClick = {
+                                if (settings.language != key) {
+                                    set { it.copy(language = key) }
+                                    // Locale is applied in attachBaseContext, so the
+                                    // activity has to restart to pick the new one up.
+                                    (context as? android.app.Activity)?.recreate()
+                                }
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Spacer(Modifier.size(10.dp))
+                Text(stringResource(R.string.theme), style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Settings.THEMES.forEach { t ->
+                        FilterChip(
+                            selected = settings.theme == t,
+                            onClick = { set { it.copy(theme = t) } },
+                            label = { Text(themeName(t)) }
+                        )
+                    }
+                }
+                Spacer(Modifier.size(10.dp))
+                Text(stringResource(R.string.accent), style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Settings.ACCENT_PRESET_INDICES.forEach { i ->
+                        AccentSwatch(
+                            color = Accents[i],
+                            selected = settings.accent == i,
+                            onClick = { set { it.copy(accent = i) } }
+                        )
+                    }
+                    FilterChip(
+                        selected = settings.accent == Settings.ACCENT_CUSTOM,
+                        onClick = { set { it.copy(accent = Settings.ACCENT_CUSTOM) } },
+                        label = { Text(stringResource(R.string.accent_custom)) }
+                    )
+                }
+                if (settings.accent == Settings.ACCENT_CUSTOM) {
+                    var hexText by remember {
+                        mutableStateOf(
+                            if (settings.customAccent != 0) AccentColor.formatHex(settings.customAccent)
+                            else ""
+                        )
+                    }
+                    var hexError by remember { mutableStateOf(false) }
+                    Spacer(Modifier.size(6.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        (ThemeBuilderSwatches + Accents.map { it.toArgb() })
+                            .distinct().forEach { swatch ->
+                                AccentSwatch(
+                                    color = Color(swatch),
+                                    selected = settings.customAccent == swatch,
+                                    onClick = {
+                                        set {
+                                            it.copy(
+                                                accent = Settings.ACCENT_CUSTOM,
+                                                customAccent = swatch
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                    }
+                    Spacer(Modifier.size(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = hexText,
+                            onValueChange = { v ->
+                                hexText = v; hexError = false
+                                AccentColor.parseHex(v)?.let { parsed ->
+                                    set {
+                                        it.copy(
+                                            accent = Settings.ACCENT_CUSTOM,
+                                            customAccent = parsed
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            isError = hexError,
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
+                        )
+                        Button(onClick = {
+                            val parsed = AccentColor.parseHex(hexText)
+                            if (parsed == null) {
+                                hexError = true
+                            } else {
+                                set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = parsed) }
+                            }
+                        }) {
+                            Text(stringResource(R.string.accent_apply))
+                        }
+                    }
+                    if (hexError) {
+                        Text(
+                            stringResource(R.string.accent_invalid),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                Spacer(Modifier.size(10.dp))
+                Text(stringResource(R.string.density), style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("compact" to R.string.density_compact, "comfortable" to R.string.density_comfortable, "large" to R.string.density_large)
+                        .forEach { (key, label) ->
+                            FilterChip(
+                                selected = settings.density == key,
+                                onClick = { set { it.copy(density = key) } },
+                                label = { Text(stringResource(label)) }
+                            )
+                        }
+                }
+                Spacer(Modifier.size(10.dp))
+                Text(stringResource(R.string.digits), style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !settings.arabicDigits,
+                        onClick = { set { it.copy(arabicDigits = false) } },
+                        label = { Text(stringResource(R.string.digits_latin)) }
+                    )
+                    FilterChip(
+                        selected = settings.arabicDigits,
+                        onClick = { set { it.copy(arabicDigits = true) } },
+                        label = { Text(stringResource(R.string.digits_arabic)) }
+                    )
+                }
+            }
+
+            ManagerEntries(listOf("permissions", "defaults", "storage", "theme", "icons", "backup", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
+
+            SectionCard {
+                Text(
+                    stringResource(R.string.backup),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.backup_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = { backupLauncher.launch("lephono-backup.json") }) {
+                    Text(stringResource(R.string.backup_app))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = { manager = "backup" }) {
+                    Text(stringResource(R.string.restore_app))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = { importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*")) }) {
+                    Text(stringResource(R.string.import_contacts))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = { manager = "backup" }) {
+                    Text(stringResource(R.string.s18_backup_title))
+                }
+                if (status != null) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = status ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            SectionCard {
+                Text(
+                    stringResource(R.string.about),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    text = stringResource(R.string.version) + " " + remember {
+                        try {
+                            context.packageManager
+                                .getPackageInfo(context.packageName, 0).versionName ?: ""
+                        } catch (t: Throwable) {
+                            ""
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        SettingsGroupHeader(
+            titleRes = R.string.settings_contacts,
+            expanded = "contacts" in expanded,
+            onToggle = { toggleGroup("contacts") }
+        )
+        if ("contacts" in expanded) {
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_contacts),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                SettingsRow(
+                    title = stringResource(R.string.show_groups),
+                    trailing = {
+                        Switch(
+                            checked = settings.showGroups,
+                            onCheckedChange = { v -> set { it.copy(showGroups = v) } }
+                        )
+                    }
+                )
+                SettingsRow(
+                    title = stringResource(R.string.show_favourites),
+                    trailing = {
+                        Switch(
+                            checked = settings.favouritesFirst,
+                            onCheckedChange = { v -> set { it.copy(favouritesFirst = v) } }
+                        )
+                    }
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("contacts", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "contacts" else st.tabThemes + ("contacts" to v))
+                    }
+                }
+            }
+
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.settings_groups_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("groups", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "groups" else st.tabThemes + ("groups" to v))
+                    }
+                }
+            }
+
+            // 1.9: Samsung-style show/hide per group. Hidden groups stay
+            // manageable here; Contacts excludes them from its group list,
+            // filter chips and counts. Each row badges where the group lives.
+            SectionCard {
+                Text(
+                    stringResource(R.string.l19_hide_groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.l19_hide_groups_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val allGroups = model.myGroups.collectAsState().value +
+                    model.systemGroups.collectAsState().value
+                val hiddenKeys = remember(hiddenGroupsTick) {
+                    GroupPrefs.hiddenKeys(context)
+                }
+                if (allGroups.isEmpty()) {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        stringResource(R.string.l19_no_groups),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                allGroups.forEach { group ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    group.title + " (" + group.count + ")",
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                GroupSourceBadge(group)
+                            }
+                            Text(
+                                groupSavedWhere(group),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                stringResource(R.string.l19_show_group),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = group.hideKey !in hiddenKeys,
+                            onCheckedChange = { show ->
+                                GroupPrefs.setHidden(context, group, !show)
+                                hiddenGroupsTick++
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 1.9: Settings > Contacts data — VCF import/export in Settings.
+            // The existing import entries (Backup card above, Contacts tab)
+            // stay; this is the same import plus a full .vcf export.
+            SectionCard {
+                Text(
+                    stringResource(R.string.l19_contacts_data),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.l19_contacts_data_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = {
+                    importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*"))
+                }) {
+                    Text(stringResource(R.string.c18_import_vcf))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+                    Text(stringResource(R.string.c18_export_all))
+                }
+                if (status != null) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = status ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // 1.9: reminders list (edit / snooze / delete).
+            SectionCard {
+                Text(
+                    stringResource(R.string.l19_reminders),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.l19_reminders_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = { showReminders = true }) {
+                    Text(stringResource(R.string.l19_reminders))
+                }
+            }
+            if (showReminders) {
+                val contactsNow = model.contacts.collectAsState().value
+                RemindersListDialog(
+                    nameForLookup = { key ->
+                        contactsNow.firstOrNull { it.lookupKey == key }?.name
+                    },
+                    onDismiss = { showReminders = false }
+                )
+            }
+
+            ManagerEntries(listOf("tags"), showHeader = false) { manager = it }
+        }
+
+        SettingsGroupHeader(
+            titleRes = R.string.settings_phone,
+            expanded = "phone" in expanded,
+            onToggle = { toggleGroup("phone") }
+        )
+        if ("phone" in expanded) {
             SectionCard {
                 Text(
                     stringResource(R.string.settings_phone),
@@ -524,10 +979,7 @@ fun SettingsScreen(
                 }
             }
             CallScreenSection(onOpenBlocked = onOpenBlocked)
-        }
 
-
-        if (section == "phone") {
             SectionCard {
                 Text(stringResource(R.string.screening_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.size(6.dp))
@@ -617,45 +1069,67 @@ fun SettingsScreen(
                     TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text(stringResource(R.string.screening_clear_log)) }
                 }
             }
+
+            ManagerEntries(listOf("sim"), showHeader = false) { manager = it }
         }
 
-        if (section == "contacts") {
+        SettingsGroupHeader(
+            titleRes = R.string.settings_messages,
+            expanded = "messages" in expanded,
+            onToggle = { toggleGroup("messages") }
+        )
+        if ("messages" in expanded) {
             SectionCard {
                 Text(
-                    stringResource(R.string.settings_contacts),
+                    stringResource(R.string.settings_messages),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
-                SettingsRow(
-                    title = stringResource(R.string.show_groups),
-                    trailing = {
-                        Switch(
-                            checked = settings.showGroups,
-                            onCheckedChange = { v -> set { it.copy(showGroups = v) } }
-                        )
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.show_favourites),
-                    trailing = {
-                        Switch(
-                            checked = settings.favouritesFirst,
-                            onCheckedChange = { v -> set { it.copy(favouritesFirst = v) } }
-                        )
-                    }
+                Text(
+                    stringResource(R.string.sms_role_explain),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.size(4.dp))
-                TabThemeRow("contacts", settings) { v ->
+                TabThemeRow("messages", settings) { v ->
                     set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "contacts" else st.tabThemes + ("contacts" to v))
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages" else st.tabThemes + ("messages" to v))
                     }
                 }
             }
+
+            SectionCard {
+                Text(
+                    stringResource(R.string.settings_messages_groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.messages_groups_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.size(4.dp))
+                TabThemeRow("messages_groups", settings) { v ->
+                    set { st ->
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages_groups" else st.tabThemes + ("messages_groups" to v))
+                    }
+                }
+            }
+
+            ManagerEntries(listOf("notifications"), showHeader = false) { manager = it }
         }
 
-        if (section == "recent") {
+        SettingsGroupHeader(
+            titleRes = R.string.settings_recent,
+            expanded = "recent" in expanded,
+            onToggle = { toggleGroup("recent") }
+        )
+        if ("recent" in expanded) {
             val blockedNow = model.blocked.collectAsState().value
             SectionCard {
                 Text(
@@ -755,243 +1229,113 @@ fun SettingsScreen(
             }
         }
 
-        if (section == "groups") {
+        SettingsGroupHeader(
+            titleRes = R.string.tab_notes,
+            expanded = "notes" in expanded,
+            onToggle = { toggleGroup("notes") }
+        )
+        if ("notes" in expanded) {
             SectionCard {
+                var notesTick by remember { mutableStateOf(0) }
+                var confirmClearNotes by remember { mutableStateOf(false) }
+                val notesNow = remember(notesTick) { NotesStore.all(context) }
                 Text(
-                    stringResource(R.string.settings_groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    stringResource(R.string.notes_count, notesNow.size),
+                    style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    stringResource(R.string.settings_groups_body),
+                    stringResource(
+                        R.string.notes_pinned_count,
+                        notesNow.count { it.pinned }
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.size(4.dp))
-                TabThemeRow("groups", settings) { v ->
+                TabThemeRow("notes", settings) { v ->
                     set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "groups" else st.tabThemes + ("groups" to v))
+                        st.copy(tabThemes = if (v == null) st.tabThemes - "notes" else st.tabThemes + ("notes" to v))
                     }
                 }
-            }
-        }
-
-        if (section == "messages_groups") {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_messages_groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.messages_groups_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("messages_groups", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages_groups" else st.tabThemes + ("messages_groups" to v))
-                    }
-                }
-            }
-        }
-
-        if (section == "messages") {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_messages),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.sms_role_explain),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("messages", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages" else st.tabThemes + ("messages" to v))
-                    }
-                }
-            }
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.settings_app),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.size(8.dp))
-            Text(stringResource(R.string.language), style = MaterialTheme.typography.bodyMedium)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Language names are autonyms: each is written in its own language
-                // in every locale, so they are deliberately not string resources.
-                listOf(
-                    Settings.LANG_SYSTEM to stringResource(R.string.language_system),
-                    Settings.LANG_EN to "English",
-                    Settings.LANG_AR to "العربية",
-                    Settings.LANG_DE to "Deutsch"
-                ).forEach { (key, label) ->
-                    FilterChip(
-                        selected = settings.language == key,
-                        onClick = {
-                            if (settings.language != key) {
-                                set { it.copy(language = key) }
-                                // Locale is applied in attachBaseContext, so the
-                                // activity has to restart to pick the new one up.
-                                (context as? android.app.Activity)?.recreate()
-                            }
-                        },
-                        label = { Text(label) }
-                    )
-                }
-            }
-            Spacer(Modifier.size(10.dp))
-            Text(stringResource(R.string.theme), style = MaterialTheme.typography.bodyMedium)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Settings.THEMES.forEach { t ->
-                    FilterChip(
-                        selected = settings.theme == t,
-                        onClick = { set { it.copy(theme = t) } },
-                        label = { Text(themeName(t)) }
-                    )
-                }
-            }
-            Spacer(Modifier.size(10.dp))
-            Text(stringResource(R.string.accent), style = MaterialTheme.typography.bodyMedium)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Settings.ACCENT_PRESET_INDICES.forEach { i ->
-                    AccentSwatch(
-                        color = Accents[i],
-                        selected = settings.accent == i,
-                        onClick = { set { it.copy(accent = i) } }
-                    )
-                }
-                FilterChip(
-                    selected = settings.accent == Settings.ACCENT_CUSTOM,
-                    onClick = { set { it.copy(accent = Settings.ACCENT_CUSTOM) } },
-                    label = { Text(stringResource(R.string.accent_custom)) }
-                )
-            }
-            if (settings.accent == Settings.ACCENT_CUSTOM) {
-                var hexText by remember {
-                    mutableStateOf(
-                        if (settings.customAccent != 0) AccentColor.formatHex(settings.customAccent)
-                        else ""
-                    )
-                }
-                var hexError by remember { mutableStateOf(false) }
-                Spacer(Modifier.size(6.dp))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = { confirmClearNotes = true },
+                    enabled = notesNow.isNotEmpty()
                 ) {
-                    (ThemeBuilderSwatches + Accents.map { it.toArgb() })
-                        .distinct().forEach { swatch ->
-                            AccentSwatch(
-                                color = Color(swatch),
-                                selected = settings.customAccent == swatch,
-                                onClick = {
-                                    set {
-                                        it.copy(
-                                            accent = Settings.ACCENT_CUSTOM,
-                                            customAccent = swatch
-                                        )
-                                    }
-                                }
-                            )
-                        }
+                    Text(stringResource(R.string.notes_clear_all))
                 }
-                Spacer(Modifier.size(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    androidx.compose.material3.OutlinedTextField(
-                        value = hexText,
-                        onValueChange = { v ->
-                            hexText = v; hexError = false
-                            AccentColor.parseHex(v)?.let { parsed ->
-                                set {
-                                    it.copy(
-                                        accent = Settings.ACCENT_CUSTOM,
-                                        customAccent = parsed
-                                    )
-                                }
-                            }
+                if (confirmClearNotes) {
+                    AlertDialog(
+                        onDismissRequest = { confirmClearNotes = false },
+                        title = { Text(stringResource(R.string.notes_clear_all)) },
+                        text = { Text(stringResource(R.string.notes_clear_all_body)) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                NotesStore.all(context).forEach { NotesStore.delete(context, it.id) }
+                                confirmClearNotes = false
+                                notesTick++
+                            }) { Text(stringResource(R.string.notes_clear_all)) }
                         },
-                        singleLine = true,
-                        isError = hexError,
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
-                    )
-                    Button(onClick = {
-                        val parsed = AccentColor.parseHex(hexText)
-                        if (parsed == null) {
-                            hexError = true
-                        } else {
-                            set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = parsed) }
+                        dismissButton = {
+                            TextButton(onClick = { confirmClearNotes = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
                         }
-                    }) {
-                        Text(stringResource(R.string.accent_apply))
-                    }
-                }
-                if (hexError) {
-                    Text(
-                        stringResource(R.string.accent_invalid),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
                     )
                 }
-            }
-            Spacer(Modifier.size(10.dp))
-            Text(stringResource(R.string.density), style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("compact" to R.string.density_compact, "comfortable" to R.string.density_comfortable, "large" to R.string.density_large)
-                    .forEach { (key, label) ->
-                        FilterChip(
-                            selected = settings.density == key,
-                            onClick = { set { it.copy(density = key) } },
-                            label = { Text(stringResource(label)) }
-                        )
-                    }
-            }
-            Spacer(Modifier.size(10.dp))
-            Text(stringResource(R.string.digits), style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !settings.arabicDigits,
-                    onClick = { set { it.copy(arabicDigits = false) } },
-                    label = { Text(stringResource(R.string.digits_latin)) }
-                )
-                FilterChip(
-                    selected = settings.arabicDigits,
-                    onClick = { set { it.copy(arabicDigits = true) } },
-                    label = { Text(stringResource(R.string.digits_arabic)) }
-                )
             }
         }
 
-        SectionCard {
+        Spacer(Modifier.size(30.dp))
+    }
+}
+
+
+/**
+ * Batch 2 top-level Settings group header: tapping expands/collapses the
+ * group inline on the same screen (no navigation, no Open button). A divider
+ * separates groups; several groups may stay expanded at the same time.
+ */
+@Composable
+private fun SettingsGroupHeader(titleRes: Int, expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() }
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            stringResource(titleRes),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            Icons.Filled.ArrowDropDown,
+            contentDescription = stringResource(
+                if (expanded) R.string.settings_collapse else R.string.settings_expand
+            ),
+            modifier = Modifier.rotate(if (expanded) 180f else 0f)
+        )
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+}
+
+/**
+ * Level-2 manager entries inside an expanded group: tapping a row opens that
+ * manager's existing dedicated screen (see [ManagerScreen]).
+ */
+@Composable
+private fun ManagerEntries(
+    keys: List<String>,
+    showHeader: Boolean = false,
+    onOpen: (String) -> Unit
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    SectionCard {
+        if (showHeader) {
             Text(
                 stringResource(R.string.s18_managers),
                 style = MaterialTheme.typography.labelLarge,
@@ -1003,202 +1347,30 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.size(6.dp))
-            MANAGERS.forEach { (key, titleRes) ->
-                SettingsRow(
-                    title = stringResource(titleRes),
-                    trailing = {
-                        TextButton(onClick = { manager = key }) {
-                            Text(stringResource(R.string.s18_open))
-                        }
-                    }
-                )
-            }
         }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.backup),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.backup_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.size(8.dp))
-            Button(onClick = { backupLauncher.launch("lephono-backup.json") }) {
-                Text(stringResource(R.string.backup_app))
-            }
-            Spacer(Modifier.size(6.dp))
-            Button(onClick = { manager = "backup" }) {
-                Text(stringResource(R.string.restore_app))
-            }
-            Spacer(Modifier.size(6.dp))
-            Button(onClick = { importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*")) }) {
-                Text(stringResource(R.string.import_contacts))
-            }
-            Spacer(Modifier.size(6.dp))
-            Button(onClick = { manager = "backup" }) {
-                Text(stringResource(R.string.s18_backup_title))
-            }
-            if (status != null) {
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = status ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        // 1.9: Settings > Contacts data — VCF import/export in Settings.
-        // The existing import entries (Backup card above, Contacts tab)
-        // stay; this is the same import plus a full .vcf export.
-        SectionCard {
-            Text(
-                stringResource(R.string.l19_contacts_data),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.l19_contacts_data_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.size(8.dp))
-            Button(onClick = {
-                importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*"))
-            }) {
-                Text(stringResource(R.string.c18_import_vcf))
-            }
-            Spacer(Modifier.size(6.dp))
-            Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
-                Text(stringResource(R.string.c18_export_all))
-            }
-            if (status != null) {
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = status ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        // 1.9: Samsung-style show/hide per group. Hidden groups stay
-        // manageable here; Contacts excludes them from its group list,
-        // filter chips and counts. Each row badges where the group lives.
-        SectionCard {
-            Text(
-                stringResource(R.string.l19_hide_groups),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.l19_hide_groups_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val allGroups = model.myGroups.collectAsState().value +
-                model.systemGroups.collectAsState().value
-            val hiddenKeys = remember(hiddenGroupsTick) {
-                GroupPrefs.hiddenKeys(context)
-            }
-            if (allGroups.isEmpty()) {
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    stringResource(R.string.l19_no_groups),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            allGroups.forEach { group ->
+        keys.forEach { key ->
+            val titleRes = MANAGERS.firstOrNull { it.first == key }?.second
+            if (titleRes != null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(key) }
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                group.title + " (" + group.count + ")",
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                            GroupSourceBadge(group)
-                        }
-                        Text(
-                            groupSavedWhere(group),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            stringResource(R.string.l19_show_group),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = group.hideKey !in hiddenKeys,
-                        onCheckedChange = { show ->
-                            GroupPrefs.setHidden(context, group, !show)
-                            hiddenGroupsTick++
-                        }
+                    Text(
+                        stringResource(titleRes),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.Filled.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.rotate(if (rtl) 90f else -90f)
                     )
                 }
             }
         }
-
-        // 1.9: reminders list (edit / snooze / delete).
-        SectionCard {
-            Text(
-                stringResource(R.string.l19_reminders),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.l19_reminders_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.size(8.dp))
-            Button(onClick = { showReminders = true }) {
-                Text(stringResource(R.string.l19_reminders))
-            }
-        }
-        if (showReminders) {
-            val contactsNow = model.contacts.collectAsState().value
-            RemindersListDialog(
-                nameForLookup = { key ->
-                    contactsNow.firstOrNull { it.lookupKey == key }?.name
-                },
-                onDismiss = { showReminders = false }
-            )
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.about),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.size(6.dp))
-            Text(
-                text = stringResource(R.string.version) + " " + remember {
-                    try {
-                        context.packageManager
-                            .getPackageInfo(context.packageName, 0).versionName ?: ""
-                    } catch (t: Throwable) {
-                        ""
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.size(30.dp))
     }
 }
 

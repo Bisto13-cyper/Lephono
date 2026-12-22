@@ -953,4 +953,10 @@
     <string name="notes_share">مشاركة الملاحظة</string>
     <string name="notes_delete_title">حذف هذه الملاحظة؟</string>
     <string name="notes_delete_body">ستتم إزالة الملاحظة من هذا الهاتف. لا يمكن التراجع عن هذا.</string>
+    <string name="settings_expand">توسيع</string>
+    <string name="settings_collapse">طي</string>
+    <string name="notes_count">%1$d ملاحظة</string>
+    <string name="notes_pinned_count">%1$d مثبّتة</string>
+    <string name="notes_clear_all">مسح كل الملاحظات</string>
+    <string name="notes_clear_all_body">هتتمسح كل الملاحظات من الموبايل ده. ملاحظات المكالمات مش هتتأثر. مينفعش التراجع.</string>
 </resources>
