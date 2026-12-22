@@ -12,6 +12,8 @@ import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.Prefs
+import com.lephono.bisto.data.SimIdentities
+import java.security.MessageDigest
 
 /**
  * SIM lines and the subId <-> PhoneAccountHandle mapping.
@@ -51,7 +53,10 @@ object Lines {
         val slot: Int,
         val label: String,
         val shortLabel: String,
-        val colourArgb: Int
+        val colourArgb: Int,
+        /** Badge shape id from core.SimBadges (Batch 5 identity). */
+        val shape: String = "circle",
+        val description: String = ""
     )
 
     // Slot colours, chosen to stay readable on the app's dark and light themes.
@@ -73,7 +78,9 @@ object Lines {
      */
     fun colourFor(context: Context, subId: Int, slot: Int): Int =
         try {
-            Prefs(context).load().simColor(subId) ?: colourForSlot(slot)
+            SimIdentities.forSubId(context, subId)?.badgeColor?.takeIf { it != 0 }
+                ?: Prefs(context).load().simColor(subId)
+                ?: colourForSlot(slot)
         } catch (t: Throwable) {
             colourForSlot(slot)
         }
@@ -110,6 +117,16 @@ object Lines {
                         ""
                     }
                 }
+                // ICCID is privileged on current Android; when readable we
+                // keep only its hash, as the SIM-identity key (Batch 5).
+                val iccidHash = try {
+                    val icc = i.iccId.orEmpty()
+                    if (icc.isBlank()) "" else MessageDigest.getInstance("SHA-256")
+                        .digest(icc.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                } catch (t: Throwable) {
+                    ""
+                }
                 out.add(
                     LineInfo(
                         subId = i.subscriptionId,
@@ -117,13 +134,21 @@ object Lines {
                         label = display.ifBlank { carrier }
                             .ifBlank { shortLabelForSlot(i.simSlotIndex) },
                         carrier = carrier,
-                        number = number
+                        number = number,
+                        iccidHash = iccidHash
                     )
                 )
             }
         } catch (t: Throwable) {
         }
-        return out.sortedBy { it.slot }
+        val sorted = out.sortedBy { it.slot }
+        // Keep SIM identities reconciled with what is inserted (slot moves
+        // are recorded; identity follows the SIM, not the slot).
+        try {
+            SimIdentities.sync(context, sorted)
+        } catch (t: Throwable) {
+        }
+        return sorted
     }
 
     fun lineFor(context: Context, subId: Int): LineInfo? =
@@ -132,24 +157,35 @@ object Lines {
     /** Badge for a remembered per-contact line (ContactStyle.lineSubId), or null. */
     fun badge(context: Context, subId: Int): LineBadge? {
         val line = lineFor(context, subId) ?: return null
+        return badgeFor(context, line)
+    }
+
+    /** Badge for a live line, consulting its SIM identity (Batch 5). */
+    fun badgeFor(context: Context, line: LineInfo): LineBadge {
+        val identity = try {
+            SimIdentities.forLine(context, line)
+        } catch (t: Throwable) {
+            null
+        }
+        val legacyLabel = try {
+            Prefs(context).load().simLabel(line.subId)
+        } catch (t: Throwable) {
+            null
+        }
         return LineBadge(
             subId = line.subId,
             slot = line.slot,
-            label = line.label,
+            label = identity?.displayName?.ifBlank { null } ?: legacyLabel ?: line.label,
             shortLabel = shortLabelForSlot(line.slot),
-            colourArgb = colourFor(context, line.subId, line.slot)
+            colourArgb = identity?.badgeColor?.takeIf { it != 0 }
+                ?: colourFor(context, line.subId, line.slot),
+            shape = identity?.badgeShape ?: "circle",
+            description = identity?.description.orEmpty()
         )
     }
 
-    fun badges(context: Context): List<LineBadge> = list(context).map { line ->
-        LineBadge(
-            subId = line.subId,
-            slot = line.slot,
-            label = line.label,
-            shortLabel = shortLabelForSlot(line.slot),
-            colourArgb = colourFor(context, line.subId, line.slot)
-        )
-    }
+    fun badges(context: Context): List<LineBadge> =
+        list(context).map { line -> badgeFor(context, line) }
 
     /** "SIM 1 · Vodafone" style label, or [fallback] when the line is gone. */
     fun labelFor(context: Context, subId: Int, fallback: String = ""): String {
@@ -310,9 +346,19 @@ object Lines {
                 }
             }
             if (label.isBlank()) label = shortLabelForSlot(slot)
+            // Identity name wins over the raw account label when set.
+            val identityLabel = if (subId >= 0) {
+                try {
+                    SimIdentities.forSubId(context, subId)?.displayName?.ifBlank { null }
+                } catch (t: Throwable) {
+                    null
+                }
+            } else {
+                null
+            }
             AccountOption(
                 handle = option.handle,
-                label = label,
+                label = identityLabel ?: label,
                 subId = subId,
                 slot = slot,
                 colourArgb = if (subId >= 0) colourFor(context, subId, slot) else colourForSlot(slot),

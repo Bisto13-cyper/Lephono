@@ -22,9 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,6 +76,7 @@ import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+import com.lephono.bisto.ui.lephonoActionIcon
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -233,7 +231,7 @@ fun RecentScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Filled.Lock,
+                            lephonoActionIcon("lock"),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )
@@ -777,7 +775,7 @@ private fun CallRowItem(
         if (onDetails != null) {
             IconButton(onClick = onDetails) {
                 Icon(
-                    Icons.Filled.Info,
+                    lephonoActionIcon("info"),
                     contentDescription = stringResource(R.string.details),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )

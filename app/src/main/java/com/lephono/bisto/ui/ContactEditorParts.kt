@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -39,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Birthday
+import com.lephono.bisto.core.TagDefs
 import com.lephono.bisto.data.ContactTags
 import java.time.Instant
 import java.time.LocalDate
@@ -104,26 +103,50 @@ fun TagDot(color: Int, size: Int = 10) {
     )
 }
 
+/** Display label for a tag category; custom categories show as typed. */
+@Composable
+fun tagCategoryLabel(category: String): String = when (
+    TagDefs.normalizeCategory(category).lowercase()
+) {
+    TagDefs.GENERAL -> stringResource(R.string.b10_tag_cat_general)
+    TagDefs.RELATIONSHIP -> stringResource(R.string.b10_tag_cat_relationship)
+    TagDefs.PHONE -> stringResource(R.string.b10_tag_cat_phone)
+    TagDefs.EMAIL -> stringResource(R.string.b10_tag_cat_email)
+    else -> TagDefs.normalizeCategory(category)
+}
+
 /**
- * Tag assignment for the staged editor. [tags] includes any tag invented
- * inline during this edit session (id `staged:<name>`, shown selected);
- * [onAddNewTag] only stages it — the real tag is created at Save time by
- * [ContactTags.resolveStaged], so discarding the edit creates nothing.
+ * Tag assignment for the staged editor (Batch 10). Global definitions are
+ * grouped by category; this contact's own tags sit in their own group and
+ * are marked as such. A newly invented tag is staged (see
+ * [TagDefs.encodeStaged]) and only becomes a definition at Save — by
+ * default it belongs to this contact only, and joining the global list is
+ * an explicit choice, so inventing a tag never alters global definitions.
+ * Selected phone/email tags can pin to one specific number/address.
  */
 @Composable
 fun TagSelector(
     tags: List<ContactTags.Tag>,
     selectedIds: Set<String>,
     onToggle: (String) -> Unit,
-    onAddNewTag: (String) -> Unit
+    onAddNewTag: (name: String, category: String, global: Boolean) -> Unit,
+    phones: List<String> = emptyList(),
+    emails: List<String> = emptyList(),
+    fieldValues: Map<String, String> = emptyMap(),
+    onFieldValue: (tagId: String, value: String?) -> Unit = { _, _ -> }
 ) {
     var newTagName by remember { mutableStateOf("") }
+    var newCategory by remember { mutableStateOf(TagDefs.GENERAL) }
+    var customCategory by remember { mutableStateOf("") }
+    var makeGlobal by remember { mutableStateOf(false) }
     Text(
         stringResource(R.string.c19_tags),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(Modifier.size(8.dp))
+    val globalTags = tags.filter { !it.local }
+    val localTags = tags.filter { it.local }
     if (tags.isEmpty()) {
         Text(
             stringResource(R.string.c19_no_tags),
@@ -131,12 +154,25 @@ fun TagSelector(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.size(8.dp))
-    } else {
+    }
+    val categories = (TagDefs.BUILT_IN_CATEGORIES +
+        globalTags.map { it.category }).distinctBy { it.lowercase() }
+    categories.forEach { category ->
+        val inCategory = globalTags.filter {
+            it.category.equals(category, ignoreCase = true)
+        }
+        if (inCategory.isEmpty()) return@forEach
+        Text(
+            tagCategoryLabel(category),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(4.dp))
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            tags.forEach { tag ->
+            inCategory.forEach { tag ->
                 FilterChip(
                     selected = tag.id in selectedIds,
                     onClick = { onToggle(tag.id) },
@@ -147,6 +183,69 @@ fun TagSelector(
         }
         Spacer(Modifier.size(8.dp))
     }
+    if (localTags.isNotEmpty()) {
+        Text(
+            stringResource(R.string.b10_tag_local_group),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(4.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            localTags.forEach { tag ->
+                FilterChip(
+                    selected = tag.id in selectedIds,
+                    onClick = { onToggle(tag.id) },
+                    leadingIcon = { TagDot(tag.color) },
+                    label = {
+                        Text(
+                            stringResource(
+                                R.string.b10_tag_local_chip,
+                                tagCategoryLabel(tag.category), tag.name
+                            )
+                        )
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+    }
+    // Pin selected phone/email tags to one field value.
+    tags.filter { it.id in selectedIds && TagDefs.isFieldCategory(it.category) }
+        .forEach { tag ->
+            val kind = TagDefs.fieldKind(tag.category) ?: return@forEach
+            val values = (if (kind == TagDefs.PHONE) phones else emails)
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (values.isEmpty()) return@forEach
+            Text(
+                stringResource(R.string.b10_tag_attach, tag.name),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(4.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = fieldValues[tag.id].isNullOrBlank(),
+                    onClick = { onFieldValue(tag.id, null) },
+                    label = { Text(stringResource(R.string.b10_tag_attach_any)) }
+                )
+                values.forEach { value ->
+                    FilterChip(
+                        selected = fieldValues[tag.id]?.let {
+                            TagDefs.fieldMatches(kind, it, value)
+                        } == true,
+                        onClick = { onFieldValue(tag.id, value) },
+                        label = { Text(value) }
+                    )
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+        }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = newTagName,
@@ -159,37 +258,103 @@ fun TagSelector(
         TextButton(
             enabled = newTagName.isNotBlank(),
             onClick = {
-                onAddNewTag(newTagName.trim())
+                val category = customCategory.trim()
+                    .ifBlank { newCategory }
+                onAddNewTag(newTagName.trim(), category, makeGlobal)
                 newTagName = ""
+                customCategory = ""
             }
         ) {
-            Icon(Icons.Filled.Add, contentDescription = null)
+            Icon(lephonoActionIcon("add"), contentDescription = null)
             Spacer(Modifier.size(4.dp))
             Text(stringResource(R.string.c19_add_tag))
         }
     }
+    Spacer(Modifier.size(4.dp))
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        categories.forEach { category ->
+            FilterChip(
+                selected = customCategory.isBlank() &&
+                    newCategory.equals(category, ignoreCase = true),
+                onClick = {
+                    newCategory = category
+                    customCategory = ""
+                },
+                label = { Text(tagCategoryLabel(category)) }
+            )
+        }
+    }
+    Spacer(Modifier.size(4.dp))
+    OutlinedTextField(
+        value = customCategory,
+        onValueChange = { customCategory = it },
+        label = { Text(stringResource(R.string.b10_tag_custom_category)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = makeGlobal, onCheckedChange = { makeGlobal = it })
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(
+                if (makeGlobal) R.string.b10_tag_scope_global
+                else R.string.b10_tag_scope_local
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
     Text(
-        stringResource(R.string.c19_tags_hint),
+        stringResource(R.string.b10_tags_hint),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 6.dp)
+        modifier = Modifier.padding(top = 4.dp)
     )
 }
 
-/** Read-only tag chips for the detail header area. */
+/**
+ * Read-only tag chips for the detail header: category-scoped label, a
+ * marker for contact-specific tags, and the pinned field value when the
+ * tag is attached to one number/address.
+ */
 @Composable
-fun TagChips(tags: List<ContactTags.Tag>) {
+fun TagChips(
+    tags: List<ContactTags.Tag>,
+    fieldValues: Map<String, String> = emptyMap()
+) {
     if (tags.isEmpty()) return
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         tags.forEach { tag ->
+            val base = if (tag.local) {
+                stringResource(
+                    R.string.b10_tag_local_chip,
+                    tagCategoryLabel(tag.category), tag.name
+                )
+            } else if (tag.category.equals(TagDefs.GENERAL, ignoreCase = true)) {
+                tag.name
+            } else {
+                stringResource(
+                    R.string.b10_tag_chip,
+                    tagCategoryLabel(tag.category), tag.name
+                )
+            }
+            val pinned = fieldValues[tag.id]?.takeIf { it.isNotBlank() }
             FilterChip(
                 selected = true,
                 onClick = { },
                 leadingIcon = { TagDot(tag.color) },
-                label = { Text(tag.name) }
+                label = {
+                    Text(
+                        if (pinned == null) base
+                        else stringResource(R.string.b10_tag_chip_field, base, pinned)
+                    )
+                }
             )
         }
     }

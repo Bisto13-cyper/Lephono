@@ -2,7 +2,6 @@ package com.lephono.bisto.ui
 
 import android.graphics.Bitmap
 import android.os.Build
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,9 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,15 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -194,7 +185,7 @@ fun CallEndButton(
 private fun EndIcon(icon: CallScreenPrefs.EndButtonIcon, size: androidx.compose.ui.unit.Dp) {
     when (icon) {
         CallScreenPrefs.EndButtonIcon.PHONE_DOWN -> Icon(
-            imageVector = Icons.Filled.Call,
+            imageVector = lephonoActionIcon("call"),
             contentDescription = null,
             tint = Color.White,
             // The stock handset points up-right; rotating it reads as "hang up".
@@ -203,7 +194,7 @@ private fun EndIcon(icon: CallScreenPrefs.EndButtonIcon, size: androidx.compose.
                 .rotate(135f)
         )
         CallScreenPrefs.EndButtonIcon.X -> Icon(
-            imageVector = Icons.Filled.Close,
+            imageVector = lephonoActionIcon("close"),
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(size)
@@ -232,7 +223,7 @@ fun CallAnswerButton(
         if (showLabel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    imageVector = Icons.Filled.Call,
+                    imageVector = lephonoActionIcon("call"),
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(size * 0.36f)
@@ -241,7 +232,7 @@ fun CallAnswerButton(
             }
         } else {
             Icon(
-                imageVector = Icons.Filled.Call,
+                imageVector = lephonoActionIcon("call"),
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(size * 0.44f)
@@ -250,9 +241,12 @@ fun CallAnswerButton(
     }
 }
 
-/** Glyphs for the in-call grid. Drawn by hand: material-icons-core (the only icon
- *  dependency) has no mic/bluetooth/speaker/keypad icons, and adding the extended
- *  set just for this screen would bloat the APK. */
+/** Glyphs for the in-call grid. Drawn as Lephono's own vectors
+ *  (ui/LephonoIcons.kt): material-icons-core has no mic/bluetooth/
+ *  speaker/keypad icons, and adding the extended set just for this
+ *  screen would bloat the APK. Batch 9: they now follow the owner's
+ *  filled/outline pack like every other icon; the call site keeps
+ *  control of the tint so they stay legible on the call backdrop. */
 enum class CallGlyph {
     RECORD, MIC, MIC_OFF, BLUETOOTH, SPEAKER, KEYPAD, MORE,
     HOLD, ADD_CALL, SWAP, MERGE, SIM, NOTE, ROUTE
@@ -260,118 +254,15 @@ enum class CallGlyph {
 
 @Composable
 fun CallGlyphIcon(glyph: CallGlyph, colour: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = w * 0.09f
-        fun p(x: Float, y: Float) = Offset(w * x, h * y)
-        fun line(a: Offset, b: Offset, width: Float = stroke) =
-            drawLine(colour, a, b, strokeWidth = width, cap = StrokeCap.Round)
-
-        when (glyph) {
-            CallGlyph.RECORD -> {
-                drawCircle(colour, radius = w * 0.30f, center = center, style = Stroke(stroke))
-                drawCircle(colour, radius = w * 0.17f, center = center)
-            }
-            CallGlyph.MIC, CallGlyph.MIC_OFF -> {
-                drawRoundRect(
-                    colour,
-                    topLeft = p(0.38f, 0.08f),
-                    size = Size(w * 0.24f, h * 0.44f),
-                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f)
-                )
-                drawArc(
-                    colour, startAngle = 0f, sweepAngle = 180f, useCenter = false,
-                    topLeft = p(0.22f, 0.30f), size = Size(w * 0.56f, h * 0.44f),
-                    style = Stroke(stroke, cap = StrokeCap.Round)
-                )
-                line(p(0.5f, 0.74f), p(0.5f, 0.92f))
-                if (glyph == CallGlyph.MIC_OFF) line(p(0.14f, 0.86f), p(0.86f, 0.14f))
-            }
-            CallGlyph.BLUETOOTH -> {
-                line(p(0.5f, 0.10f), p(0.5f, 0.90f))
-                line(p(0.5f, 0.10f), p(0.76f, 0.30f))
-                line(p(0.76f, 0.30f), p(0.30f, 0.62f))
-                line(p(0.30f, 0.38f), p(0.76f, 0.70f))
-                line(p(0.76f, 0.70f), p(0.5f, 0.90f))
-            }
-            CallGlyph.SPEAKER, CallGlyph.ROUTE -> {
-                // Horn: small rect + trapezoid, then sound arcs.
-                drawRect(colour, topLeft = p(0.10f, 0.40f), size = Size(w * 0.16f, h * 0.20f))
-                val horn = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(w * 0.26f, h * 0.40f)
-                    lineTo(w * 0.52f, h * 0.20f)
-                    lineTo(w * 0.52f, h * 0.80f)
-                    lineTo(w * 0.26f, h * 0.60f)
-                    close()
-                }
-                drawPath(horn, colour)
-                drawArc(
-                    colour, startAngle = -55f, sweepAngle = 110f, useCenter = false,
-                    topLeft = p(0.52f, 0.28f), size = Size(w * 0.34f, h * 0.44f),
-                    style = Stroke(stroke, cap = StrokeCap.Round)
-                )
-                drawArc(
-                    colour, startAngle = -55f, sweepAngle = 110f, useCenter = false,
-                    topLeft = p(0.60f, 0.16f), size = Size(w * 0.42f, h * 0.68f),
-                    style = Stroke(stroke, cap = StrokeCap.Round)
-                )
-            }
-            CallGlyph.KEYPAD -> {
-                for (row in 0..2) for (col in 0..2) {
-                    drawCircle(
-                        colour, radius = w * 0.075f,
-                        center = p(0.26f + col * 0.24f, 0.26f + row * 0.24f)
-                    )
-                }
-            }
-            CallGlyph.MORE -> {
-                for (col in 0..2) {
-                    drawCircle(colour, radius = w * 0.09f, center = p(0.22f + col * 0.28f, 0.5f))
-                }
-            }
-            CallGlyph.HOLD -> {
-                line(p(0.36f, 0.18f), p(0.36f, 0.82f), stroke * 1.6f)
-                line(p(0.64f, 0.18f), p(0.64f, 0.82f), stroke * 1.6f)
-            }
-            CallGlyph.ADD_CALL -> {
-                line(p(0.5f, 0.16f), p(0.5f, 0.84f), stroke * 1.3f)
-                line(p(0.16f, 0.5f), p(0.84f, 0.5f), stroke * 1.3f)
-            }
-            CallGlyph.SWAP -> {
-                line(p(0.16f, 0.34f), p(0.78f, 0.34f))
-                line(p(0.62f, 0.18f), p(0.80f, 0.34f))
-                line(p(0.62f, 0.50f), p(0.80f, 0.34f))
-                line(p(0.84f, 0.68f), p(0.22f, 0.68f))
-                line(p(0.38f, 0.52f), p(0.20f, 0.68f))
-                line(p(0.38f, 0.84f), p(0.20f, 0.68f))
-            }
-            CallGlyph.MERGE -> {
-                line(p(0.24f, 0.14f), p(0.5f, 0.52f))
-                line(p(0.76f, 0.14f), p(0.5f, 0.52f))
-                line(p(0.5f, 0.52f), p(0.5f, 0.88f))
-                drawCircle(colour, radius = w * 0.08f, center = p(0.24f, 0.14f))
-                drawCircle(colour, radius = w * 0.08f, center = p(0.76f, 0.14f))
-            }
-            CallGlyph.SIM -> {
-                drawRoundRect(
-                    colour, topLeft = p(0.24f, 0.10f), size = Size(w * 0.52f, h * 0.80f),
-                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
-                    style = Stroke(stroke)
-                )
-                drawRoundRect(
-                    colour, topLeft = p(0.38f, 0.38f), size = Size(w * 0.24f, h * 0.28f),
-                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
-                    style = Stroke(stroke * 0.8f)
-                )
-            }
-            CallGlyph.NOTE -> {
-                line(p(0.22f, 0.26f), p(0.78f, 0.26f))
-                line(p(0.22f, 0.5f), p(0.78f, 0.5f))
-                line(p(0.22f, 0.74f), p(0.58f, 0.74f))
-            }
-        }
-    }
+    Icon(
+        imageVector = lephonoCallGlyphIcon(
+            glyphName = glyph.name.lowercase(),
+            iconStyle = LocalLephonoIconAppearance.current.style
+        ),
+        contentDescription = null,
+        tint = colour,
+        modifier = modifier
+    )
 }
 
 /**

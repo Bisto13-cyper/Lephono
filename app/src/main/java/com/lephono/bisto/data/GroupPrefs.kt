@@ -2,6 +2,7 @@ package com.lephono.bisto.data
 
 import android.content.Context
 import com.lephono.bisto.core.Group
+import com.lephono.bisto.core.GroupVisibility
 
 /**
  * Samsung-style per-group visibility (1.9): the user can hide specific
@@ -30,6 +31,17 @@ object GroupPrefs {
     fun setHidden(context: Context, group: Group, hidden: Boolean) {
         val next = hiddenKeys(context).toMutableSet()
         if (hidden) next.add(group.hideKey) else next.remove(group.hideKey)
+        prefs(context).edit().putStringSet(KEY_HIDDEN, next).apply()
+    }
+
+    /**
+     * Batch 3 multi-select: Hide Selected / Show Selected for [keys]
+     * ([Group.hideKey] values) in one write. Contact groups only —
+     * message groups are a separate store and are never touched here.
+     */
+    fun setHiddenKeys(context: Context, keys: Set<String>, hidden: Boolean) {
+        if (keys.isEmpty()) return
+        val next = GroupVisibility.apply(hiddenKeys(context), keys, hidden)
         prefs(context).edit().putStringSet(KEY_HIDDEN, next).apply()
     }
 

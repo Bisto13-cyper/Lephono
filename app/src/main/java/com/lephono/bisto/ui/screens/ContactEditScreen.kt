@@ -21,10 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -73,6 +69,7 @@ import com.lephono.bisto.ui.SectionCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
  * Add-new-contact, with the same fields an existing contact has on its detail /
@@ -137,6 +134,9 @@ fun ContactEditScreen(
     // 1.9 tags: existing definitions plus any invented inline, staged until Save.
     var allTags by remember { mutableStateOf(ContactTags.all(context)) }
     var selectedTagIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fieldTagValues by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
     var confirmingDiscard by remember { mutableStateOf(false) }
     // Inline rows: Add appends a blank editable row and focuses it.
     var focusPhoneIndex by remember { mutableStateOf(-1) }
@@ -223,7 +223,8 @@ fun ContactEditScreen(
         myGroupIds.toString(), systemGroupIds.toString(),
         chosenAccount.toString(), customFields.toString(),
         hiddenContact.toString(), birthdayReminder.toString(),
-        ringtoneUri ?: "", selectedTagIds.toString()
+        ringtoneUri ?: "", selectedTagIds.toString(),
+        fieldTagValues.toString()
     ).joinToString("|")
     val initialFingerprint = remember { fingerprint }
     val dirty = fingerprint != initialFingerprint
@@ -264,11 +265,36 @@ fun ContactEditScreen(
                             if (lookupKey != null) {
                                 // Tags (including any created inline) are only
                                 // persisted now, at Save.
+                                val tagIdMap =
+                                    ContactTags.resolveStagedMapped(
+                                        context, lookupKey, selectedTagIds
+                                    )
                                 ContactTags.setFor(
                                     context, lookupKey,
-                                    ContactTags.resolveStaged(
-                                        context, selectedTagIds
-                                    )
+                                    tagIdMap.values.toSet()
+                                )
+                                ContactTags.setFieldTags(
+                                    context, lookupKey,
+                                    fieldTagValues.entries
+                                        .mapNotNull { (tagId, value) ->
+                                            val resolved = tagIdMap[tagId]
+                                                ?: return@mapNotNull null
+                                            val tag = ContactTags
+                                                .allForContact(
+                                                    context, lookupKey
+                                                )
+                                                .firstOrNull {
+                                                    it.id == resolved
+                                                }
+                                                ?: return@mapNotNull null
+                                            val kind = com.lephono.bisto
+                                                .core.TagDefs
+                                                .fieldKind(tag.category)
+                                                ?: return@mapNotNull null
+                                            ContactTags.FieldTag(
+                                                resolved, kind, value
+                                            )
+                                        }
                                 )
                                 for (groupId in myGroupIds) {
                                     model.setMember(groupId, lookupKey, true)
@@ -358,7 +384,7 @@ fun ContactEditScreen(
             IconButton(onClick = {
                 if (dirty && !saving) confirmingDiscard = true else onDone()
             }) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -451,7 +477,7 @@ fun ContactEditScreen(
                         IconButton(onClick = {
                             phones = phones.toMutableList().also { it.removeAt(index) }
                         }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.delete))
+                            Icon(lephonoActionIcon("close"), contentDescription = stringResource(R.string.delete))
                         }
                     }
                 }
@@ -478,7 +504,7 @@ fun ContactEditScreen(
                 phones = phones + ContactsWriter.PhoneEntry("")
                 focusPhoneIndex = phones.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_number))
             }
@@ -520,7 +546,7 @@ fun ContactEditScreen(
                         IconButton(onClick = {
                             emails = emails.toMutableList().also { it.removeAt(index) }
                         }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.delete))
+                            Icon(lephonoActionIcon("close"), contentDescription = stringResource(R.string.delete))
                         }
                     }
                 }
@@ -547,7 +573,7 @@ fun ContactEditScreen(
                 emails = emails + ContactsWriter.EmailEntry("")
                 focusEmailIndex = emails.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_email))
             }
@@ -701,7 +727,7 @@ fun ContactEditScreen(
                         FilterChip(
                             selected = lineSubId == line.subId,
                             onClick = { lineSubId = line.subId },
-                            label = { Text(line.label) }
+                            label = { Text(com.lephono.bisto.platform.Lines.labelFor(context, line.subId, line.label)) }
                         )
                     }
                 }
@@ -757,7 +783,7 @@ fun ContactEditScreen(
                                 .also { it.removeAt(index) }
                         }) {
                             Icon(
-                                Icons.Filled.Close,
+                                lephonoActionIcon("close"),
                                 contentDescription = stringResource(R.string.delete)
                             )
                         }
@@ -768,7 +794,7 @@ fun ContactEditScreen(
                 customFields = customFields + ContactMeta.CustomField("", "")
                 focusFieldIndex = customFields.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_field))
             }
@@ -841,22 +867,45 @@ fun ContactEditScreen(
                     } else {
                         selectedTagIds + id
                     }
+                    if (id !in selectedTagIds) {
+                        fieldTagValues = fieldTagValues - id
+                    }
                 },
-                onAddNewTag = { name ->
+                onAddNewTag = { name, category, global ->
                     val existing = allTags.firstOrNull {
-                        it.name.equals(name, ignoreCase = true)
+                        !it.local == global &&
+                            com.lephono.bisto.core.TagDefs.sameDefinition(
+                                it.category, it.name, category, name
+                            )
                     }
                     if (existing != null) {
                         selectedTagIds = selectedTagIds + existing.id
                     } else {
+                        val stagedId = com.lephono.bisto.core.TagDefs
+                            .encodeStaged(name, category, global)
                         val staged = ContactTags.Tag(
-                            ContactTags.STAGED_PREFIX + name, name,
-                            ContactTags.PALETTE[
-                                Math.floorMod(name.hashCode(), ContactTags.PALETTE.size)
-                            ]
+                            stagedId, name,
+                            ContactTags.PALETTE[Math.floorMod(
+                                com.lephono.bisto.core.TagDefs
+                                    .key(category, name).hashCode(),
+                                ContactTags.PALETTE.size
+                            )],
+                            com.lephono.bisto.core.TagDefs
+                                .normalizeCategory(category),
+                            local = !global
                         )
                         allTags = allTags + staged
                         selectedTagIds = selectedTagIds + staged.id
+                    }
+                },
+                phones = phones.map { it.number },
+                emails = emails.map { it.address },
+                fieldValues = fieldTagValues,
+                onFieldValue = { tagId, value ->
+                    fieldTagValues = if (value == null) {
+                        fieldTagValues - tagId
+                    } else {
+                        fieldTagValues + (tagId to value)
                     }
                 }
             )

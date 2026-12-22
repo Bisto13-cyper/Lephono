@@ -102,13 +102,32 @@ class InCallActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        // The call backdrop stays dark by design, but the glyphs follow
+        // the owner's icon pack (Batch 9), so provide the appearance
+        // without switching the whole call theme.
+        val iconSettings = try {
+            com.lephono.bisto.data.Prefs(applicationContext).load()
+        } catch (t: Throwable) {
+            null
+        }
         setContent {
             LephonoTheme(theme = "dark", accentIndex = 0) {
-                Surface(color = MaterialTheme.colorScheme.background) {
-                    InCallScreen(
-                        onFinish = { finish() },
-                        onBackground = { moveTaskToBack(true) }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalLephonoIconAppearance provides LephonoIconAppearance(
+                        style = com.lephono.bisto.core.Settings.sanitizedIconStyle(
+                            iconSettings?.iconStyle
+                        ),
+                        fillColor = iconSettings?.iconFillColor ?: 0,
+                        stateMode = com.lephono.bisto.core.IconSystem
+                            .sanitizedStateMode(iconSettings?.iconStateMode)
                     )
+                ) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        InCallScreen(
+                            onFinish = { finish() },
+                            onBackground = { moveTaskToBack(true) }
+                        )
+                    }
                 }
             }
         }

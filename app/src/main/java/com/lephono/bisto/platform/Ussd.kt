@@ -10,10 +10,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.telecom.TelecomManager
+import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.UssdDiagnosis
+import com.lephono.bisto.core.UssdDiagnosisMapper
+import com.lephono.bisto.core.UssdProblem
 import com.lephono.bisto.core.UssdHistoryEntry
 import com.lephono.bisto.data.UssdHistoryStore
 
@@ -57,8 +61,15 @@ object Ussd {
         /** Not a complete USSD code (see [Phones.ussdCode]); nothing was sent. */
         object InvalidCode : Result()
 
-        /** No telephony service / the platform threw before sending. */
-        object Unavailable : Result()
+        /** Menu reply was empty or held non-diallable characters. */
+        object InvalidReply : Result()
+
+        /**
+         * Could not send at all; [problem] says why (no telephony, SIM
+         * inactive, radio off, platform restriction, …) so the UI never
+         * has to guess. See core/UssdDiagnosis.kt.
+         */
+        data class Unavailable(val problem: UssdProblem) : Result()
 
         /** Handed to the system dialer (service codes, which the public
          *  sendUssdRequest API cannot run). Nothing more will arrive. */
@@ -69,6 +80,35 @@ object Ussd {
         ContextCompat.checkSelfPermission(
             context, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
+
+    /** False on devices with no telephony hardware (some tablets). */
+    fun hasTelephony(context: Context): Boolean = try {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    } catch (t: Throwable) {
+        true
+    }
+
+    /**
+     * The diagnosis for a failure [Result], or null for Response/HandedOff.
+     * One mapping for every surface (dialpad, codes vault) so a failure is
+     * named the same way everywhere.
+     */
+    fun diagnosisOf(result: Result): UssdDiagnosis? = when (result) {
+        is Result.Response ->
+            if (result.text.isBlank()) {
+                UssdDiagnosisMapper.of(UssdProblem.EMPTY_RESPONSE)
+            } else {
+                null
+            }
+        is Result.Failed -> UssdDiagnosisMapper.fromFailureCode(result.failureCode)
+        Result.TimedOut -> UssdDiagnosisMapper.of(UssdProblem.TIMED_OUT)
+        Result.PermissionDenied ->
+            UssdDiagnosisMapper.of(UssdProblem.PERMISSION_MISSING)
+        Result.InvalidCode -> UssdDiagnosisMapper.of(UssdProblem.INVALID_INPUT)
+        Result.InvalidReply -> UssdDiagnosisMapper.of(UssdProblem.INVALID_REPLY)
+        is Result.Unavailable -> UssdDiagnosisMapper.of(result.problem)
+        Result.HandedOff -> null
+    }
 
     /**
      * Send a complete USSD [code] (e.g. `*100#`) on [subId]'s line, or the
@@ -83,7 +123,15 @@ object Ussd {
         }
         if (Phones.isServiceCode(normalized)) {
             val opened = openInSystemDialer(context, normalized, subId)
-            onResult(if (opened) Result.HandedOff else Result.Unavailable)
+            onResult(
+                if (opened) {
+                    Result.HandedOff
+                } else {
+                    // Hidden service code and even the system dialer would
+                    // not take it: an Android platform restriction, named.
+                    Result.Unavailable(UssdProblem.PLATFORM_RESTRICTED)
+                }
+            )
             return
         }
         request(context, normalized, subId, onResult)
@@ -97,7 +145,8 @@ object Ussd {
     fun sendReply(context: Context, reply: String, subId: Int?, onResult: (Result) -> Unit) {
         val text = Phones.ussdReply(reply)
         if (text == null) {
-            onResult(Result.InvalidCode)
+            record(context, reply.trim(), subId, "invalid reply")
+            onResult(Result.InvalidReply)
             return
         }
         request(context, text, subId, onResult)
@@ -232,7 +281,8 @@ object Ussd {
         Result.TimedOut -> "timed out"
         Result.PermissionDenied -> "call permission denied"
         Result.InvalidCode -> "invalid code"
-        Result.Unavailable -> "unavailable on this line"
+        Result.InvalidReply -> "invalid reply"
+        is Result.Unavailable -> "unavailable (${result.problem})"
         Result.HandedOff -> "opened in system dialer"
     }
 
@@ -242,15 +292,38 @@ object Ussd {
         subId: Int?,
         onResult: (Result) -> Unit
     ) {
-        if (!hasCallPermission(context)) {
-            record(context, code, subId, describe(Result.PermissionDenied))
-            onResult(Result.PermissionDenied)
+        // Pre-flight diagnosis (Batch 6): name the blocker before sending
+        // instead of collapsing everything into one generic failure.
+        val preflight = UssdDiagnosisMapper.preflight(
+            codeValid = true, // send()/sendReply() already validated
+            hasCallPermission = hasCallPermission(context),
+            hasTelephony = hasTelephony(context),
+            chosenSimActive = subId == null || subId < 0 ||
+                isActiveSubscription(context, subId),
+            radioOff = isRadioOff(context, subId)
+        )
+        if (preflight != null) {
+            val result: Result = when (preflight.problem) {
+                UssdProblem.PERMISSION_MISSING -> Result.PermissionDenied
+                else -> Result.Unavailable(preflight.problem)
+            }
+            record(context, code, subId, describe(result))
+            onResult(result)
             return
         }
         val tm = telephonyFor(context, subId)
         if (tm == null) {
-            record(context, code, subId, describe(Result.Unavailable))
-            onResult(Result.Unavailable)
+            // Chosen SIM vanished between the check and here, or the
+            // platform refused to bind to it.
+            val result = Result.Unavailable(
+                if (subId != null && subId >= 0) {
+                    UssdProblem.SIM_INACTIVE
+                } else {
+                    UssdProblem.NO_TELEPHONY
+                }
+            )
+            record(context, code, subId, describe(result))
+            onResult(result)
             return
         }
         val handler = Handler(Looper.getMainLooper())
@@ -286,8 +359,13 @@ object Ussd {
             }, handler)
         } catch (t: SecurityException) {
             deliver(Result.PermissionDenied)
+        } catch (t: IllegalArgumentException) {
+            // The platform itself judged the code malformed.
+            deliver(Result.InvalidCode)
+        } catch (t: UnsupportedOperationException) {
+            deliver(Result.Unavailable(UssdProblem.PLATFORM_RESTRICTED))
         } catch (t: Throwable) {
-            deliver(Result.Unavailable)
+            deliver(Result.Unavailable(UssdProblem.UNKNOWN))
         }
     }
 
@@ -315,6 +393,29 @@ object Ussd {
             base.createForSubscriptionId(wanted)
         } catch (t: Throwable) {
             if (subId != null && subId >= 0) null else base
+        }
+    }
+
+    /**
+     * True only when the chosen line's radio is definitely off (airplane
+     * mode). Anything unknown — no READ_PHONE_STATE, OEM quirk — counts as
+     * on, so we never block a send that might have worked; the carrier
+     * callback then diagnoses it instead.
+     */
+    // Wrapped in try/catch; unknown counts as on.
+    @SuppressLint("MissingPermission")
+    private fun isRadioOff(context: Context, subId: Int?): Boolean {
+        return try {
+            val base = context.getSystemService(TelephonyManager::class.java)
+                ?: return false
+            val tm = if (subId != null && subId >= 0) {
+                base.createForSubscriptionId(subId)
+            } else {
+                base
+            }
+            tm.serviceState?.state == ServiceState.STATE_POWER_OFF
+        } catch (t: Throwable) {
+            false
         }
     }
 

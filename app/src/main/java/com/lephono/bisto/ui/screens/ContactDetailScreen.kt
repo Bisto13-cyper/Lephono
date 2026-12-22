@@ -24,16 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -103,6 +93,7 @@ import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
  * Detail entry point. Related contacts navigate by pushing onto a small stack
@@ -157,6 +148,7 @@ private data class EditorSnapshot(
     val ringtoneUri: String?,
     val ringtoneTitle: String?,
     val tagIds: Set<String>,
+    val fieldTagValues: Map<String, String>,
     val myGroupIds: Set<Long>,
     val stagedNewGroups: List<String>,
     val systemGroupIds: Set<Long>,
@@ -256,9 +248,18 @@ private fun ContactDetailContent(
     var ringtoneTitle by remember(lookupKey) {
         mutableStateOf(metaSaved.ringtoneTitle)
     }
-    var allTags by remember(lookupKey) { mutableStateOf(ContactTags.all(context)) }
+    var allTags by remember(lookupKey) {
+        mutableStateOf(ContactTags.allForContact(context, lookupKey))
+    }
     var selectedTagIds by remember(lookupKey) {
         mutableStateOf(ContactTags.idsFor(context, lookupKey))
+    }
+    // Batch 10: phone/email tags pinned to one number/address.
+    var fieldTagValues by remember(lookupKey) {
+        mutableStateOf(
+            ContactTags.fieldTagsFor(context, lookupKey)
+                .associate { it.tagId to it.value }
+        )
     }
     var myGroupIds by remember(lookupKey) { mutableStateOf<Set<Long>>(emptySet()) }
     var stagedNewGroups by remember(lookupKey) {
@@ -293,6 +294,10 @@ private fun ContactDetailContent(
     var relationQuery by remember { mutableStateOf("") }
     var relationKind by remember { mutableStateOf(ContactMeta.Relation.FAMILY) }
     var relationLabel by remember { mutableStateOf("") }
+    var relationMode by remember {
+        mutableStateOf(com.lephono.bisto.core.Relations.MODE_RECIPROCAL)
+    }
+    var relationInverseLabel by remember { mutableStateOf("") }
     var addingReminder by remember { mutableStateOf(false) }
     var editingReminder by remember {
         mutableStateOf<ContactMeta.Reminder?>(null)
@@ -329,6 +334,7 @@ private fun ContactDetailContent(
         ringtoneUri = ringtoneUri,
         ringtoneTitle = ringtoneTitle,
         tagIds = selectedTagIds,
+        fieldTagValues = fieldTagValues,
         myGroupIds = myGroupIds,
         stagedNewGroups = stagedNewGroups,
         systemGroupIds = systemGroupIds,
@@ -585,8 +591,23 @@ private fun ContactDetailContent(
                     }
                     PhotoLoader.invalidate(contact.photoUri)
                 }
-                resolvedTagIds = ContactTags.resolveStaged(context, selectedTagIds)
+                val tagIdMap = ContactTags.resolveStagedMapped(
+                    context, lookupKey, selectedTagIds
+                )
+                resolvedTagIds = tagIdMap.values.toSet()
                 ContactTags.setFor(context, lookupKey, resolvedTagIds)
+                ContactTags.setFieldTags(
+                    context, lookupKey,
+                    fieldTagValues.entries.mapNotNull { (tagId, value) ->
+                        val resolved = tagIdMap[tagId] ?: return@mapNotNull null
+                        val tag = ContactTags.allForContact(context, lookupKey)
+                            .firstOrNull { it.id == resolved }
+                            ?: return@mapNotNull null
+                        val kind = com.lephono.bisto.core.TagDefs
+                            .fieldKind(tag.category) ?: return@mapNotNull null
+                        ContactTags.FieldTag(resolved, kind, value)
+                    }
+                )
                 if (staged.systemGroupIds != base.systemGroupIds) {
                     if (!ContactsWriter.setSystemGroups(
                             context, lookupKey, staged.systemGroupIds
@@ -662,6 +683,11 @@ private fun ContactDetailContent(
             )
             withContext(Dispatchers.IO) {
                 ContactMeta.save(context, lookupKey, newMeta)
+                // Batch 4: keep reciprocal pair halves consistent with the
+                // staged add/remove that was just saved.
+                ContactMeta.syncRelationPairs(
+                    context, lookupKey, name, metaSaved.relations, relations
+                )
                 savedReminders.forEach {
                     ContactReminders.cancel(context, lookupKey, it)
                 }
@@ -673,7 +699,9 @@ private fun ContactDetailContent(
             savedReminders = reminders
             localBirthday = newLocalBirthday
             selectedTagIds = resolvedTagIds
-            allTags = ContactTags.all(context)
+            allTags = ContactTags.allForContact(context, lookupKey)
+            fieldTagValues = ContactTags.fieldTagsFor(context, lookupKey)
+                .associate { it.tagId to it.value }
             myGroupIds = finalMyGroupIds
             stagedNewGroups = emptyList()
             groupsTouched = true
@@ -728,7 +756,7 @@ private fun ContactDetailContent(
         ) {
             IconButton(onClick = { requestExit(onBack) }) {
                 Icon(
-                    Icons.Filled.ArrowBack,
+                    lephonoActionIcon("back"),
                     contentDescription = stringResource(R.string.back)
                 )
             }
@@ -811,7 +839,7 @@ private fun ContactDetailContent(
                 }
                 if (selectedTags.isNotEmpty()) {
                     Spacer(Modifier.size(10.dp))
-                    TagChips(selectedTags)
+                    TagChips(selectedTags, fieldTagValues)
                 }
             }
         }
@@ -823,11 +851,11 @@ private fun ContactDetailContent(
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             QuickAction(
-                icon = Icons.Filled.Call,
+                icon = lephonoActionIcon("call"),
                 label = stringResource(R.string.call_contact)
             ) { primaryNumber?.let { onCall(it) } }
             QuickAction(
-                icon = Icons.Filled.Send,
+                icon = lephonoActionIcon("send"),
                 label = stringResource(R.string.send_a_message)
             ) {
                 primaryNumber?.let {
@@ -835,7 +863,7 @@ private fun ContactDetailContent(
                 }
             }
             QuickAction(
-                icon = Icons.Filled.Edit,
+                icon = lephonoActionIcon("edit"),
                 label = stringResource(R.string.rename_contact)
             ) {
                 try {
@@ -844,7 +872,7 @@ private fun ContactDetailContent(
                 }
             }
             QuickAction(
-                icon = Icons.Filled.Share,
+                icon = lephonoActionIcon("share"),
                 label = stringResource(R.string.share_contact)
             ) { exportLauncher.launch(name.replace(" ", "-") + ".vcf") }
         }
@@ -941,7 +969,7 @@ private fun ContactDetailContent(
                     )
                     if (row.number.isNotBlank()) {
                         IconButton(onClick = { onCall(row.number) }) {
-                            Icon(Icons.Filled.Call, contentDescription = null)
+                            Icon(lephonoActionIcon("call"), contentDescription = null)
                         }
                     }
                     IconButton(onClick = {
@@ -949,7 +977,7 @@ private fun ContactDetailContent(
                             .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Close,
+                            lephonoActionIcon("close"),
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
@@ -984,7 +1012,7 @@ private fun ContactDetailContent(
                 )
                 focusPhoneIndex = phoneRows.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_number))
             }
@@ -1027,7 +1055,7 @@ private fun ContactDetailContent(
                     if (row.address.contains("@")) {
                         IconButton(onClick = { sendEmail(context, row.address) }) {
                             Icon(
-                                Icons.Filled.Email,
+                                lephonoActionIcon("mail"),
                                 contentDescription = stringResource(
                                     R.string.c18_send_email
                                 )
@@ -1039,7 +1067,7 @@ private fun ContactDetailContent(
                             .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Close,
+                            lephonoActionIcon("close"),
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
@@ -1074,7 +1102,7 @@ private fun ContactDetailContent(
                 )
                 focusEmailIndex = emailRows.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_email))
             }
@@ -1102,24 +1130,45 @@ private fun ContactDetailContent(
                     } else {
                         selectedTagIds + id
                     }
+                    if (id !in selectedTagIds) {
+                        fieldTagValues = fieldTagValues - id
+                    }
                 },
-                onAddNewTag = { tagName ->
+                onAddNewTag = { tagName, category, global ->
                     val existing = allTags.firstOrNull {
-                        it.name.equals(tagName, ignoreCase = true)
+                        it.local == !global &&
+                            com.lephono.bisto.core.TagDefs.sameDefinition(
+                                it.category, it.name, category, tagName
+                            )
                     }
                     if (existing != null) {
                         selectedTagIds = selectedTagIds + existing.id
                     } else {
+                        val stagedId = com.lephono.bisto.core.TagDefs
+                            .encodeStaged(tagName, category, global)
                         val staged = ContactTags.Tag(
-                            ContactTags.STAGED_PREFIX + tagName, tagName,
-                            ContactTags.PALETTE[
-                                Math.floorMod(
-                                    tagName.hashCode(), ContactTags.PALETTE.size
-                                )
-                            ]
+                            stagedId, tagName,
+                            ContactTags.PALETTE[Math.floorMod(
+                                com.lephono.bisto.core.TagDefs
+                                    .key(category, tagName).hashCode(),
+                                ContactTags.PALETTE.size
+                            )],
+                            com.lephono.bisto.core.TagDefs
+                                .normalizeCategory(category),
+                            local = !global
                         )
                         allTags = allTags + staged
                         selectedTagIds = selectedTagIds + staged.id
+                    }
+                },
+                phones = phoneRows.map { it.number },
+                emails = emailRows.map { it.address },
+                fieldValues = fieldTagValues,
+                onFieldValue = { tagId, value ->
+                    fieldTagValues = if (value == null) {
+                        fieldTagValues - tagId
+                    } else {
+                        fieldTagValues + (tagId to value)
                     }
                 }
             )
@@ -1171,7 +1220,7 @@ private fun ContactDetailContent(
                             .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Close,
+                            lephonoActionIcon("close"),
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
@@ -1182,7 +1231,7 @@ private fun ContactDetailContent(
                 linkRows = linkRows + LinkDraft(rowId(), "")
                 focusLinkIndex = linkRows.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.add_link))
             }
@@ -1248,7 +1297,7 @@ private fun ContactDetailContent(
                             .also { it.removeAt(index) }
                     }) {
                         Icon(
-                            Icons.Filled.Close,
+                            lephonoActionIcon("close"),
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
@@ -1258,7 +1307,7 @@ private fun ContactDetailContent(
                 customFields = customFields + FieldDraft(rowId(), "", "")
                 focusFieldIndex = customFields.lastIndex
             }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_field))
             }
@@ -1310,7 +1359,7 @@ private fun ContactDetailContent(
                         }
                     }) {
                         Icon(
-                            Icons.Filled.Delete,
+                            lephonoActionIcon("delete"),
                             contentDescription = stringResource(R.string.remove)
                         )
                     }
@@ -1331,7 +1380,11 @@ private fun ContactDetailContent(
                                 style = MaterialTheme.typography.bodyLarge
                             )
                             Text(
-                                relationLabel(relation),
+                                relationKindLabel(
+                                    com.lephono.bisto.core.Relations
+                                        .inverseKind(relation.kind),
+                                    relation.inverseLabel
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1340,7 +1393,7 @@ private fun ContactDetailContent(
                 }
             }
             TextButton(onClick = { addingRelation = true }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_relation))
             }
@@ -1403,14 +1456,14 @@ private fun ContactDetailContent(
                         }
                     }) {
                         Icon(
-                            Icons.Filled.Delete,
+                            lephonoActionIcon("delete"),
                             contentDescription = stringResource(R.string.delete)
                         )
                     }
                 }
             }
             TextButton(onClick = { addingReminder = true }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_reminder))
             }
@@ -1633,7 +1686,7 @@ private fun ContactDetailContent(
                                 lineSubId = line.subId
                                 styleTouched = true
                             },
-                            label = { Text(line.label) }
+                            label = { Text(com.lephono.bisto.platform.Lines.labelFor(context, line.subId, line.label)) }
                         )
                     }
                 }
@@ -1721,7 +1774,7 @@ private fun ContactDetailContent(
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = { newGroup = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Icon(lephonoActionIcon("add"), contentDescription = null)
                 }
             }
             Row(
@@ -1882,29 +1935,60 @@ private fun ContactDetailContent(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(
-                            ContactMeta.Relation.SPOUSE to
-                                R.string.c18_relation_spouse,
-                            ContactMeta.Relation.FAMILY to
-                                R.string.c18_relation_family,
-                            ContactMeta.Relation.COLLEAGUE to
-                                R.string.c18_relation_colleague,
-                            ContactMeta.Relation.CUSTOM to
-                                R.string.c18_relation_custom
-                        ).forEach { (kind, label) ->
-                            FilterChip(
-                                selected = relationKind == kind,
-                                onClick = { relationKind = kind },
-                                label = { Text(stringResource(label)) }
-                            )
-                        }
+                        com.lephono.bisto.core.Relations.KINDS
+                            .forEach { kind ->
+                                FilterChip(
+                                    selected = relationKind == kind,
+                                    onClick = { relationKind = kind },
+                                    label = { Text(relationKindLabel(kind)) }
+                                )
+                            }
                     }
-                    if (relationKind == ContactMeta.Relation.CUSTOM) {
+                    if (relationKind == ContactMeta.Relation.CUSTOM ||
+                        relationMode ==
+                        com.lephono.bisto.core.Relations.MODE_CUSTOM_RECIPROCAL
+                    ) {
                         OutlinedTextField(
                             value = relationLabel,
                             onValueChange = { relationLabel = it },
                             label = {
-                                Text(stringResource(R.string.c18_relation_label))
+                                Text(stringResource(R.string.rg_label_forward))
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                        )
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            com.lephono.bisto.core.Relations.MODE_ONEWAY to
+                                R.string.rg_mode_oneway,
+                            com.lephono.bisto.core.Relations.MODE_RECIPROCAL to
+                                R.string.rg_mode_reciprocal,
+                            com.lephono.bisto.core.Relations
+                                .MODE_CUSTOM_RECIPROCAL to R.string.rg_mode_custom
+                        ).forEach { (mode, label) ->
+                            FilterChip(
+                                selected = relationMode == mode,
+                                onClick = { relationMode = mode },
+                                label = { Text(stringResource(label)) }
+                            )
+                        }
+                    }
+                    if (relationMode ==
+                        com.lephono.bisto.core.Relations.MODE_CUSTOM_RECIPROCAL ||
+                        (relationMode ==
+                            com.lephono.bisto.core.Relations.MODE_RECIPROCAL &&
+                            relationKind == ContactMeta.Relation.CUSTOM)
+                    ) {
+                        OutlinedTextField(
+                            value = relationInverseLabel,
+                            onValueChange = { relationInverseLabel = it },
+                            label = {
+                                Text(stringResource(R.string.rg_label_reverse))
                             },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
@@ -1927,14 +2011,26 @@ private fun ContactDetailContent(
                                     relations = relations + ContactMeta.Relation(
                                         lookupKey = candidate.lookupKey,
                                         nameSnapshot = candidate.name,
-                                        kind = relationKind,
-                                        label = if (
-                                            relationKind ==
-                                            ContactMeta.Relation.CUSTOM
+                                        kind = if (relationMode ==
+                                            com.lephono.bisto.core.Relations
+                                                .MODE_CUSTOM_RECIPROCAL
                                         ) {
-                                            relationLabel.trim()
+                                            ContactMeta.Relation.CUSTOM
                                         } else {
+                                            relationKind
+                                        },
+                                        label = relationLabel.trim(),
+                                        mode = relationMode,
+                                        inverseLabel =
+                                            relationInverseLabel.trim(),
+                                        pairId = if (relationMode ==
+                                            com.lephono.bisto.core.Relations
+                                                .MODE_ONEWAY
+                                        ) {
                                             ""
+                                        } else {
+                                            java.util.UUID.randomUUID()
+                                                .toString()
                                         }
                                     )
                                     addingRelation = false
@@ -2083,12 +2179,4 @@ private fun QuickAction(
 
 @Composable
 private fun relationLabel(relation: ContactMeta.Relation): String =
-    when (relation.kind) {
-        ContactMeta.Relation.SPOUSE -> stringResource(R.string.c18_relation_spouse)
-        ContactMeta.Relation.FAMILY -> stringResource(R.string.c18_relation_family)
-        ContactMeta.Relation.COLLEAGUE ->
-            stringResource(R.string.c18_relation_colleague)
-        else -> relation.label.ifBlank {
-            stringResource(R.string.c18_relation_custom)
-        }
-    }
+    relationKindLabel(relation.kind, relation.label)

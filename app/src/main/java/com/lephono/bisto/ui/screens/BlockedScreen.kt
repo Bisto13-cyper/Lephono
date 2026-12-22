@@ -12,10 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -48,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
  * Blocked-numbers management: manual entry (number or SMS sender ID), the full
@@ -66,7 +63,7 @@ fun BlockedScreen(model: AppModel, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Text(
                 stringResource(R.string.blocked_list),
@@ -145,7 +142,7 @@ fun BlockedSection(model: AppModel, modifier: Modifier = Modifier) {
                             }
                         }
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Icon(lephonoActionIcon("add"), contentDescription = null)
                         Spacer(Modifier.size(4.dp))
                         Text(stringResource(R.string.block_number))
                     }
@@ -225,7 +222,7 @@ fun BlockedSection(model: AppModel, modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(onClick = { confirmingClear = true }) {
-                        Icon(Icons.Filled.Close, contentDescription = null)
+                        Icon(lephonoActionIcon("close"), contentDescription = null)
                         Spacer(Modifier.size(4.dp))
                         Text(stringResource(R.string.unblock_all))
                     }

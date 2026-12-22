@@ -174,5 +174,7 @@ data class LineInfo(
     val slot: Int,
     val label: String,
     val carrier: String,
-    val number: String
+    val number: String,
+    /** SHA-256 hex of the ICCID when the OS exposes it, else "" (Batch 5). */
+    val iccidHash: String = ""
 )

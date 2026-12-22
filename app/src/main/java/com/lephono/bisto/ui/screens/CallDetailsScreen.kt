@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -70,6 +66,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
  * One call in full: who it was (or what is known about an unknown number),
@@ -232,7 +229,7 @@ fun CallDetailsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Text(
                 stringResource(R.string.call_details),
@@ -298,7 +295,7 @@ fun CallDetailsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(onClick = { onCall(call.number) }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Filled.Call, contentDescription = null)
+                Icon(lephonoActionIcon("call"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.recall))
             }
@@ -306,7 +303,7 @@ fun CallDetailsScreen(
                 onClick = { SmsCompose.open(context, call.number) },
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Filled.Email, contentDescription = null)
+                Icon(lephonoActionIcon("mail"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.message_action))
             }

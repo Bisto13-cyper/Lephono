@@ -23,18 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -84,6 +72,7 @@ import com.lephono.bisto.ui.groupSavedWhere
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.TagDot
 import com.lephono.bisto.ui.localizeDigits
+import com.lephono.bisto.ui.lephonoActionIcon
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -94,7 +83,9 @@ fun ContactsScreen(
     groupsTab: Boolean,
     onGroupsTab: (Boolean) -> Unit,
     onOpenContact: (Long) -> Unit,
-    onAddContact: () -> Unit
+    onAddContact: () -> Unit,
+    // Batch 5: calls go through MainActivity's SIM priority + ask step.
+    onCallNumber: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -123,6 +114,8 @@ fun ContactsScreen(
     // 1.8: sort mode (persisted), hidden set, import/export status + pending import.
     var sortMode by remember { mutableStateOf(ContactMeta.sortMode(context)) }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    // Batch 4: Open Graph tab (relationship graph) at the top of Contacts.
+    var graphTab by rememberSaveable { mutableStateOf(false) }
     var metaTick by remember { mutableStateOf(0) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
@@ -248,83 +241,13 @@ fun ContactsScreen(
     }
     val favourites = remember(visibleContacts) { visibleContacts.filter { it.starred } }
 
-    // ---- 1.8 VCF import/export (SAF) ----
+    // ---- 1.8 VCF import/export (SAF); Batch 3: shared import engine ----
+    // Duplicate handling (skip/merge/new) is chosen in the confirmation
+    // dialog below; the write itself is AppModel.importParsed, the same
+    // path Settings > Contacts > Import/Export uses.
     fun doImport(parsed: List<VCard.Parsed>, mode: String) {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            var added = 0
-            var merged = 0
-            var skipped = 0
-            val existing = visibleContacts
-            for (card in parsed) {
-                val match = existing.firstOrNull { c ->
-                    c.numbers.any { n ->
-                        card.numbers.any { Phones.normalize(it) == n.normalized && n.normalized.isNotEmpty() }
-                    } || c.emails.any { e ->
-                        card.emails.any { it.equals(e.address, ignoreCase = true) }
-                    } || (card.name.isNotBlank() && c.name.equals(card.name, ignoreCase = true) &&
-                        (card.numbers.isEmpty() || c.numbers.isEmpty()))
-                }
-                when {
-                    match == null || mode == "new" -> {
-                        val parts = card.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                        val created = ContactsWriter.addFull(
-                            context,
-                            ContactsWriter.NewContact(
-                                givenName = parts.firstOrNull() ?: card.name,
-                                familyName = parts.drop(1).joinToString(" "),
-                                phones = card.numbers.map { ContactsWriter.PhoneEntry(it) },
-                                emails = card.emails.map { ContactsWriter.EmailEntry(it) },
-                                note = card.note,
-                                birthday = card.birthday ?: "",
-                                websites = card.urls,
-                                company = card.company
-                            )
-                        )
-                        if (created != null) {
-                            added++
-                            val key = created.lookupKey
-                            if (key != null && card.customFields.isNotEmpty()) {
-                                ContactMeta.update(context, key) {
-                                    it.copy(customFields = card.customFields, contactName = card.name)
-                                }
-                            }
-                        } else skipped++
-                    }
-                    mode == "merge" && match != null -> {
-                        var changed = false
-                        for (number in card.numbers) {
-                            if (match.numbers.none { it.normalized == Phones.normalize(number) }) {
-                                if (ContactsWriter.addNumber(context, match.lookupKey, number)) changed = true
-                            }
-                        }
-                        for (email in card.emails) {
-                            if (match.emails.none { it.address.equals(email, ignoreCase = true) }) {
-                                if (ContactsWriter.addEmail(context, match.lookupKey, email)) changed = true
-                            }
-                        }
-                        for (url in card.urls) {
-                            if (ContactExtras.addWebsite(context, match.lookupKey, url)) changed = true
-                        }
-                        if (!card.birthday.isNullOrBlank() &&
-                            ContactExtras.load(context, match.id).birthday.isNullOrBlank()
-                        ) {
-                            if (ContactExtras.setBirthday(context, match.lookupKey, card.birthday)) changed = true
-                        }
-                        if (card.customFields.isNotEmpty()) {
-                            ContactMeta.update(context, match.lookupKey) { meta ->
-                                meta.copy(
-                                    customFields = (meta.customFields + card.customFields)
-                                        .distinctBy { it.label.lowercase() to it.value },
-                                    contactName = match.name
-                                )
-                            }
-                            changed = true
-                        }
-                        if (changed) merged++ else skipped++
-                    }
-                    else -> skipped++
-                }
-            }
+            val (added, merged, skipped) = model.importParsed(parsed, mode)
             val status = context.getString(R.string.c18_import_done, added, merged, skipped)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 importStatus = status
@@ -389,14 +312,19 @@ fun ContactsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = !groupsTab,
-                        onClick = { onGroupsTab(false) },
+                        selected = !groupsTab && !graphTab,
+                        onClick = { graphTab = false; onGroupsTab(false) },
                         label = { Text(stringResource(R.string.numbers)) }
                     )
                     FilterChip(
-                        selected = groupsTab,
-                        onClick = { onGroupsTab(true) },
+                        selected = groupsTab && !graphTab,
+                        onClick = { graphTab = false; onGroupsTab(true) },
                         label = { Text(stringResource(R.string.groups)) }
+                    )
+                    FilterChip(
+                        selected = graphTab,
+                        onClick = { graphTab = true },
+                        label = { Text(stringResource(R.string.rg_open_graph)) }
                     )
                 }
             } else {
@@ -408,7 +336,7 @@ fun ContactsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { selected = emptySet() }) {
-                            Icon(Icons.Filled.Close, contentDescription = null)
+                            Icon(lephonoActionIcon("close"), contentDescription = null)
                         }
                         Text(
                             text = "${selected.size}",
@@ -453,10 +381,10 @@ fun ContactsScreen(
                             )
                         }
                         IconButton(onClick = { pickingGroup = true }) {
-                            Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.add_to_group))
+                            Icon(lephonoActionIcon("check"), contentDescription = stringResource(R.string.add_to_group))
                         }
                         IconButton(onClick = { confirmingDelete = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
+                            Icon(lephonoActionIcon("delete"), contentDescription = stringResource(R.string.delete))
                         }
                     }
                 }
@@ -486,7 +414,9 @@ fun ContactsScreen(
                 }
             }
 
-            if (groupsTab && openGroupVisible != null) {
+            if (graphTab) {
+                RelationshipGraphScreen(model = model, onOpenContact = onOpenContact, onCallNumber = onCallNumber)
+            } else if (groupsTab && openGroupVisible != null) {
                 // Re-read the group from the flows so a rename / new photo shows
                 // immediately instead of the stale copy that was tapped.
                 val tapped = openGroupVisible
@@ -506,7 +436,7 @@ fun ContactsScreen(
                         ) {
                             IconButton(onClick = { openGroup = null }) {
                                 Icon(
-                                    Icons.Filled.ArrowBack,
+                                    lephonoActionIcon("back"),
                                     contentDescription = stringResource(R.string.back)
                                 )
                             }
@@ -543,7 +473,7 @@ fun ContactsScreen(
                             if (!open.system) {
                                 IconButton(onClick = { startEditingGroup(open) }) {
                                     Icon(
-                                        Icons.Filled.Edit,
+                                        lephonoActionIcon("edit"),
                                         contentDescription = stringResource(R.string.edit_group)
                                     )
                                 }
@@ -561,11 +491,11 @@ fun ContactsScreen(
                                 enabled = reachable.isNotEmpty(),
                                 onClick = {
                                     reachable.firstOrNull()?.let {
-                                        Dialer.place(context, it.second)
+                                        onCallNumber(it.second)
                                     }
                                 }
                             ) {
-                                Icon(Icons.Filled.Call, contentDescription = null)
+                                Icon(lephonoActionIcon("call"), contentDescription = null)
                                 Spacer(Modifier.size(4.dp))
                                 Text(stringResource(R.string.call))
                             }
@@ -582,7 +512,7 @@ fun ContactsScreen(
                                     )
                                 }
                             ) {
-                                Icon(Icons.Filled.Send, contentDescription = null)
+                                Icon(lephonoActionIcon("send"), contentDescription = null)
                                 Spacer(Modifier.size(4.dp))
                                 Text(stringResource(R.string.message_action))
                             }
@@ -634,11 +564,11 @@ fun ContactsScreen(
                                 }
                             }
                             c.primary?.let { p2 ->
-                                IconButton(onClick = { Dialer.place(context, p2.number) }) {
-                                    Icon(Icons.Filled.Call, contentDescription = null)
+                                IconButton(onClick = { onCallNumber(p2.number) }) {
+                                    Icon(lephonoActionIcon("call"), contentDescription = null)
                                 }
                                 IconButton(onClick = { SmsCompose.open(context, p2.number) }) {
-                                    Icon(Icons.Filled.Send, contentDescription = null)
+                                    Icon(lephonoActionIcon("send"), contentDescription = null)
                                 }
                             }
                             if (!open.system) {
@@ -646,7 +576,7 @@ fun ContactsScreen(
                                     model.setMember(open.id, c.lookupKey, false)
                                 }) {
                                     Icon(
-                                        Icons.Filled.Close,
+                                        lephonoActionIcon("close"),
                                         contentDescription = stringResource(R.string.remove_from_group)
                                     )
                                 }
@@ -679,11 +609,11 @@ fun ContactsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = { Dialer.place(context, number) }) {
-                                Icon(Icons.Filled.Call, contentDescription = null)
+                            IconButton(onClick = { onCallNumber(number) }) {
+                                Icon(lephonoActionIcon("call"), contentDescription = null)
                             }
                             IconButton(onClick = { SmsCompose.open(context, number) }) {
-                                Icon(Icons.Filled.Send, contentDescription = null)
+                                Icon(lephonoActionIcon("send"), contentDescription = null)
                             }
                             if (!open.system) {
                                 IconButton(onClick = {
@@ -702,7 +632,7 @@ fun ContactsScreen(
                                     }
                                 }) {
                                     Icon(
-                                        Icons.Filled.Close,
+                                        lephonoActionIcon("close"),
                                         contentDescription = stringResource(R.string.remove_from_group)
                                     )
                                 }
@@ -741,7 +671,7 @@ fun ContactsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     placeholder = { Text(stringResource(R.string.search_contacts)) },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    leadingIcon = { Icon(lephonoActionIcon("search"), contentDescription = null) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
                 )
@@ -849,7 +779,27 @@ fun ContactsScreen(
                                     }
                                 },
                                 leadingIcon = { TagDot(tag.color) },
-                                label = { Text(tag.name) }
+                                label = {
+                                    Text(
+                                        if (tag.category.equals(
+                                                com.lephono.bisto.core
+                                                    .TagDefs.GENERAL,
+                                                ignoreCase = true
+                                            )
+                                        ) {
+                                            tag.name
+                                        } else {
+                                            stringResource(
+                                                R.string.b10_tag_chip,
+                                                com.lephono.bisto.ui
+                                                    .tagCategoryLabel(
+                                                        tag.category
+                                                    ),
+                                                tag.name
+                                            )
+                                        }
+                                    )
+                                }
                             )
                         }
                     }
@@ -976,14 +926,14 @@ fun ContactsScreen(
                             c.emails.firstOrNull()?.let { email ->
                                 IconButton(onClick = { sendEmail(context, email.address) }) {
                                     Icon(
-                                        Icons.Filled.Email,
+                                        lephonoActionIcon("mail"),
                                         contentDescription = stringResource(R.string.c18_send_email)
                                     )
                                 }
                             }
                             if (c.starred) {
                                 Icon(
-                                    Icons.Filled.Star,
+                                    lephonoActionIcon("star"),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -995,7 +945,7 @@ fun ContactsScreen(
             }
         }
 
-        if (groupsTab && openGroupVisible != null && openGroupVisible.system.not()) {
+        if (!graphTab && groupsTab && openGroupVisible != null && openGroupVisible.system.not()) {
             FloatingActionButton(
                 onClick = { addingMembersTo = openGroupVisible },
                 modifier = Modifier
@@ -1003,11 +953,11 @@ fun ContactsScreen(
                     .padding(20.dp),
                 containerColor = MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
             }
         }
 
-        if (groupsTab && openGroupVisible == null) {
+        if (!graphTab && groupsTab && openGroupVisible == null) {
             FloatingActionButton(
                 onClick = { creatingGroup = true },
                 modifier = Modifier
@@ -1015,11 +965,11 @@ fun ContactsScreen(
                     .padding(20.dp),
                 containerColor = MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
             }
         }
 
-        if (selected.isEmpty() && !groupsTab) {
+        if (selected.isEmpty() && !groupsTab && !graphTab) {
             FloatingActionButton(
                 onClick = onAddContact,
                 modifier = Modifier
@@ -1027,7 +977,7 @@ fun ContactsScreen(
                     .padding(20.dp),
                 containerColor = MaterialTheme.colorScheme.primary
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(lephonoActionIcon("add"), contentDescription = null)
             }
         }
     }
@@ -1104,7 +1054,7 @@ fun ContactsScreen(
                                     model.refreshLocal()
                                 }
                             }) {
-                                Icon(Icons.Filled.Close, contentDescription = null)
+                                Icon(lephonoActionIcon("close"), contentDescription = null)
                             }
                         }
                     }
@@ -1132,7 +1082,7 @@ fun ContactsScreen(
                                 )
                                 if (isIn) {
                                     Icon(
-                                        Icons.Filled.Check,
+                                        lephonoActionIcon("check"),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -1335,7 +1285,7 @@ fun ContactsScreen(
                     options.forEach { (label, number) ->
                         TextButton(onClick = {
                             choosingCallFor = null
-                            Dialer.place(context, number)
+                            onCallNumber(number)
                         }) {
                             Text(
                                 if (label == number) Phones.format(number)
@@ -1388,15 +1338,7 @@ fun ContactsScreen(
 
     val pending = pendingImport
     if (pending != null) {
-        val duplicateCount = pending.count { card ->
-            visibleContacts.any { c ->
-                c.numbers.any { n ->
-                    card.numbers.any { Phones.normalize(it) == n.normalized && n.normalized.isNotEmpty() }
-                } || c.emails.any { e ->
-                    card.emails.any { it.equals(e.address, ignoreCase = true) }
-                } || (card.name.isNotBlank() && c.name.equals(card.name, ignoreCase = true))
-            }
-        }
+        val duplicateCount = model.duplicateCount(pending)
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text(stringResource(R.string.c18_import_title)) },

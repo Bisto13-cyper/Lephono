@@ -23,11 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -56,6 +51,7 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.platform.Ussd
 import com.lephono.bisto.ui.EmptyState
+import com.lephono.bisto.ui.lephonoActionIcon
 
 @Composable
 fun CodesScreen(model: AppModel, onBack: () -> Unit) {
@@ -69,7 +65,7 @@ fun CodesScreen(model: AppModel, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Text(
                 stringResource(R.string.important_codes),
@@ -103,7 +99,7 @@ private fun UnlockPanel(onUnlocked: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
-            Icons.Filled.Lock,
+            lephonoActionIcon("lock"),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(42.dp)
@@ -157,41 +153,26 @@ private fun CodesList(model: AppModel) {
         // Same line the dialpad would use.
         val subId = model.prefs.dialpadSimSubId()
         Ussd.send(context, normalized, subId) { result ->
-            when (result) {
-                is Ussd.Result.Response ->
-                    if (result.text.isBlank()) {
-                        status = context.getString(R.string.ussd_failed)
-                        failedCode = normalized
+            // Batch 6: same diagnosed, distinct messages as the dialpad;
+            // the system-dialer fallback is offered only when it can help.
+            val diagnosis = Ussd.diagnosisOf(result)
+            when {
+                result is Ussd.Result.Response && diagnosis == null ->
+                    status = result.text
+                result is Ussd.Result.HandedOff ->
+                    status = context.getString(R.string.ussd_opened_system)
+                diagnosis != null -> {
+                    status = ussdProblemMessage(context, diagnosis)
+                    failedCode = if (diagnosis.canOpenSystemDialer) {
+                        normalized
                     } else {
-                        status = result.text
+                        null
                     }
-                is Ussd.Result.Failed -> {
-                    status = context.getString(
-                        when (result.failure) {
-                            Phones.UssdFailure.RETURN_FAILURE -> R.string.ussd_rejected
-                            Phones.UssdFailure.SERVICE_UNAVAILABLE ->
-                                R.string.ussd_unavailable_line
-                            Phones.UssdFailure.UNKNOWN -> R.string.ussd_failed
-                        }
-                    )
-                    failedCode = normalized
                 }
-                Ussd.Result.TimedOut -> {
-                    status = context.getString(R.string.ussd_timeout)
-                    failedCode = normalized
-                }
-                Ussd.Result.PermissionDenied -> {
-                    status = context.getString(R.string.ussd_permission)
-                    failedCode = normalized
-                }
-                Ussd.Result.InvalidCode ->
-                    status = context.getString(R.string.ussd_incomplete)
-                Ussd.Result.Unavailable -> {
+                else -> {
                     status = context.getString(R.string.ussd_failed)
                     failedCode = normalized
                 }
-                Ussd.Result.HandedOff ->
-                    status = context.getString(R.string.ussd_opened_system)
             }
         }
         model.markCodeUsed(code.id)
@@ -208,7 +189,7 @@ private fun CodesList(model: AppModel) {
             if (granted) {
                 runCode(code)
             } else {
-                status = context.getString(R.string.ussd_permission)
+                status = context.getString(R.string.b6_ussd_permission)
                 failedCode = Phones.ussdCode(code.payload)
             }
         }
@@ -243,7 +224,7 @@ private fun CodesList(model: AppModel) {
                 singleLine = true
             )
             IconButton(onClick = { adding = true }) {
-                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_code))
+                Icon(lephonoActionIcon("add"), contentDescription = stringResource(R.string.add_code))
             }
         }
 
@@ -342,7 +323,7 @@ private fun CodeRow(
         }
         TextButton(onClick = onCopy) { Text(stringResource(R.string.copy)) }
         IconButton(onClick = onDelete) {
-            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
+            Icon(lephonoActionIcon("delete"), contentDescription = stringResource(R.string.delete))
         }
     }
 }

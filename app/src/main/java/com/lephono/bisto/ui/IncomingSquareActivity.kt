@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,9 +70,7 @@ class IncomingSquareActivity : ComponentActivity() {
         }
         setContent {
             LephonoTheme(
-                theme = settings?.theme ?: "dark",
-                accentIndex = settings?.accent ?: 0,
-                customAccent = settings?.customAccent ?: 0
+                settings = settings ?: com.lephono.bisto.core.Settings()
             ) {
                 IncomingSquareScreen(
                     onAnswered = {
@@ -232,7 +227,7 @@ fun IncomingSquareCard(
                         contentColor = Color.White
                     )
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = null)
+                    Icon(lephonoActionIcon("close"), contentDescription = null)
                     Spacer(Modifier.size(6.dp))
                     Text(stringResource(R.string.reject))
                 }
@@ -244,7 +239,7 @@ fun IncomingSquareCard(
                         contentColor = Color.White
                     )
                 ) {
-                    Icon(Icons.Filled.Call, contentDescription = null)
+                    Icon(lephonoActionIcon("call"), contentDescription = null)
                     Spacer(Modifier.size(6.dp))
                     Text(stringResource(R.string.answer))
                 }

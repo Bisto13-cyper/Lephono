@@ -18,6 +18,7 @@ import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.ThemeEngine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -239,8 +240,14 @@ object Backup {
         s.put("customThemeBackground", settings.customThemeBackground)
         s.put("customThemeSurface", settings.customThemeSurface)
         s.put("customThemeText", settings.customThemeText)
+        s.put("customThemeShadow", settings.customThemeShadow)
+        s.put("fontScale", settings.fontScale.toDouble())
+        s.put("fontStyle", settings.fontStyle)
+        s.put("sectionThemes", ThemeEngine.encodeSectionThemes(settings.sectionThemes))
         s.put("iconStyle", settings.iconStyle)
         s.put("tabIcons", JSONObject(settings.tabIcons))
+        s.put("iconFillColor", settings.iconFillColor)
+        s.put("iconStateMode", settings.iconStateMode)
         s.put("simLabels", JSONObject(settings.simLabels))
         s.put("simColors", JSONObject(settings.simColors.mapValues { it.value }))
         s.put("defaultSimSubId", settings.defaultSimSubId)
@@ -476,8 +483,21 @@ object Backup {
             customThemeBackground = it.optInt("customThemeBackground", 0),
             customThemeSurface = it.optInt("customThemeSurface", 0),
             customThemeText = it.optInt("customThemeText", 0),
+            customThemeShadow = it.optInt("customThemeShadow", 0),
+            fontScale = ThemeEngine.clampFontScale(
+                it.optDouble("fontScale", 1.0).toFloat()
+            ),
+            fontStyle = ThemeEngine.sanitizedFontStyle(it.optString("fontStyle", null)),
+            sectionThemes = ThemeEngine.decodeSectionThemes(
+                it.optString("sectionThemes", null)
+            ),
             iconStyle = Settings.sanitizedIconStyle(it.optString("iconStyle", null)),
-            tabIcons = stringMap("tabIcons"),
+            tabIcons = stringMap("tabIcons")
+                .filterKeys { it in Settings.TABS }
+                .filterValues { it in Settings.ICON_CHOICES },
+            iconFillColor = it.optInt("iconFillColor", 0),
+            iconStateMode = com.lephono.bisto.core.IconSystem
+                .sanitizedStateMode(it.optString("iconStateMode", null)),
             simLabels = stringMap("simLabels"),
             simColors = intMap("simColors"),
             defaultSimSubId = it.optInt("defaultSimSubId", -1),

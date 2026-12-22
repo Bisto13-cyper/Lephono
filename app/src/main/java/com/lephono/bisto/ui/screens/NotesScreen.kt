@@ -17,12 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.R
 import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
  * Notes main section (enhancement Batch 1): free-standing notes, pinned
@@ -73,7 +68,7 @@ fun NotesScreen() {
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 placeholder = { Text(stringResource(R.string.notes_search_hint)) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                leadingIcon = { Icon(lephonoActionIcon("search"), contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
@@ -134,7 +129,7 @@ fun NotesScreen() {
                 .padding(20.dp)
         ) {
             Icon(
-                Icons.Filled.Add,
+                lephonoActionIcon("add"),
                 contentDescription = stringResource(R.string.notes_new)
             )
         }
@@ -201,7 +196,7 @@ private fun NoteCard(
                 )
                 IconButton(onClick = onTogglePin) {
                     Icon(
-                        Icons.Filled.Star,
+                        lephonoActionIcon("star"),
                         contentDescription = stringResource(
                             if (note.pinned) R.string.notes_unpin else R.string.notes_pin
                         ),
@@ -236,7 +231,7 @@ private fun NoteCard(
 }
 
 @Composable
-private fun NoteEditorDialog(
+internal fun NoteEditorDialog(
     note: NotesStore.Note,
     onDismiss: () -> Unit,
     onSave: (NotesStore.Note) -> Unit,
@@ -329,7 +324,7 @@ private fun NoteEditorDialog(
                             }
                         }) {
                             Icon(
-                                Icons.Filled.Share,
+                                lephonoActionIcon("share"),
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -338,7 +333,7 @@ private fun NoteEditorDialog(
                         }
                         TextButton(onClick = onDelete) {
                             Icon(
-                                Icons.Filled.Delete,
+                                lephonoActionIcon("delete"),
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )

@@ -22,14 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,19 +51,20 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
-import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.SmsThread
+import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.data.ConversationMeta
-import com.lephono.bisto.data.GroupPrefs
+import com.lephono.bisto.data.Prefs
+import com.lephono.bisto.data.MessageGroup
+import com.lephono.bisto.data.MessageGroups
 import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
-import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.LinkifiedText
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +72,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+import com.lephono.bisto.ui.lephonoActionIcon
 
 @Composable
 fun MessagesScreen(
@@ -88,16 +89,45 @@ fun MessagesScreen(
     var dateRange by rememberSaveable { mutableStateOf(0) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var showBubbleStyle by remember { mutableStateOf(false) }
-    var openGroup by remember { mutableStateOf<Group?>(null) }
+    var openGroup by remember { mutableStateOf<MessageGroup?>(null) }
+    // Batch 3: message-group create/rename/delete dialogs.
+    var creatingGroup by remember { mutableStateOf(false) }
+    var newGroupTitle by remember { mutableStateOf("") }
+    var renamingGroup by remember { mutableStateOf<MessageGroup?>(null) }
+    var renameGroupTitle by remember { mutableStateOf("") }
+    var deletingGroup by remember { mutableStateOf<MessageGroup?>(null) }
     var grouping by remember { mutableStateOf<SmsThread?>(null) }
     var metaTick by remember { mutableStateOf(0) }
     var hits by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
     val threads = model.threads.collectAsState().value
     val contacts = model.contacts.collectAsState().value
-    val myGroups = model.myGroups.collectAsState().value
-    // 1.9: groups hidden in Settings stay out of here too.
-    val visibleMyGroups = GroupPrefs.visible(context, myGroups)
-    val membership = model.myMembership.collectAsState().value
+    // Batch 3 (spec \u00a74.2): message groups are their own model/store,
+    // separate from Contact Groups. Contact-group visibility, renaming or
+    // deletion never affects them. One-time seed copies the old
+    // contact-group view of Messages so nothing the user saw disappears.
+    val contactsLoaded = model.contactsLoaded.collectAsState().value
+    val localLoaded = model.localLoaded.collectAsState().value
+    val legacyGroups = model.myGroups.collectAsState().value
+    val legacyMembership = model.myMembership.collectAsState().value
+    LaunchedEffect(contactsLoaded, localLoaded) {
+        if (contactsLoaded && localLoaded && !MessageGroups.isSeeded(context)) {
+            val byLookup = contacts.associateBy { it.lookupKey }
+            val seed = legacyGroups.map { g ->
+                val keys = legacyMembership[g.id] ?: emptySet()
+                val addresses = HashSet<String>()
+                for (key in keys) {
+                    if (key.startsWith("number:")) {
+                        addresses.add(key.removePrefix("number:"))
+                    } else {
+                        byLookup[key]?.numbers?.forEach { addresses.add(it.number) }
+                    }
+                }
+                g.title to addresses
+            }
+            if (MessageGroups.seedIfNeeded(context, seed)) metaTick++
+        }
+    }
+    val messageGroups = remember(metaTick) { MessageGroups.all(context) }
     val meta = remember(metaTick, threads) { ConversationMeta.all(context) }
     fun metaOf(t: SmsThread) = meta[t.threadId] ?: ConversationMeta.Meta()
     val archivedCount = threads.count { metaOf(it).archived }
@@ -201,44 +231,55 @@ fun MessagesScreen(
         }
 
         if (groupsTab && openGroup == null) {
-            val gridGroups = visibleMyGroups
-            if (gridGroups.isEmpty()) {
-                EmptyState(
-                    title = stringResource(R.string.no_groups_yet),
-                    body = stringResource(R.string.messages_groups_body)
-                )
-            } else {
-                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // Message groups only (own store); create lives here in Messages.
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(gridGroups.size) { index ->
-                        val g = gridGroups[index]
-                        val keys = membership[g.id] ?: emptySet()
-                        val count = threads.count { t ->
-                            val c = contactFor(t.address)
-                            c != null && keys.contains(c.lookupKey)
+                    Text(
+                        stringResource(R.string.b3_message_groups_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        newGroupTitle = ""
+                        creatingGroup = true
+                    }) { Text(stringResource(R.string.b3_new_message_group)) }
+                }
+                if (messageGroups.isEmpty()) {
+                    EmptyState(
+                        title = stringResource(R.string.b3_no_message_groups),
+                        body = stringResource(R.string.messages_groups_body)
+                    )
+                } else {
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(messageGroups.size) { index ->
+                            val g = messageGroups[index]
+                            val count = threads.count { t -> g.contains(t.address) }
+                            MsgFolderCard(
+                                title = g.title,
+                                count = count,
+                                image = null,
+                                onClick = { openGroup = g }
+                            )
                         }
-                        MsgFolderCard(
-                            title = g.title,
-                            count = count,
-                            image = g.image,
-                            group = g,
-                            onClick = { openGroup = g }
-                        )
                     }
                 }
             }
         } else if (groupsTab && openGroup != null) {
-            val g = openGroup!!
-            val keys = membership[g.id] ?: emptySet()
-            val groupThreads = threads.filter { t ->
-                val c = contactFor(t.address)
-                c != null && keys.contains(c.lookupKey)
-            }
+            // Re-read so rename/membership changes show at once.
+            val g = messageGroups.firstOrNull { it.id == openGroup!!.id } ?: openGroup!!
+            val groupThreads = threads.filter { t -> g.contains(t.address) }
             LazyColumn(Modifier.fillMaxSize()) {
                 item {
                     Row(
@@ -249,7 +290,7 @@ fun MessagesScreen(
                     ) {
                         IconButton(onClick = { openGroup = null }) {
                             Icon(
-                                Icons.Filled.ArrowBack,
+                                lephonoActionIcon("back"),
                                 contentDescription = stringResource(R.string.back)
                             )
                         }
@@ -261,6 +302,13 @@ fun MessagesScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        TextButton(onClick = {
+                            renameGroupTitle = g.title
+                            renamingGroup = g
+                        }) { Text(stringResource(R.string.b3_rename)) }
+                        TextButton(onClick = { deletingGroup = g }) {
+                            Text(stringResource(R.string.delete))
                         }
                     }
                 }
@@ -364,7 +412,6 @@ fun MessagesScreen(
 
     val target = grouping
     if (target != null) {
-        val c = contactFor(target.address)
         val targetMeta = metaOf(target)
         AlertDialog(
             onDismissRequest = { grouping = null },
@@ -415,39 +462,144 @@ fun MessagesScreen(
                     }
                     Spacer(Modifier.size(10.dp))
                     Text(
-                        stringResource(R.string.add_to_group),
+                        stringResource(R.string.b3_add_to_message_group),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (c == null) {
+                    Text(
+                        stringResource(R.string.b3_message_groups_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // Membership is by conversation address: no saved
+                    // contact needed, and Contact Groups are untouched.
+                    if (messageGroups.isEmpty()) {
                         Text(
-                            stringResource(R.string.group_needs_contact),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else if (visibleMyGroups.isEmpty()) {
-                        Text(
-                            stringResource(R.string.no_groups_yet),
+                            stringResource(R.string.b3_no_message_groups),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        visibleMyGroups.forEach { g ->
-                            val keys = membership[g.id] ?: emptySet()
-                            val inside = keys.contains(c.lookupKey)
+                        messageGroups.forEach { g ->
+                            val inside = g.contains(target.address)
                             TextButton(onClick = {
-                                model.setMember(g.id, c.lookupKey, !inside)
+                                MessageGroups.setMember(
+                                    context, g.id, target.address, !inside
+                                )
+                                metaTick++
                                 grouping = null
                             }) {
                                 Text((if (inside) "\u2713 " else "") + g.title)
                             }
                         }
                     }
+                    TextButton(onClick = {
+                        newGroupTitle = ""
+                        creatingGroup = true
+                        grouping = null
+                    }) { Text(stringResource(R.string.b3_new_message_group)) }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { grouping = null }) {
                     Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    if (creatingGroup) {
+        AlertDialog(
+            onDismissRequest = { creatingGroup = false },
+            title = { Text(stringResource(R.string.b3_new_message_group)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(R.string.b3_message_groups_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = newGroupTitle,
+                        onValueChange = { newGroupTitle = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.b3_group_name)) }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newGroupTitle.isNotBlank(),
+                    onClick = {
+                        MessageGroups.create(context, newGroupTitle)
+                        creatingGroup = false
+                        metaTick++
+                    }
+                ) { Text(stringResource(R.string.b3_create)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingGroup = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    val renaming = renamingGroup
+    if (renaming != null) {
+        AlertDialog(
+            onDismissRequest = { renamingGroup = null },
+            title = { Text(stringResource(R.string.b3_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = renameGroupTitle,
+                    onValueChange = { renameGroupTitle = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.b3_group_name)) }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameGroupTitle.isNotBlank(),
+                    onClick = {
+                        MessageGroups.rename(context, renaming.id, renameGroupTitle)
+                        renamingGroup = null
+                        metaTick++
+                    }
+                ) { Text(stringResource(R.string.b3_rename)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingGroup = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    val deleting = deletingGroup
+    if (deleting != null) {
+        AlertDialog(
+            onDismissRequest = { deletingGroup = null },
+            title = { Text(stringResource(R.string.delete)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.b3_delete_message_group_body, deleting.title
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    MessageGroups.delete(context, deleting.id)
+                    deletingGroup = null
+                    openGroup = null
+                    metaTick++
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingGroup = null }) {
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )
@@ -534,7 +686,11 @@ private fun BubbleStyleDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var shape by remember { mutableStateOf(ConversationMeta.bubbleShape(context)) }
     var colour by remember { mutableStateOf(ConversationMeta.defaultBubbleColor(context)) }
-    var bubbles by remember { mutableStateOf(ConversationMeta.androidBubblesEnabled(context)) }
+    // Batch 6: this toggle is the BUBBLES notification mode; keep it in
+    // step with Settings > Messages > Notifications (one stored choice).
+    var bubbles by remember {
+        mutableStateOf(Prefs(context).notificationMode() == NotificationMode.BUBBLES)
+    }
     val shapes = listOf(
         ConversationMeta.BubbleShape.ROUNDED to R.string.m18_bubble_shape_rounded,
         ConversationMeta.BubbleShape.SQUARE to R.string.m18_bubble_shape_square,
@@ -606,7 +762,13 @@ private fun BubbleStyleDialog(onDismiss: () -> Unit) {
                         checked = bubbles,
                         onCheckedChange = {
                             bubbles = it
-                            ConversationMeta.setAndroidBubblesEnabled(context, it)
+                            Prefs(context).setNotificationMode(
+                                if (it) {
+                                    NotificationMode.BUBBLES
+                                } else {
+                                    NotificationMode.STANDARD
+                                }
+                            )
                         }
                     )
                 }
@@ -683,7 +845,6 @@ private fun MsgFolderCard(
     title: String,
     count: Int,
     image: String?,
-    group: Group? = null,
     onClick: () -> Unit
 ) {
     androidx.compose.material3.Card(
@@ -729,10 +890,6 @@ private fun MsgFolderCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (group != null) {
-                Spacer(Modifier.size(6.dp))
-                GroupSourceBadge(group)
-            }
         }
     }
 }
@@ -854,7 +1011,7 @@ fun ThreadScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             if (meta.colorArgb != 0) {
                 Box(
@@ -979,7 +1136,7 @@ fun ThreadScreen(
                         }
                     }
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = stringResource(R.string.send))
+                    Icon(lephonoActionIcon("send"), contentDescription = stringResource(R.string.send))
                 }
             }
             if (status != null) {

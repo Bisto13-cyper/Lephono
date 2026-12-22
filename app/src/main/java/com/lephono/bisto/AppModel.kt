@@ -65,6 +65,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val smsRoleAvailable = MutableStateFlow(true)
 
     val contactsLoaded = MutableStateFlow(false)
+    /** Local DB (groups/membership) loaded; gates the Batch 3 message-group seed. */
+    val localLoaded = MutableStateFlow(false)
     val callsLoaded = MutableStateFlow(false)
     val smsLoaded = MutableStateFlow(false)
 
@@ -100,6 +102,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 codes.value = c
                 myMembership.value = m
                 blocked.value = b
+                localLoaded.value = true
             }
         }
     }
@@ -304,46 +307,152 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Full-fidelity .vcf import for Settings > Contacts data (and the older
-     * entries that share it): every number, email, link, birthday, company,
-     * note and Lephono custom field on the card, not just name + first
-     * number. Call on a background dispatcher.
+     * Full-fidelity .vcf import (Batch 3, spec §5), shared by Contacts and
+     * Settings > Contacts > Import/Export: every number, email, link,
+     * birthday, company, note and Lephono custom field on the card.
+     *
+     * Duplicate handling is the caller's explicit choice, made in a
+     * confirmation dialog before anything is written: [mode] "skip"
+     * (safe default — duplicates untouched), "merge" (add only the fields
+     * the existing contact lacks; nothing overwritten or deleted), or
+     * "new" (import every card as a new contact). Returns
+     * (added, merged, skipped). Call on a background dispatcher.
      */
-    fun importContacts(text: String): Int {
-        val parsed = com.lephono.bisto.data.VCard.parse(text)
+    fun importParsed(
+        parsed: List<com.lephono.bisto.data.VCard.Parsed>,
+        mode: String
+    ): Triple<Int, Int, Int> {
+        val context = getApplication<Application>()
         var added = 0
-        for (p in parsed) {
-            val parts = p.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val created = com.lephono.bisto.data.ContactsWriter.addFull(
-                getApplication(),
-                com.lephono.bisto.data.ContactsWriter.NewContact(
-                    givenName = parts.firstOrNull() ?: p.name,
-                    familyName = parts.drop(1).joinToString(" "),
-                    phones = p.numbers.map {
-                        com.lephono.bisto.data.ContactsWriter.PhoneEntry(it)
-                    },
-                    emails = p.emails.map {
-                        com.lephono.bisto.data.ContactsWriter.EmailEntry(it)
-                    },
-                    note = p.note,
-                    birthday = p.birthday ?: "",
-                    websites = p.urls,
-                    company = p.company
+        var merged = 0
+        var skipped = 0
+        val existing = contacts.value
+        for (card in parsed) {
+            val match = existing.firstOrNull { c ->
+                com.lephono.bisto.core.ContactImportMatch.isDuplicate(
+                    card.name, card.numbers, card.emails,
+                    com.lephono.bisto.core.ContactImportMatch.Existing(
+                        c.name,
+                        c.numbers.map { it.normalized },
+                        c.emails.map { it.address }
+                    )
                 )
-            )
-            if (created != null) {
-                added++
-                val key = created.lookupKey
-                if (key != null && p.customFields.isNotEmpty()) {
-                    com.lephono.bisto.data.ContactMeta.update(getApplication(), key) {
-                        it.copy(customFields = p.customFields, contactName = p.name)
-                    }
+            }
+            when {
+                match == null || mode == "new" -> {
+                    val parts = card.name.trim().split(Regex("\\s+"))
+                        .filter { it.isNotEmpty() }
+                    val created = com.lephono.bisto.data.ContactsWriter.addFull(
+                        context,
+                        com.lephono.bisto.data.ContactsWriter.NewContact(
+                            givenName = parts.firstOrNull() ?: card.name,
+                            familyName = parts.drop(1).joinToString(" "),
+                            phones = card.numbers.map {
+                                com.lephono.bisto.data.ContactsWriter.PhoneEntry(it)
+                            },
+                            emails = card.emails.map {
+                                com.lephono.bisto.data.ContactsWriter.EmailEntry(it)
+                            },
+                            note = card.note,
+                            birthday = card.birthday ?: "",
+                            websites = card.urls,
+                            company = card.company
+                        )
+                    )
+                    if (created != null) {
+                        added++
+                        val key = created.lookupKey
+                        if (key != null && card.customFields.isNotEmpty()) {
+                            com.lephono.bisto.data.ContactMeta.update(context, key) {
+                                it.copy(
+                                    customFields = card.customFields,
+                                    contactName = card.name
+                                )
+                            }
+                        }
+                    } else skipped++
                 }
+                mode == "merge" && match != null -> {
+                    var changed = false
+                    for (number in card.numbers) {
+                        if (match.numbers.none {
+                                it.normalized == com.lephono.bisto.core.Phones.normalize(number)
+                            }
+                        ) {
+                            if (com.lephono.bisto.data.ContactsWriter.addNumber(
+                                    context, match.lookupKey, number
+                                )
+                            ) changed = true
+                        }
+                    }
+                    for (email in card.emails) {
+                        if (match.emails.none {
+                                it.address.equals(email, ignoreCase = true)
+                            }
+                        ) {
+                            if (com.lephono.bisto.data.ContactsWriter.addEmail(
+                                    context, match.lookupKey, email
+                                )
+                            ) changed = true
+                        }
+                    }
+                    for (url in card.urls) {
+                        if (com.lephono.bisto.data.ContactExtras.addWebsite(
+                                context, match.lookupKey, url
+                            )
+                        ) changed = true
+                    }
+                    if (!card.birthday.isNullOrBlank() &&
+                        com.lephono.bisto.data.ContactExtras.load(context, match.id)
+                            .birthday.isNullOrBlank()
+                    ) {
+                        if (com.lephono.bisto.data.ContactExtras.setBirthday(
+                                context, match.lookupKey, card.birthday
+                            )
+                        ) changed = true
+                    }
+                    if (card.customFields.isNotEmpty()) {
+                        com.lephono.bisto.data.ContactMeta.update(
+                            context, match.lookupKey
+                        ) { meta ->
+                            meta.copy(
+                                customFields = (meta.customFields + card.customFields)
+                                    .distinctBy { it.label.lowercase() to it.value },
+                                contactName = match.name
+                            )
+                        }
+                        changed = true
+                    }
+                    if (changed) merged++ else skipped++
+                }
+                else -> skipped++
             }
         }
-        if (added > 0) refreshContacts()
-        return added
+        if (added > 0 || merged > 0) refreshContacts()
+        return Triple(added, merged, skipped)
     }
+
+    /** How many cards in [parsed] duplicate an existing contact. */
+    fun duplicateCount(parsed: List<com.lephono.bisto.data.VCard.Parsed>): Int =
+        com.lephono.bisto.core.ContactImportMatch.duplicateCount(
+            parsed.map { Triple(it.name, it.numbers, it.emails) },
+            contacts.value.map { c ->
+                com.lephono.bisto.core.ContactImportMatch.Existing(
+                    c.name,
+                    c.numbers.map { it.normalized },
+                    c.emails.map { it.address }
+                )
+            }
+        )
+
+    /**
+     * Older one-tap import entries (Backup card): safe by construction —
+     * duplicates are skipped, never overwritten or duplicated silently.
+     * The Import/Export area uses [importParsed] with an explicit choice.
+     * Returns how many contacts were added.
+     */
+    fun importContacts(text: String): Int =
+        importParsed(com.lephono.bisto.data.VCard.parse(text), "skip").first
 
     /**
      * Every contact as one .vcf text for Settings > Contacts data export,

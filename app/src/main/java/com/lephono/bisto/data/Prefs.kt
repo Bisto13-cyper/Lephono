@@ -1,7 +1,9 @@
 package com.lephono.bisto.data
 
 import android.content.Context
+import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.ThemeEngine
 
 /**
  * How an incoming call presents while the phone is unlocked. On the lock screen
@@ -26,14 +28,19 @@ enum class IncomingCallStyle {
 }
 
 class Prefs(context: Context) {
+    private val appContext = context.applicationContext
     private val sp = context.getSharedPreferences("lephono", Context.MODE_PRIVATE)
 
     fun load(): Settings {
+        // Legacy per-tab keys, then the encoded map (which also carries
+        // the groups / messages_groups views the old loop dropped).
         val tabs = HashMap<String, String>()
         for (t in Settings.TABS) {
             val v = sp.getString("theme_$t", null)
             if (v != null) tabs[t] = v
         }
+        tabs.putAll(decodeStringMap(sp.getString("tab_themes", null))
+            .filterKeys { it in ThemeEngine.SECTIONS })
         return Settings(
             theme = sp.getString("theme", Settings.THEME_DARK) ?: Settings.THEME_DARK,
             accent = sp.getInt("accent", 0),
@@ -59,9 +66,19 @@ class Prefs(context: Context) {
             customThemeBackground = sp.getInt("custom_theme_bg", 0),
             customThemeSurface = sp.getInt("custom_theme_surface", 0),
             customThemeText = sp.getInt("custom_theme_text", 0),
+            customThemeShadow = sp.getInt("custom_theme_shadow", 0),
+            fontScale = ThemeEngine.clampFontScale(sp.getFloat("font_scale", 1f)),
+            fontStyle = ThemeEngine.sanitizedFontStyle(sp.getString("font_style", null)),
+            sectionThemes = ThemeEngine.decodeSectionThemes(
+                sp.getString("section_themes", null)
+            ),
             iconStyle = Settings.sanitizedIconStyle(sp.getString("icon_style", null)),
             tabIcons = decodeStringMap(sp.getString("tab_icons", null))
-                .filterKeys { it in Settings.TABS },
+                .filterKeys { it in Settings.TABS }
+                .filterValues { it in Settings.ICON_CHOICES },
+            iconFillColor = sp.getInt("icon_fill_color", 0),
+            iconStateMode = com.lephono.bisto.core.IconSystem
+                .sanitizedStateMode(sp.getString("icon_state_mode", null)),
             simLabels = decodeStringMap(sp.getString("sim_labels", null)),
             simColors = decodeIntMap(sp.getString("sim_colors", null)),
             defaultSimSubId = sp.getInt("default_sim_sub_id", -1),
@@ -118,6 +135,28 @@ class Prefs(context: Context) {
 
     fun setIncomingStyle(style: IncomingCallStyle) {
         sp.edit().putString(KEY_INCOMING_STYLE, style.name).apply()
+    }
+
+    /**
+     * Message-notification presentation mode (Batch 6: pop-up / bubbles /
+     * standard), kept outside [Settings] like [incomingStyle] so the SMS
+     * receiver path can read it synchronously. Until the owner picks one,
+     * it derives from the pre-existing Android-Bubbles toggle so behaviour
+     * does not change under them.
+     */
+    fun notificationMode(): NotificationMode =
+        NotificationMode.fromName(sp.getString(KEY_NOTIFICATION_MODE, null))
+            ?: NotificationMode.legacyDefault(
+                ConversationMeta.androidBubblesEnabled(appContext)
+            )
+
+    fun setNotificationMode(mode: NotificationMode) {
+        sp.edit().putString(KEY_NOTIFICATION_MODE, mode.name).apply()
+        // Keep the legacy toggle in step so the Messages bubble-style
+        // dialog and this setting never disagree.
+        ConversationMeta.setAndroidBubblesEnabled(
+            appContext, mode == NotificationMode.BUBBLES
+        )
     }
 
     // ---- 1.8 scheduled backup (Backup Manager) -----------------------------
@@ -177,6 +216,10 @@ class Prefs(context: Context) {
             val v = s.tabThemes[t]
             if (v == null) e.remove("theme_$t") else e.putString("theme_$t", v)
         }
+        e.putString(
+            "tab_themes",
+            encodeStringMap(s.tabThemes.filterKeys { it in ThemeEngine.SECTIONS })
+        )
         for (d in 1..9) {
             val v = s.speedDial[d.toString()]
             if (v.isNullOrBlank()) e.remove("speed_$d") else e.putString("speed_$d", v)
@@ -191,8 +234,17 @@ class Prefs(context: Context) {
         e.putInt("custom_theme_bg", s.customThemeBackground)
         e.putInt("custom_theme_surface", s.customThemeSurface)
         e.putInt("custom_theme_text", s.customThemeText)
+        e.putInt("custom_theme_shadow", s.customThemeShadow)
+        e.putFloat("font_scale", ThemeEngine.clampFontScale(s.fontScale))
+        e.putString("font_style", ThemeEngine.sanitizedFontStyle(s.fontStyle))
+        e.putString("section_themes", ThemeEngine.encodeSectionThemes(s.sectionThemes))
         e.putString("icon_style", Settings.sanitizedIconStyle(s.iconStyle))
         e.putString("tab_icons", encodeStringMap(s.tabIcons.filterValues { it != "default" }))
+        e.putInt("icon_fill_color", s.iconFillColor)
+        e.putString(
+            "icon_state_mode",
+            com.lephono.bisto.core.IconSystem.sanitizedStateMode(s.iconStateMode)
+        )
         e.putString("sim_labels", encodeStringMap(s.simLabels.filterValues { it.isNotBlank() }))
         e.putString("sim_colors", encodeIntMap(s.simColors.filterValues { it != 0 }))
         e.putInt("default_sim_sub_id", s.defaultSimSubId)
@@ -222,6 +274,9 @@ class Prefs(context: Context) {
         const val INCOMING_STYLE_FULL = "FULL"
         const val INCOMING_STYLE_TOP = "TOP"
         const val INCOMING_STYLE_SQUARE = "SQUARE"
+
+        /** SharedPreferences key for [notificationMode]; value is the enum name. */
+        const val KEY_NOTIFICATION_MODE = "notification_mode"
 
         const val KEY_BACKUP_FOLDER = "s18_backup_folder_uri"
         const val KEY_BACKUP_ENABLED = "s18_backup_scheduled_enabled"

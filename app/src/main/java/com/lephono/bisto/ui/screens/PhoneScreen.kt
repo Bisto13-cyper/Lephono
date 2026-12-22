@@ -28,10 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -66,6 +62,8 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.UssdDiagnosis
+import com.lephono.bisto.core.UssdProblem
 import com.lephono.bisto.core.NumberKnowledge
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmartSearch
@@ -79,6 +77,7 @@ import com.lephono.bisto.ui.toArabicDigits
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Ussd
 import androidx.compose.ui.res.stringResource
+import com.lephono.bisto.ui.lephonoActionIcon
 
 private val KEYS = listOf(
     "1" to "", "2" to "ABC", "3" to "DEF",
@@ -140,40 +139,25 @@ fun PhoneScreen(
         ussdDialog = UssdDialog.Running(code, originalCode)
         val onResult: (Ussd.Result) -> Unit = { result ->
             if (session == ussdSession) {
-                ussdDialog = when (result) {
-                    is Ussd.Result.Response ->
-                        if (result.text.isBlank()) {
-                            UssdDialog.Failed(
-                                originalCode, context.getString(R.string.ussd_failed)
-                            )
-                        } else {
-                            UssdDialog.Response(originalCode, result.text)
-                        }
-                    is Ussd.Result.Failed -> UssdDialog.Failed(
+                // Batch 6: every failure is diagnosed and named distinctly
+                // (invalid / permission / no telephony / SIM inactive / no
+                // service / carrier rejection / platform restriction / …).
+                val diagnosis = Ussd.diagnosisOf(result)
+                ussdDialog = when {
+                    result is Ussd.Result.Response && diagnosis == null ->
+                        UssdDialog.Response(originalCode, result.text)
+                    result is Ussd.Result.HandedOff -> UssdDialog.Failed(
                         originalCode,
-                        when (result.failure) {
-                            Phones.UssdFailure.RETURN_FAILURE ->
-                                context.getString(R.string.ussd_rejected)
-                            Phones.UssdFailure.SERVICE_UNAVAILABLE ->
-                                context.getString(R.string.ussd_unavailable_line)
-                            Phones.UssdFailure.UNKNOWN ->
-                                context.getString(R.string.ussd_failed)
-                        }
+                        context.getString(R.string.ussd_opened_system),
+                        handedOff = true
                     )
-                    Ussd.Result.TimedOut -> UssdDialog.Failed(
-                        originalCode, context.getString(R.string.ussd_timeout)
+                    diagnosis != null -> UssdDialog.Failed(
+                        originalCode,
+                        ussdProblemMessage(context, diagnosis),
+                        diagnosis = diagnosis
                     )
-                    Ussd.Result.PermissionDenied -> UssdDialog.Failed(
-                        originalCode, context.getString(R.string.ussd_permission)
-                    )
-                    Ussd.Result.InvalidCode -> UssdDialog.Failed(
-                        originalCode, context.getString(R.string.ussd_incomplete)
-                    )
-                    Ussd.Result.Unavailable -> UssdDialog.Failed(
+                    else -> UssdDialog.Failed(
                         originalCode, context.getString(R.string.ussd_failed)
-                    )
-                    Ussd.Result.HandedOff -> UssdDialog.Failed(
-                        originalCode, context.getString(R.string.ussd_opened_system)
                     )
                 }
             }
@@ -198,7 +182,11 @@ fun PhoneScreen(
                 runUssd(code, code, isReply = false)
             } else {
                 ussdDialog = UssdDialog.Failed(
-                    code, context.getString(R.string.ussd_permission)
+                    code,
+                    context.getString(R.string.b6_ussd_permission),
+                    diagnosis = com.lephono.bisto.core.UssdDiagnosisMapper.of(
+                        UssdProblem.PERMISSION_MISSING
+                    )
                 )
             }
         }
@@ -528,7 +516,7 @@ fun PhoneScreen(
                                         }
                                     }
                                     IconButton(onClick = { onCallNumber(hitNumber) }) {
-                                        Icon(Icons.Filled.Call, contentDescription = null)
+                                        Icon(lephonoActionIcon("call"), contentDescription = null)
                                     }
                                 }
                             }
@@ -569,7 +557,7 @@ fun PhoneScreen(
                                     IconButton(onClick = {
                                         c.primary?.let { onCallNumber(it.number) }
                                     }) {
-                                        Icon(Icons.Filled.Call, contentDescription = null)
+                                        Icon(lephonoActionIcon("call"), contentDescription = null)
                                     }
                                 }
                             }
@@ -682,7 +670,7 @@ fun PhoneScreen(
                     },
                     leadingIcon = {
                         Icon(
-                            Icons.Filled.Call,
+                            lephonoActionIcon("call"),
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
@@ -733,13 +721,13 @@ fun PhoneScreen(
                     Row {
                     IconButton(onClick = onOpenCodes) {
                         Icon(
-                            Icons.Filled.Lock,
+                            lephonoActionIcon("lock"),
                             contentDescription = stringResource(R.string.important_codes)
                         )
                     }
                     IconButton(onClick = { showUssdHistory = true }) {
                         Icon(
-                            Icons.Filled.List,
+                            lephonoActionIcon("list"),
                             contentDescription = stringResource(R.string.ussd_history)
                         )
                     }
@@ -772,7 +760,7 @@ fun PhoneScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Filled.Call,
+                        lephonoActionIcon("call"),
                         contentDescription = stringResource(R.string.call),
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
@@ -811,10 +799,24 @@ fun PhoneScreen(
             // Dual SIM: a code that fails on the picked line often works on
             // the other carrier, so offer a one-tap retry there (and make it
             // the dialpad's line, since that is evidently the right one).
-            retryOtherSimLabel = if (dialog is UssdDialog.Failed && lines.size > 1) {
+            retryOtherSimLabel = if (
+                dialog is UssdDialog.Failed && !dialog.handedOff &&
+                dialog.diagnosis?.canRetryOtherSim != false && lines.size > 1
+            ) {
                 lines.firstOrNull { it.subId != effectiveSubId }?.let { other ->
-                    Lines.shortLabelForSlot(other.slot) + " · " + other.label
+                    // Batch 5 identity name, not just the carrier label.
+                    val badge = Lines.badgeFor(context, other)
+                    badge.shortLabel + " · " + badge.label
                 }
+            } else {
+                null
+            },
+            retryOtherSimBadge = if (
+                dialog is UssdDialog.Failed && !dialog.handedOff &&
+                dialog.diagnosis?.canRetryOtherSim != false && lines.size > 1
+            ) {
+                lines.firstOrNull { it.subId != effectiveSubId }
+                    ?.let { Lines.badgeFor(context, it) }
             } else {
                 null
             },
@@ -1071,13 +1073,18 @@ private fun SimSelector(
     onSelect: (Int?) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val selected = lines.firstOrNull { it.subId == selectedSubId }
     val defaultLine = lines.firstOrNull { it.subId == defaultSubId }
+    // Batch 5: pill shows the SIM identity badge (shape/colour/name).
+    val badges = remember(lines, simColors) {
+        lines.associate { it.subId to Lines.badgeFor(context, it) }
+    }
     // Line names themselves come from the subscription.
     val autoLabel = stringResource(R.string.sim_auto)
     val title = if (selected == null) autoLabel else Lines.shortLabelForSlot(selected.slot)
     val selectorDesc = stringResource(R.string.sim_selector_desc, title)
-    val subtitle = selected?.label ?: defaultLine?.label ?: ""
+    val subtitle = selected?.let { badges[it.subId]?.label } ?: defaultLine?.let { badges[it.subId]?.label } ?: ""
 
     Box {
         Column(
@@ -1105,13 +1112,10 @@ private fun SimSelector(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    Modifier
-                        .size(10.dp)
-                        .background(
-                            Color(selected?.let { simColors[it.subId.toString()] }?.takeIf { it != 0 } ?: Lines.colourForSlot(selected?.slot ?: -1)),
-                            CircleShape
-                        )
+                com.lephono.bisto.ui.SimBadge(
+                    selected?.let { badges[it.subId]?.shape } ?: "circle",
+                    Color(selected?.let { badges[it.subId]?.colourArgb } ?: Lines.colourForSlot(-1)),
+                    14.dp
                 )
                 Text(
                     title,
@@ -1138,7 +1142,7 @@ private fun SimSelector(
                         if (defaultLine != null) {
                             Text(
                                 Lines.shortLabelForSlot(defaultLine.slot) +
-                                    " · " + defaultLine.label,
+                                    " · " + (badges[defaultLine.subId]?.label ?: defaultLine.label),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1163,7 +1167,8 @@ private fun SimSelector(
                     text = {
                         Column {
                             Text(
-                                Lines.shortLabelForSlot(line.slot) + " · " + line.label,
+                                Lines.shortLabelForSlot(line.slot) + " · " +
+                                    (badges[line.subId]?.label ?: line.label),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1177,10 +1182,10 @@ private fun SimSelector(
                         }
                     },
                     leadingIcon = {
-                        Box(
-                            Modifier
-                                .size(10.dp)
-                                .background(Color(simColors[line.subId.toString()]?.takeIf { it != 0 } ?: Lines.colourForSlot(line.slot)), CircleShape)
+                        com.lephono.bisto.ui.SimBadge(
+                            badges[line.subId]?.shape ?: "circle",
+                            Color(badges[line.subId]?.colourArgb ?: Lines.colourForSlot(line.slot)),
+                            16.dp
                         )
                     },
                     trailingIcon = { if (selected?.subId == line.subId) Text("✓") },
@@ -1201,7 +1206,13 @@ private sealed class UssdDialog {
 
     data class Running(val code: String, override val originalCode: String) : UssdDialog()
     data class Response(override val originalCode: String, val text: String) : UssdDialog()
-    data class Failed(override val originalCode: String, val message: String) : UssdDialog()
+    data class Failed(
+        override val originalCode: String,
+        val message: String,
+        val diagnosis: UssdDiagnosis? = null,
+        /** Already handed to the system dialer; offer no further actions. */
+        val handedOff: Boolean = false
+    ) : UssdDialog()
 }
 
 @Composable
@@ -1211,6 +1222,7 @@ private fun UssdDialogView(
     onReply: (String) -> Unit,
     onOpenSystemDialer: () -> Unit,
     retryOtherSimLabel: String? = null,
+    retryOtherSimBadge: Lines.LineBadge? = null,
     onRetryOtherSim: () -> Unit = {}
 ) {
     when (dialog) {
@@ -1260,6 +1272,15 @@ private fun UssdDialogView(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        // Honest limit (spec §8): Android's public USSD API
+                        // is single-shot, so a menu reply is a new request,
+                        // not a continued session. The system dialer's
+                        // privileged session walks menus properly.
+                        Text(
+                            stringResource(R.string.b6_ussd_session_limit),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         androidx.compose.material3.TextButton(onClick = onOpenSystemDialer) {
                             Text(stringResource(R.string.open_system_dialer))
                         }
@@ -1287,10 +1308,31 @@ private fun UssdDialogView(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(dialog.message)
+                    if (dialog.diagnosis?.problem in setOf(
+                            UssdProblem.CARRIER_REJECTED,
+                            UssdProblem.EMPTY_RESPONSE,
+                            UssdProblem.TIMED_OUT,
+                            UssdProblem.UNKNOWN
+                        )
+                    ) {
+                        Text(
+                            stringResource(R.string.b6_ussd_session_limit),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (retryOtherSimLabel != null) {
                         androidx.compose.material3.OutlinedButton(
                             onClick = onRetryOtherSim
                         ) {
+                            if (retryOtherSimBadge != null) {
+                                com.lephono.bisto.ui.SimBadge(
+                                    retryOtherSimBadge.shape,
+                                    Color(retryOtherSimBadge.colourArgb),
+                                    16.dp
+                                )
+                                Spacer(Modifier.size(8.dp))
+                            }
                             Text(
                                 stringResource(
                                     R.string.ussd_retry_other_sim, retryOtherSimLabel
@@ -1301,13 +1343,25 @@ private fun UssdDialogView(
                 }
             },
             confirmButton = {
-                androidx.compose.material3.Button(onClick = onOpenSystemDialer) {
-                    Text(stringResource(R.string.open_system_dialer))
+                if (!dialog.handedOff &&
+                    dialog.diagnosis?.canOpenSystemDialer != false
+                ) {
+                    androidx.compose.material3.Button(onClick = onOpenSystemDialer) {
+                        Text(stringResource(R.string.open_system_dialer))
+                    }
+                } else {
+                    androidx.compose.material3.Button(onClick = onDismiss) {
+                        Text(stringResource(R.string.close))
+                    }
                 }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.close))
+                if (!dialog.handedOff &&
+                    dialog.diagnosis?.canOpenSystemDialer != false
+                ) {
+                    androidx.compose.material3.TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.close))
+                    }
                 }
             }
         )

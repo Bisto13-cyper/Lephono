@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +69,7 @@ import com.lephono.bisto.ui.screens.RecentScreen
 import com.lephono.bisto.ui.screens.SettingsScreen
 import com.lephono.bisto.ui.screens.ThreadScreen
 import kotlinx.coroutines.launch
+import com.lephono.bisto.ui.lephonoActionIcon
 
 private enum class Tab(val label: Int, val icon: ImageVector, val key: String) {
     Contacts(R.string.tab_contacts, Icons.Filled.Person, "contacts"),
@@ -295,13 +295,10 @@ private fun AppRoot(
         }
     }
 
-    fun call(number: String, subId: Int? = null) {
-        if (model.isBlocked(number)) {
-            android.widget.Toast.makeText(
-                context, R.string.blocked_number, android.widget.Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
+    // Batch 5 SIM ask step: set when priority resolution reaches "ask".
+    var simChoiceFor by remember { mutableStateOf<String?>(null) }
+
+    fun placeResolved(number: String, subId: Int?) {
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
@@ -310,6 +307,51 @@ private fun AppRoot(
         } else {
             pendingCall = number to subId
             callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+        }
+    }
+
+    /**
+     * Outgoing-call SIM priority (spec §7.3): explicit choice for this call
+     * ([explicitSubId], null = Auto) > contact default ([contactSubId],
+     * -1 = Auto; looked up by number when not supplied) > app default
+     * (Settings.defaultSimSubId, -1 = Auto) > ask the user. Never a silent
+     * arbitrary SIM; with one/no SIM there is nothing to ask.
+     */
+    fun call(number: String, explicitSubId: Int? = null, contactSubId: Int = -1) {
+        if (model.isBlocked(number)) {
+            android.widget.Toast.makeText(
+                context, R.string.blocked_number, android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val contactDefault = if (contactSubId >= 0) {
+            contactSubId
+        } else {
+            val digits = com.lephono.bisto.core.Phones.digits(number)
+            val match = if (digits.length >= 7) {
+                model.contacts.value.firstOrNull { contact ->
+                    contact.numbers.any { phone ->
+                        val other = com.lephono.bisto.core.Phones.digits(phone.number)
+                        other.length >= 7 &&
+                            (other.endsWith(digits.takeLast(9)) ||
+                                digits.endsWith(other.takeLast(9)))
+                    }
+                }
+            } else {
+                null
+            }
+            match?.let { model.styleFor(it.lookupKey).lineSubId } ?: -1
+        }
+        val decision = com.lephono.bisto.core.SimSelection.resolve(
+            explicitSubId = explicitSubId,
+            contactSubId = contactDefault,
+            appSubId = settings.defaultSimSubId,
+            available = com.lephono.bisto.platform.Lines.list(context).map { it.subId }
+        )
+        if (decision.ask) {
+            simChoiceFor = number
+        } else {
+            placeResolved(number, decision.subId)
         }
     }
 
@@ -332,15 +374,13 @@ private fun AppRoot(
     ) {
     LephonoTheme(
         settings = settings,
-        // Settings edits the global theme; a per-tab override here would
-        // hide the very colours being picked.
-        themeOverride = if (showSettings) settings.theme else settings.themeFor(
-            when {
-                tab == Tab.Contacts && contactsGroups -> "groups"
-                tab == Tab.Messages && messagesGroups -> "messages_groups"
-                else -> tab.key
-            }
-        )
+        // Settings edits the global theme; a per-section override here
+        // would hide the very colours being picked.
+        tabKey = if (showSettings) null else when {
+            tab == Tab.Contacts && contactsGroups -> "groups"
+            tab == Tab.Messages && messagesGroups -> "messages_groups"
+            else -> tab.key
+        }
     ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -357,9 +397,28 @@ private fun AppRoot(
                 }
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 Tab.values().forEach { t ->
+                    val tabSelected = tab == t && openContact == null && openThread == null &&
+                        !showCodes && !showSettings && !showBlocked
+                    // Batch 9: selected/unselected style + tint from the
+                    // icon state mode (contrast/classic/uniform) and the
+                    // owner's fill colour (0 = inherit the accent).
+                    val iconState = com.lephono.bisto.core.IconSystem.resolveState(
+                        settings.iconStyle, settings.iconStateMode, tabSelected
+                    )
+                    val iconTint = when (iconState.tint) {
+                        com.lephono.bisto.core.IconSystem.TintRole.FILL ->
+                            if (settings.iconFillColor != 0) {
+                                androidx.compose.ui.graphics.Color(settings.iconFillColor)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        com.lephono.bisto.core.IconSystem.TintRole.MUTED ->
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        com.lephono.bisto.core.IconSystem.TintRole.DEFAULT ->
+                            androidx.compose.ui.graphics.Color.Unspecified
+                    }
                     NavigationBarItem(
-                        selected = tab == t && openContact == null && openThread == null &&
-                            !showCodes && !showSettings && !showBlocked,
+                        selected = tabSelected,
                         onClick = {
                             val animate = !overlayOpen
                             openContact = null
@@ -379,9 +438,9 @@ private fun AppRoot(
                                             Text(missedNew.toString())
                                         }
                                     }
-                                ) { Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, settings.iconStyle, settings.tabIcons[t.key]), contentDescription = null) }
+                                ) { Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, iconState.style, settings.tabIcons[t.key]), contentDescription = null, tint = iconTint) }
                             } else {
-                                Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, settings.iconStyle, settings.tabIcons[t.key]), contentDescription = null)
+                                Icon(com.lephono.bisto.ui.lephonoTabIcon(t.key, iconState.style, settings.tabIcons[t.key]), contentDescription = null, tint = iconTint)
                             }
                         },
                         label = { Text(stringResource(t.label)) }
@@ -400,7 +459,7 @@ private fun AppRoot(
                     model = model,
                     contact = contact,
                     onBack = { openContact = null },
-                    onCall = { call(it, model.styleFor(contact.lookupKey).lineSubId.takeIf { s -> s >= 0 }) }
+                    onCall = { call(it, contactSubId = model.styleFor(contact.lookupKey).lineSubId) }
                 )
 
                 openThread != null -> ThreadScreen(
@@ -478,7 +537,7 @@ private fun AppRoot(
                             showSettings = true
                         }) {
                             Icon(
-                                Icons.Filled.Settings,
+                                lephonoActionIcon("settings"),
                                 contentDescription = stringResource(R.string.tab_settings)
                             )
                         }
@@ -537,7 +596,8 @@ private fun AppRoot(
                                     groupsTab = contactsGroups,
                                     onGroupsTab = { contactsGroups = it },
                                     onOpenContact = { openContact = it },
-                                    onAddContact = { addingContact = true }
+                                    onAddContact = { addingContact = true },
+                                    onCallNumber = { call(it) }
                                 )
                             } else {
                                 PermissionCard(
@@ -601,6 +661,49 @@ private fun AppRoot(
                         }
                     }
                 }
+            }
+            simChoiceFor?.let { number ->
+                val badges = com.lephono.bisto.platform.Lines.badges(context)
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { simChoiceFor = null },
+                    title = { Text(androidx.compose.ui.res.stringResource(R.string.sim5_choose_title)) },
+                    text = {
+                        Column {
+                            Text(androidx.compose.ui.res.stringResource(R.string.sim5_choose_body))
+                            badges.forEach { badge ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    com.lephono.bisto.ui.SimBadge(
+                                        badge.shape,
+                                        androidx.compose.ui.graphics.Color(badge.colourArgb),
+                                        22.dp
+                                    )
+                                    Spacer(Modifier.size(10.dp))
+                                    Text(
+                                        badge.shortLabel + " \u00b7 " + badge.label,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    androidx.compose.material3.TextButton(onClick = {
+                                        simChoiceFor = null
+                                        placeResolved(number, badge.subId)
+                                    }) {
+                                        Text(androidx.compose.ui.res.stringResource(R.string.call))
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { simChoiceFor = null }) {
+                            Text(androidx.compose.ui.res.stringResource(R.string.cancel))
+                        }
+                    }
+                )
             }
         }
     }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Batch 7: only mic-side recordings (and cache exports) are shareable. -->
+<paths>
+    <files-path name="recordings" path="recordings/" />
+    <cache-path name="cache" path="." />
+</paths>

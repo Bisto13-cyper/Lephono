@@ -34,6 +34,20 @@ data class Settings(
     val customThemeSurface: Int = 0,
     val customThemeText: Int = 0,
 
+    // ---- Batch 8 theme engine (spec §11) -----------------------------------
+    /** ARGB shadow colour for cards/elevation/scrim; 0 = platform default. */
+    val customThemeShadow: Int = 0,
+    /** Global font size scale, clamped 0.85..1.30 (ThemeEngine). */
+    val fontScale: Float = 1f,
+    /** One of [FONT_STYLES]. */
+    val fontStyle: String = FONT_DEFAULT,
+    /**
+     * Per-section overrides (tab key -> override), layered over
+     * [tabThemes] presets and the global custom theme. See ThemeEngine
+     * for the precedence rules.
+     */
+    val sectionThemes: Map<String, SectionThemeOverride> = emptyMap(),
+
     // ---- 1.8 icon style packs + per-tab icon choice ------------------------
     /** One of [ICON_STYLES]: filled / outline / rounded. */
     val iconStyle: String = ICON_FILLED,
@@ -44,6 +58,15 @@ data class Settings(
      * settings.tabIcons[tab.key])` from ui/Theme.kt.
      */
     val tabIcons: Map<String, String> = emptyMap(),
+    // ---- Batch 9 icon system (spec §12) ------------------------------------
+    /** ARGB icon fill colour; 0 = inherit the accent. See [IconSystem]. */
+    val iconFillColor: Int = 0,
+    /**
+     * How selected vs unselected tab icons differ: one of
+     * [ICON_STATE_MODES]. CONTRAST (default) = selected filled + fill
+     * colour, unselected outline + muted.
+     */
+    val iconStateMode: String = ICON_STATE_CONTRAST,
 
     // ---- 1.8 SIM Management -------------------------------------------------
     /** Owner label per subscription id (key = subId as string). */
@@ -122,7 +145,19 @@ data class Settings(
             THEME_MIDNIGHT, THEME_LIGHT, THEME_CUSTOM
         )
 
-        val TABS = listOf("contacts", "phone", "messages", "recent")
+        // All five main sections. "notes" was missing here, which silently
+        // dropped Notes tab-theme/icon choices at save time (Batch 8 audit).
+        val TABS = listOf("contacts", "phone", "messages", "recent", "notes")
+
+        const val FONT_DEFAULT = "default"
+        const val FONT_SANS = "sans"
+        const val FONT_SERIF = "serif"
+        const val FONT_MONO = "monospace"
+        const val FONT_CURSIVE = "cursive"
+
+        val FONT_STYLES = listOf(
+            FONT_DEFAULT, FONT_SANS, FONT_SERIF, FONT_MONO, FONT_CURSIVE
+        )
 
         /**
          * [accent] value meaning "use [Settings.customAccent]". Kept at 5
@@ -148,8 +183,27 @@ data class Settings(
         const val ICON_ROUNDED = "rounded"
         val ICON_STYLES = listOf(ICON_FILLED, ICON_OUTLINE, ICON_ROUNDED)
 
+        /**
+         * Every selectable tab icon. The Batch 9 family variants
+         * (person_hair, mail_open, …) are custom vectors in
+         * ui/LephonoIcons.kt; the rest are material-icons-core.
+         * IconSystem.TAB_FAMILIES groups them per section.
+         */
         val ICON_CHOICES = listOf(
-            "default", "person", "call", "mail", "list", "star", "search", "lock", "settings"
+            "default",
+            "person", "person_hair", "person_phone",
+            "call", "dialpad", "phone_wave",
+            "mail", "mail_open", "mail_half", "chat",
+            "list", "clock", "history",
+            "note", "note_page", "note_sticky",
+            "star", "search", "lock", "settings"
+        )
+
+        const val ICON_STATE_CONTRAST = "contrast"
+        const val ICON_STATE_CLASSIC = "classic"
+        const val ICON_STATE_UNIFORM = "uniform"
+        val ICON_STATE_MODES = listOf(
+            ICON_STATE_CONTRAST, ICON_STATE_CLASSIC, ICON_STATE_UNIFORM
         )
 
         fun sanitizedIconStyle(value: String?): String =

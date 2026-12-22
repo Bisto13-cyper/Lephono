@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +37,7 @@ import com.lephono.bisto.core.Settings
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import com.lephono.bisto.ui.lephonoActionIcon
 
 /** Surfaces the 1.8 app lock can gate. */
 enum class AppLockGate { CONTACTS, MESSAGES, VAULT }
@@ -260,7 +259,7 @@ fun AppLockGateScreen(
     ) {
         Spacer(Modifier.size(48.dp))
         Icon(
-            Icons.Filled.Lock,
+            lephonoActionIcon("lock"),
             contentDescription = null,
             modifier = Modifier.size(48.dp),
             tint = MaterialTheme.colorScheme.primary

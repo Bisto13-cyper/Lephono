@@ -43,7 +43,7 @@ class SmsSendActivity : ComponentActivity() {
         val body = SmsCompose.parseBody(intent)
 
         setContent {
-            LephonoTheme(theme = prefs.load().theme, accentIndex = prefs.load().accent) {
+            LephonoTheme(settings = prefs.load()) {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     ComposeScreen(
                         initialAddress = address,

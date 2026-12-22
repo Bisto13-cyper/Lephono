@@ -658,7 +658,20 @@ class PostCallReceiver : BroadcastReceiver() {
             ACTION_RECALL -> {
                 dismiss(context)
                 if (number.isNotBlank()) {
-                    Dialer.place(context, number, subId = subId)
+                    // Explicit same-SIM recall > app default > system picker
+                    // (a notification cannot show Lephono's ask dialog).
+                    val decision = com.lephono.bisto.core.SimSelection.resolve(
+                        explicitSubId = subId,
+                        contactSubId = -1,
+                        appSubId = try {
+                            com.lephono.bisto.data.Prefs(context).load().defaultSimSubId
+                        } catch (t: Throwable) {
+                            -1
+                        },
+                        available = com.lephono.bisto.platform.Lines.list(context)
+                            .map { it.subId }
+                    )
+                    Dialer.place(context, number, subId = decision.subId)
                 }
             }
             ACTION_BLOCK -> {

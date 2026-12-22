@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -80,10 +81,23 @@ fun EmptyState(title: String, body: String, action: (@Composable () -> Unit)? = 
 
 @Composable
 fun SectionCard(content: @Composable () -> Unit) {
+    // Batch 8: the builder's shadow colour is drawn here (card shadow),
+    // plus surfaceTint/scrim in the colour scheme. Unspecified keeps the
+    // flat platform look exactly as before.
+    val shadow = LocalLephonoShadow.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .then(
+                if (shadow == Color.Unspecified) Modifier
+                else Modifier.shadow(
+                    elevation = 6.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    ambientColor = shadow,
+                    spotColor = shadow
+                )
+            ),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {

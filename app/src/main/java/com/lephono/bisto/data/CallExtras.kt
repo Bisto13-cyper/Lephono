@@ -284,6 +284,42 @@ object CallExtras {
             ?.recordingPath
     }
 
+    /** One indexed session recording, for Memory Management (Batch 7). */
+    data class RecordingInfo(
+        val number: String,
+        val callStart: Long,
+        val path: String,
+        val updatedAt: Long
+    )
+
+    /** Every indexed session recording, newest call first. */
+    fun allRecordings(context: Context): List<RecordingInfo> = synchronized(lock) {
+        loadRecordings(context)
+            .map { RecordingInfo(it.number, it.callStart, it.path, it.updatedAt) }
+            .sortedByDescending { it.callStart }
+    }
+
+    /**
+     * Forget one recording: drop its index entry and unstamp marks that
+     * pointed at it. The file itself is the caller's to delete.
+     */
+    fun removeRecording(context: Context, path: String) {
+        if (path.isBlank()) return
+        synchronized(lock) {
+            val kept = loadRecordings(context).filter { it.path != path }
+            save(context, KEY_RECORDINGS, encodeRecordings(kept))
+            val marks = loadMarks(context)
+            val unstamped = marks.map { mark ->
+                if (mark.recordingPath == path) {
+                    mark.copy(recordingPath = "", recordingOffsetSec = -1L)
+                } else {
+                    mark
+                }
+            }
+            if (unstamped != marks) save(context, KEY_MARKS, encodeMarks(unstamped))
+        }
+    }
+
     /** Most recent recording for a number, across all its calls. */
     fun recordingForNumber(context: Context, number: String): String? {
         synchronized(lock) {

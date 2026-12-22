@@ -35,9 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -46,7 +43,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,7 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,20 +76,30 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.AccentColor
+import com.lephono.bisto.core.NotificationFallback
+import com.lephono.bisto.core.NotificationMode
+import com.lephono.bisto.core.SectionThemeOverride
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.ThemeEngine
 import com.lephono.bisto.data.AppLock
 import com.lephono.bisto.data.AppLockGate
 import com.lephono.bisto.data.AppLockGateScreen
 import com.lephono.bisto.data.Backup
 import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactTags
+import com.lephono.bisto.core.GroupVisibility
 import com.lephono.bisto.data.GroupPrefs
+import com.lephono.bisto.data.MessageGroups
+import com.lephono.bisto.data.VCard
 import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.data.Prefs
+import com.lephono.bisto.data.SavedThemes
 import com.lephono.bisto.data.ScheduledBackup
 import com.lephono.bisto.platform.Diagnostics
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Role
+import com.lephono.bisto.platform.SmsBubbles
+import com.lephono.bisto.platform.Ussd
 import com.lephono.bisto.platform.ScreeningPrefs
 import com.lephono.bisto.ui.CallEndButton
 import com.lephono.bisto.ui.CallScreenBackground
@@ -97,14 +108,18 @@ import com.lephono.bisto.ui.Accents
 import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.RemindersListDialog
 import com.lephono.bisto.ui.SectionCard
+import com.lephono.bisto.core.TagDefs
 import com.lephono.bisto.ui.TagDot
+import com.lephono.bisto.ui.tagCategoryLabel
 import com.lephono.bisto.ui.groupSavedWhere
 import com.lephono.bisto.ui.SettingsRow
 import com.lephono.bisto.ui.ThemeBuilderSwatches
+import com.lephono.bisto.ui.lephonoFontFamily
 import com.lephono.bisto.ui.lephonoTabIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.lephono.bisto.ui.lephonoActionIcon
 
 @Composable
 fun SettingsScreen(
@@ -149,24 +164,32 @@ fun SettingsScreen(
         }
     }
 
+    // Batch 3 (spec §5): picking a file never writes anything. The file is
+    // parsed first; invalid/unsupported files fail with a clear message,
+    // valid ones wait in [pendingImport] for the confirmation dialog where
+    // the user chooses how duplicates are handled.
+    var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
                 try {
-                    val count = withContext(Dispatchers.IO) {
+                    val parsed = withContext(Dispatchers.IO) {
                         val text = context.contentResolver.openInputStream(uri)
                             ?.bufferedReader()?.use { it.readText() } ?: ""
-                        model.importContacts(text)
+                        VCard.parse(text)
                     }
-                    status = if (count > 0) {
-                        context.getString(R.string.l19_import_vcf_done, count)
+                    if (parsed.isEmpty()) {
+                        status = context.getString(R.string.b3_import_invalid)
+                        pendingImport = null
                     } else {
-                        context.getString(R.string.c18_import_none)
+                        status = null
+                        pendingImport = parsed
                     }
                 } catch (t: Throwable) {
-                    status = context.getString(R.string.backup_failed)
+                    status = context.getString(R.string.b3_import_invalid)
+                    pendingImport = null
                 }
             }
         }
@@ -202,6 +225,8 @@ fun SettingsScreen(
     }
     var showReminders by remember { mutableStateOf(false) }
     var hiddenGroupsTick by remember { mutableStateOf(0) }
+    // Batch 3: multi-selected contact groups (hideKeys, comma-joined).
+    var selectedGroupKeysCsv by rememberSaveable { mutableStateOf("") }
 
     // 1.8 managers: each opens as its own sub-screen inside Settings.
     var manager by rememberSaveable { mutableStateOf<String?>(null) }
@@ -232,7 +257,7 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleMedium)
         }
@@ -430,7 +455,7 @@ fun SettingsScreen(
                 }
             }
 
-            ManagerEntries(listOf("permissions", "defaults", "storage", "theme", "icons", "backup", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
+            ManagerEntries(listOf("permissions", "defaults", "notifications", "storage", "memory", "theme", "icons", "backup", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
 
             SectionCard {
                 Text(
@@ -552,9 +577,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 1.9: Samsung-style show/hide per group. Hidden groups stay
-            // manageable here; Contacts excludes them from its group list,
-            // filter chips and counts. Each row badges where the group lives.
+            // Batch 3 (spec §4.1): contact-group visibility management.
+            // Per-group show/hide switch plus multi-select with
+            // Hide Selected / Show Selected. This affects contact-group
+            // presentation only; message groups are separate (Messages).
             SectionCard {
                 Text(
                     stringResource(R.string.l19_hide_groups),
@@ -571,6 +597,9 @@ fun SettingsScreen(
                 val hiddenKeys = remember(hiddenGroupsTick) {
                     GroupPrefs.hiddenKeys(context)
                 }
+                val selectedGroupKeys = selectedGroupKeysCsv
+                    .split(",").filter { it.isNotEmpty() }.toSet()
+                    .intersect(allGroups.map { it.hideKey }.toSet())
                 if (allGroups.isEmpty()) {
                     Spacer(Modifier.size(6.dp))
                     Text(
@@ -578,12 +607,87 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                } else {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        stringResource(
+                            R.string.b3_groups_visibility_summary,
+                            GroupVisibility.shownCount(
+                                allGroups.map { it.hideKey }, hiddenKeys
+                            ),
+                            GroupVisibility.hiddenCount(
+                                allGroups.map { it.hideKey }, hiddenKeys
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(onClick = {
+                            selectedGroupKeysCsv =
+                                allGroups.joinToString(",") { it.hideKey }
+                        }) { Text(stringResource(R.string.b3_select_all)) }
+                        TextButton(
+                            enabled = selectedGroupKeys.isNotEmpty(),
+                            onClick = { selectedGroupKeysCsv = "" }
+                        ) { Text(stringResource(R.string.b3_clear_selection)) }
+                        if (selectedGroupKeys.isNotEmpty()) {
+                            Text(
+                                stringResource(
+                                    R.string.b3_selected_count,
+                                    selectedGroupKeys.size
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            enabled = GroupVisibility.selectedShown(
+                                selectedGroupKeys, hiddenKeys
+                            ) > 0,
+                            onClick = {
+                                GroupPrefs.setHiddenKeys(
+                                    context, selectedGroupKeys, true
+                                )
+                                hiddenGroupsTick++
+                            }
+                        ) { Text(stringResource(R.string.b3_hide_selected)) }
+                        Button(
+                            enabled = GroupVisibility.selectedHidden(
+                                selectedGroupKeys, hiddenKeys
+                            ) > 0,
+                            onClick = {
+                                GroupPrefs.setHiddenKeys(
+                                    context, selectedGroupKeys, false
+                                )
+                                hiddenGroupsTick++
+                            }
+                        ) { Text(stringResource(R.string.b3_show_selected)) }
+                    }
                 }
                 allGroups.forEach { group ->
+                    val shown = group.hideKey !in hiddenKeys
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Checkbox(
+                            checked = group.hideKey in selectedGroupKeys,
+                            onCheckedChange = {
+                                selectedGroupKeysCsv = GroupVisibility
+                                    .toggleSelection(selectedGroupKeys, group.hideKey)
+                                    .joinToString(",")
+                            }
+                        )
                         Column(Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -601,53 +705,26 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                stringResource(R.string.l19_show_group),
+                                stringResource(
+                                    if (shown) R.string.b3_group_shown
+                                    else R.string.b3_group_hidden
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (shown) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
                             )
                         }
                         Switch(
-                            checked = group.hideKey !in hiddenKeys,
+                            checked = shown,
                             onCheckedChange = { show ->
                                 GroupPrefs.setHidden(context, group, !show)
                                 hiddenGroupsTick++
                             }
                         )
                     }
-                }
-            }
-
-            // 1.9: Settings > Contacts data — VCF import/export in Settings.
-            // The existing import entries (Backup card above, Contacts tab)
-            // stay; this is the same import plus a full .vcf export.
-            SectionCard {
-                Text(
-                    stringResource(R.string.l19_contacts_data),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.l19_contacts_data_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = {
-                    importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*"))
-                }) {
-                    Text(stringResource(R.string.c18_import_vcf))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
-                    Text(stringResource(R.string.c18_export_all))
-                }
-                if (status != null) {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = status ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
                 }
             }
 
@@ -679,6 +756,67 @@ fun SettingsScreen(
             }
 
             ManagerEntries(listOf("tags"), showHeader = false) { manager = it }
+
+            // Batch 3 (spec §5): Import/Export is the last area in Contacts
+            // settings. VCF/vCard via the system picker; Google Drive is
+            // chosen inside that same picker (Lephono has no INTERNET
+            // permission and no direct Drive access — the picker text below
+            // says so). Import parses first and asks before writing.
+            SectionCard {
+                Text(
+                    stringResource(R.string.b3_import_export),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    stringResource(R.string.b3_import_export_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+                    Text(stringResource(R.string.b3_export_contacts))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = {
+                    importLauncher.launch(
+                        arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                    )
+                }) {
+                    Text(stringResource(R.string.b3_import_contacts))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+                    Text(stringResource(R.string.b3_export_drive))
+                }
+                Spacer(Modifier.size(6.dp))
+                Button(onClick = {
+                    importLauncher.launch(
+                        arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                    )
+                }) {
+                    Text(stringResource(R.string.b3_import_drive))
+                }
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    stringResource(R.string.b3_drive_picker_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    stringResource(R.string.b3_import_duplicates_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (status != null) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = status ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
 
         SettingsGroupHeader(
@@ -1070,7 +1208,7 @@ fun SettingsScreen(
                 }
             }
 
-            ManagerEntries(listOf("sim"), showHeader = false) { manager = it }
+            ManagerEntries(listOf("sim", "ussd"), showHeader = false) { manager = it }
         }
 
         SettingsGroupHeader(
@@ -1111,6 +1249,27 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                // Batch 3: message groups live in their own store, managed
+                // in Messages; listed here read-only so the separation from
+                // Contact Groups is visible in Settings too.
+                val messageGroupsNow = remember(hiddenGroupsTick) {
+                    MessageGroups.all(context)
+                }
+                Spacer(Modifier.size(6.dp))
+                if (messageGroupsNow.isEmpty()) {
+                    Text(
+                        stringResource(R.string.b3_no_message_groups),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    messageGroupsNow.forEach { mg ->
+                        Text(
+                            mg.title + " (" + mg.addresses.size + ")",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.size(4.dp))
@@ -1260,6 +1419,10 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.size(8.dp))
+                OutlinedButton(onClick = { manager = "memory" }) {
+                    Text(stringResource(R.string.b7_memory_title))
+                }
+                Spacer(Modifier.size(8.dp))
                 Button(
                     onClick = { confirmClearNotes = true },
                     enabled = notesNow.isNotEmpty()
@@ -1290,6 +1453,75 @@ fun SettingsScreen(
 
         Spacer(Modifier.size(30.dp))
     }
+
+    // Batch 3 import confirmation: nothing is written until the user picks
+    // how duplicates are handled. Skip is the safe choice; merge only adds
+    // missing fields; nothing is overwritten or deleted in any mode.
+    val pending = pendingImport
+    if (pending != null) {
+        val duplicateCount = model.duplicateCount(pending)
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(R.string.c18_import_title)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            R.string.c18_import_body, pending.size, duplicateCount
+                        )
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.b3_import_duplicates_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    pending.take(8).forEach { card ->
+                        Text(
+                            card.name +
+                                (card.numbers.firstOrNull()?.let { " \u00b7 $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Column {
+                    listOf(
+                        "skip" to R.string.c18_skip_duplicates,
+                        "merge" to R.string.c18_merge_duplicates,
+                        "new" to R.string.c18_import_all_new
+                    ).forEach { (mode, labelRes) ->
+                        TextButton(onClick = {
+                            pendingImport = null
+                            scope.launch {
+                                try {
+                                    val (added, merged, skipped) =
+                                        withContext(Dispatchers.IO) {
+                                            model.importParsed(pending, mode)
+                                        }
+                                    status = context.getString(
+                                        R.string.c18_import_done,
+                                        added, merged, skipped
+                                    )
+                                } catch (t: Throwable) {
+                                    status = context.getString(
+                                        R.string.b3_import_invalid
+                                    )
+                                }
+                            }
+                        }) { Text(stringResource(labelRes)) }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }
 
 
@@ -1313,7 +1545,7 @@ private fun SettingsGroupHeader(titleRes: Int, expanded: Boolean, onToggle: () -
             modifier = Modifier.weight(1f)
         )
         Icon(
-            Icons.Filled.ArrowDropDown,
+            lephonoActionIcon("dropdown"),
             contentDescription = stringResource(
                 if (expanded) R.string.settings_collapse else R.string.settings_expand
             ),
@@ -1364,7 +1596,7 @@ private fun ManagerEntries(
                         modifier = Modifier.weight(1f)
                     )
                     Icon(
-                        Icons.Filled.ArrowDropDown,
+                        lephonoActionIcon("dropdown"),
                         contentDescription = null,
                         modifier = Modifier.rotate(if (rtl) 90f else -90f)
                     )
@@ -1793,8 +2025,22 @@ private fun tabLabel(key: String): String = when (key) {
     "contacts" -> stringResource(R.string.tab_contacts)
     "messages" -> stringResource(R.string.tab_messages)
     "recent" -> stringResource(R.string.tab_recent)
+    "notes" -> stringResource(R.string.tab_notes)
+    "groups" -> stringResource(R.string.b8_groups)
+    "messages_groups" -> stringResource(R.string.b8_messages_groups)
     else -> stringResource(R.string.tab_phone)
 }
+
+@Composable
+private fun fontStyleLabel(style: String): String = stringResource(
+    when (style) {
+        Settings.FONT_SANS -> R.string.b8_font_sans
+        Settings.FONT_SERIF -> R.string.b8_font_serif
+        Settings.FONT_MONO -> R.string.b8_font_mono
+        Settings.FONT_CURSIVE -> R.string.b8_font_cursive
+        else -> R.string.b8_font_default
+    }
+)
 
 @Composable
 private fun DiagLine(label: Int, ok: Boolean) {
@@ -1846,8 +2092,10 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "permissions" to R.string.s18_perm_title,
     "defaults" to R.string.s18_defaults_title,
     "sim" to R.string.s18_sim_title,
+    "ussd" to R.string.b6_ussd_settings_title,
     "notifications" to R.string.s18_notif_title,
     "storage" to R.string.s18_storage_title,
+    "memory" to R.string.b7_memory_title,
     "theme" to R.string.s18_theme_title,
     "icons" to R.string.s18_icons_title,
     "backup" to R.string.s18_backup_title,
@@ -1883,7 +2131,7 @@ private fun ManagerScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
             }
             Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium)
         }
@@ -1891,8 +2139,10 @@ private fun ManagerScreen(
             "permissions" -> PermissionManager()
             "defaults" -> DefaultsManager(onRequestRole, onRequestSmsRole, onRequestScreeningRole)
             "sim" -> SimManager(settings, set)
+            "ussd" -> UssdManager()
             "notifications" -> NotificationManagerSection()
             "storage" -> StorageManager()
+            "memory" -> MemoryManagerScreen(settings, set)
             "theme" -> ThemeManager(settings, set)
             "icons" -> IconManager(settings, set)
             "backup" -> BackupManager(model, settings)
@@ -1959,9 +2209,11 @@ private fun AccentSwatch(color: Color, selected: Boolean, onClick: () -> Unit) {
 
 
 // ---- Tags Manager (1.9) -------------------------------------------------------
-// Create / rename / recolour / delete the Lephono-local contact tags that the
-// add/edit screens assign and the contact list filters by. Deleting a tag
-// strips it from every contact; contacts themselves are never touched.
+// Global tag definitions (Batch 10, spec §13): create / rename / recolour /
+// recategorise / delete, grouped by category. Contact-specific tags live on
+// their contact and never appear here. Deleting a tag strips it from every
+// contact; contacts themselves are never touched. Tags are labels, not
+// relationship links.
 
 @Composable
 private fun TagsManager() {
@@ -1969,6 +2221,8 @@ private fun TagsManager() {
     var tags by remember { mutableStateOf(ContactTags.all(context)) }
     var assignments by remember { mutableStateOf(ContactTags.assignments(context)) }
     var newName by remember { mutableStateOf("") }
+    var newCategory by remember { mutableStateOf(TagDefs.GENERAL) }
+    var customCategory by remember { mutableStateOf("") }
     var newColor by remember { mutableStateOf(ContactTags.PALETTE[0]) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<ContactTags.Tag?>(null) }
@@ -1994,17 +2248,55 @@ private fun TagsManager() {
                 enabled = newName.isNotBlank(),
                 onClick = {
                     val name = newName.trim()
-                    if (tags.any { it.name.equals(name, ignoreCase = true) }) {
-                        error = context.getString(R.string.c19_tag_exists)
+                    val category = customCategory.trim()
+                        .ifBlank { newCategory }
+                    if (tags.any {
+                            TagDefs.sameDefinition(
+                                it.category, it.name, category, name
+                            )
+                        }
+                    ) {
+                        error = context.getString(R.string.b10_tag_exists_cat)
                     } else {
-                        ContactTags.create(context, name, newColor)
+                        ContactTags.create(context, name, newColor, category)
                         newName = ""
+                        customCategory = ""
                         error = null
                         refresh()
                     }
                 }
             ) { Text(stringResource(R.string.c19_create_tag)) }
         }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.b10_tag_category),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ContactTags.categories(context).forEach { category ->
+                FilterChip(
+                    selected = customCategory.isBlank() &&
+                        newCategory.equals(category, ignoreCase = true),
+                    onClick = {
+                        newCategory = category
+                        customCategory = ""
+                    },
+                    label = { Text(tagCategoryLabel(category)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(6.dp))
+        OutlinedTextField(
+            value = customCategory,
+            onValueChange = { customCategory = it },
+            label = { Text(stringResource(R.string.b10_tag_custom_category)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.size(8.dp))
         Text(
             stringResource(R.string.c19_tag_colour),
@@ -2041,7 +2333,17 @@ private fun TagsManager() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        tags.forEach { tag ->
+        tags.forEachIndexed { index, tag ->
+            if (index == 0 ||
+                !tag.category.equals(tags[index - 1].category, ignoreCase = true)
+            ) {
+                Text(
+                    tagCategoryLabel(tag.category),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+                )
+            }
             var draftName by remember(tag.id, tag.name) {
                 mutableStateOf(tag.name)
             }
@@ -2065,7 +2367,9 @@ private fun TagsManager() {
                                 error = null
                                 refresh()
                             } else {
-                                error = context.getString(R.string.c19_tag_exists)
+                                error = context.getString(
+                                    R.string.b10_tag_exists_cat
+                                )
                                 draftName = tag.name
                             }
                         }
@@ -2098,6 +2402,35 @@ private fun TagsManager() {
                                 ContactTags.recolor(context, tag.id, color)
                                 refresh()
                             }
+                        )
+                    }
+                }
+                Spacer(Modifier.size(6.dp))
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ContactTags.categories(context).forEach { category ->
+                        FilterChip(
+                            selected = tag.category.equals(
+                                category, ignoreCase = true
+                            ),
+                            onClick = {
+                                if (ContactTags.recategorize(
+                                        context, tag.id, category
+                                    )
+                                ) {
+                                    error = null
+                                    refresh()
+                                } else {
+                                    error = context.getString(
+                                        R.string.b10_tag_exists_cat
+                                    )
+                                }
+                            },
+                            label = { Text(tagCategoryLabel(category)) }
                         )
                     }
                 }
@@ -2384,169 +2717,11 @@ private fun DefaultRoleRow(
     }
 }
 
-// ---- SIM Management ------------------------------------------------------------
+// ---- SIM Management (Batch 5: slots + identities, SimManagerScreen.kt) ----
 
 @Composable
 private fun SimManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
-    val context = LocalContext.current
-    var tick by remember { mutableStateOf(0) }
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { tick++ }
-    val lines = remember(tick) { Lines.list(context) }
-    val systemDefaultSubId = remember(tick) { Lines.defaultSubId(context) }
-    val simColors = listOf(
-        0xFF7CC4FF.toInt(), 0xFFFFC98B.toInt(), 0xFF9BE7B0.toInt(), 0xFFC9B6FF.toInt(),
-        0xFFFF9BA8.toInt(), 0xFF6FE3D4.toInt(), 0xFFFFD76F.toInt(), 0xFF9AA2AE.toInt()
-    )
-
-    SectionCard {
-        ManagerTitle(R.string.s18_sim_title)
-        ManagerBody(R.string.s18_sim_body)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = settings.defaultSimSubId < 0,
-                onClick = { set { it.copy(defaultSimSubId = -1) } },
-                label = {
-                    Text(
-                        stringResource(R.string.s18_sim_default_call) + ": " +
-                            stringResource(R.string.s18_sim_system_auto)
-                    )
-                }
-            )
-            FilterChip(
-                selected = settings.defaultSmsSimSubId < 0,
-                onClick = { set { it.copy(defaultSmsSimSubId = -1) } },
-                label = {
-                    Text(
-                        stringResource(R.string.s18_sim_default_sms) + ": " +
-                            stringResource(R.string.s18_sim_system_auto)
-                    )
-                }
-            )
-        }
-        Spacer(Modifier.size(8.dp))
-        if (lines.isEmpty()) {
-            Text(
-                stringResource(R.string.s18_sim_none),
-                style = MaterialTheme.typography.bodyLarge
-            )
-            ManagerBody(R.string.s18_sim_none_body)
-            Button(onClick = { permLauncher.launch(Manifest.permission.READ_PHONE_STATE) }) {
-                Text(stringResource(R.string.s18_request))
-            }
-        }
-        lines.forEach { line ->
-            val customLabel = settings.simLabel(line.subId)
-            var labelText by remember(line.subId) { mutableStateOf(customLabel ?: "") }
-            val badgeColor = settings.simColor(line.subId) ?: Lines.colourForSlot(line.slot)
-            Spacer(Modifier.size(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(Color(badgeColor))
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    stringResource(R.string.s18_sim_slot, line.slot + 1) +
-                        " · " + (customLabel ?: line.label) +
-                        if (line.carrier.isNotBlank() && line.carrier != line.label) {
-                            " · " + line.carrier
-                        } else {
-                            ""
-                        } +
-                        if (line.subId == systemDefaultSubId) {
-                            " · " + stringResource(R.string.s18_sim_system_default)
-                        } else {
-                            ""
-                        },
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-            if (line.number.isNotBlank()) {
-                Text(
-                    Diagnostics.maskNumber(line.number),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.size(6.dp))
-            androidx.compose.material3.OutlinedTextField(
-                value = labelText,
-                onValueChange = { v ->
-                    labelText = v
-                    set { st ->
-                        st.copy(
-                            simLabels = if (v.isBlank()) st.simLabels - line.subId.toString()
-                            else st.simLabels + (line.subId.toString() to v)
-                        )
-                    }
-                },
-                singleLine = true,
-                label = { Text(stringResource(R.string.s18_sim_label_hint)) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.size(6.dp))
-            Text(
-                stringResource(R.string.s18_sim_color),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                simColors.forEach { argb ->
-                    AccentSwatch(
-                        color = Color(argb),
-                        selected = badgeColor == argb,
-                        onClick = {
-                            set { st ->
-                                st.copy(simColors = st.simColors + (line.subId.toString() to argb))
-                            }
-                        }
-                    )
-                }
-            }
-            Spacer(Modifier.size(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = settings.defaultSimSubId == line.subId,
-                    onClick = {
-                        set {
-                            it.copy(
-                                defaultSimSubId = if (it.defaultSimSubId == line.subId) -1
-                                else line.subId
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.s18_sim_default_call)) }
-                )
-                FilterChip(
-                    selected = settings.defaultSmsSimSubId == line.subId,
-                    onClick = {
-                        set {
-                            it.copy(
-                                defaultSmsSimSubId = if (it.defaultSmsSimSubId == line.subId) -1
-                                else line.subId
-                            )
-                        }
-                    },
-                    label = { Text(stringResource(R.string.s18_sim_default_sms)) }
-                )
-            }
-        }
-        Spacer(Modifier.size(12.dp))
-        Button(onClick = {
-            openIntent(context, Intent(AndroidSettings.ACTION_WIRELESS_SETTINGS))
-        }) {
-            Text(stringResource(R.string.s18_sim_open_system))
-        }
-        Spacer(Modifier.size(6.dp))
-        TextButton(onClick = { tick++ }) { Text(stringResource(R.string.s18_refresh)) }
-    }
+    SimManagementSection(settings, set)
 }
 
 // ---- Notification Management -----------------------------------------------------
@@ -2593,6 +2768,8 @@ private fun NotificationManagerSection() {
         }) {
             Text(stringResource(R.string.s18_notif_open_settings))
         }
+        Spacer(Modifier.size(12.dp))
+        NotificationModePicker(tick) { tick++ }
         Spacer(Modifier.size(12.dp))
         Text(
             stringResource(R.string.s18_notif_channels),
@@ -2655,8 +2832,216 @@ private fun ensureKnownChannels(context: Context) {
         ensure("lephono_calls_incoming", R.string.channel_incoming, NotificationManager.IMPORTANCE_HIGH)
         ensure("lephono_calls_incoming_top", R.string.channel_top, NotificationManager.IMPORTANCE_HIGH)
         ensure("lephono_calls_ongoing", R.string.channel_ongoing, NotificationManager.IMPORTANCE_LOW)
+        SmsBubbles.ensureChannel(context)
         ScheduledBackup.ensureChannel(context)
     } catch (t: Throwable) {
+    }
+}
+
+
+/**
+ * Batch 6 (spec §9): message-notification presentation mode — pop-up /
+ * floating bubbles / standard — with the live fallback resolution shown,
+ * so an unavailable mode is explained instead of silently not happening.
+ * Calls keep their own incoming styles; this governs messages.
+ */
+@Composable
+private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    var mode by remember(tick) { mutableStateOf(Prefs(context).notificationMode()) }
+    val resolution = remember(tick, mode) {
+        SmsBubbles.ensureChannel(context)
+        SmsBubbles.currentResolution(context)
+    }
+    Spacer(Modifier.size(12.dp))
+    Text(
+        stringResource(R.string.b6_notif_mode_title),
+        style = MaterialTheme.typography.bodyMedium
+    )
+    ManagerBody(R.string.b6_notif_mode_body)
+    val options = listOf(
+        Triple(
+            NotificationMode.POPUP,
+            R.string.b6_notif_mode_popup,
+            R.string.b6_notif_mode_popup_body
+        ),
+        Triple(
+            NotificationMode.BUBBLES,
+            R.string.b6_notif_mode_bubbles,
+            R.string.b6_notif_mode_bubbles_body
+        ),
+        Triple(
+            NotificationMode.STANDARD,
+            R.string.b6_notif_mode_standard,
+            R.string.b6_notif_mode_standard_body
+        )
+    )
+    options.forEach { (value, titleRes, bodyRes) ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    mode = value
+                    Prefs(context).setNotificationMode(value)
+                    onChanged()
+                }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(
+                selected = mode == value,
+                onClick = {
+                    mode = value
+                    Prefs(context).setNotificationMode(value)
+                    onChanged()
+                }
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(titleRes),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    stringResource(bodyRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    if (resolution.fellBack) {
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(
+                when (resolution.fallback) {
+                    NotificationFallback.NOTIFICATIONS_DISABLED ->
+                        R.string.b6_notif_fallback_disabled
+                    NotificationFallback.BUBBLES_UNSUPPORTED_API ->
+                        R.string.b6_notif_fallback_bubbles_api
+                    NotificationFallback.BUBBLES_DISABLED_SYSTEM ->
+                        R.string.b6_notif_fallback_bubbles_system
+                    NotificationFallback.POPUP_CHANNEL_QUIET ->
+                        R.string.b6_notif_fallback_popup_quiet
+                    NotificationFallback.NONE -> R.string.b6_notif_mode_standard
+                }
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    if (mode == NotificationMode.BUBBLES &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    ) {
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = {
+            openIntent(
+                context,
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
+                    .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        }) {
+            Text(stringResource(R.string.b6_notif_open_bubble_settings))
+        }
+    }
+    Spacer(Modifier.size(10.dp))
+    Text(
+        stringResource(R.string.b6_notif_calls_title),
+        style = MaterialTheme.typography.bodyMedium
+    )
+    ManagerBody(R.string.b6_notif_calls_body)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val fullScreenOk = remember(tick) { nm?.canUseFullScreenIntent() == true }
+        SettingsRow(
+            title = stringResource(R.string.s18_perm_full_screen),
+            subtitle = stringResource(
+                if (fullScreenOk) R.string.s18_granted else R.string.s18_denied
+            ),
+            trailing = {
+                if (!fullScreenOk) {
+                    TextButton(onClick = {
+                        openIntent(
+                            context,
+                            Intent(
+                                AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                        )
+                    }) { Text(stringResource(R.string.s18_open)) }
+                }
+            }
+        )
+    }
+}
+
+// ---- USSD Settings (Batch 6, spec §8) ---------------------------------------
+
+/**
+ * USSD limits and history, stated plainly: single-shot public API, service
+ * codes handed to the system dialer, per-SIM sending, and what each failure
+ * diagnosis means. History is the same store the dialpad writes.
+ */
+@Composable
+private fun UssdManager() {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { tick++ }
+    val hasPermission = remember(tick) { Ussd.hasCallPermission(context) }
+    val hasTelephony = remember { Ussd.hasTelephony(context) }
+    val history = remember(tick) {
+        com.lephono.bisto.data.UssdHistoryStore.all(context)
+    }
+    SectionCard {
+        ManagerTitle(R.string.b6_ussd_settings_title)
+        ManagerBody(R.string.b6_ussd_manager_body)
+        if (!hasTelephony) {
+            Text(
+                stringResource(R.string.b6_ussd_no_telephony),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+            Spacer(Modifier.size(8.dp))
+        }
+        SettingsRow(
+            title = stringResource(R.string.s18_perm_call_phone),
+            subtitle = stringResource(
+                if (hasPermission) R.string.s18_granted else R.string.s18_denied
+            ),
+            trailing = {
+                if (!hasPermission) {
+                    TextButton(onClick = {
+                        permLauncher.launch(Manifest.permission.CALL_PHONE)
+                    }) { Text(stringResource(R.string.s18_request)) }
+                }
+            }
+        )
+        ManagerBody(R.string.b6_ussd_limit_single_shot)
+        ManagerBody(R.string.b6_ussd_limit_service_codes)
+        ManagerBody(R.string.b6_ussd_limit_dual_sim)
+        ManagerBody(R.string.b6_ussd_failure_meanings)
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.ussd_history),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (history.isEmpty()) {
+            ManagerBody(R.string.ussd_history_empty)
+        } else {
+            history.take(20).forEach { entry ->
+                SettingsRow(
+                    title = entry.code + "  ·  " + entry.simLabel,
+                    subtitle = entry.result
+                )
+            }
+            TextButton(onClick = {
+                com.lephono.bisto.data.UssdHistoryStore.clear(context)
+                tick++
+            }) {
+                Text(stringResource(R.string.ussd_clear_history))
+            }
+        }
     }
 }
 
@@ -2782,6 +3167,79 @@ private fun StorageRow(labelRes: Int, value: String) {
 
 @Composable
 private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var savedThemes by remember { mutableStateOf(SavedThemes.all(context)) }
+    var themeStatus by remember { mutableStateOf<String?>(null) }
+    var savingTheme by remember { mutableStateOf(false) }
+    var exportingTheme by remember { mutableStateOf<SavedThemes.SavedTheme?>(null) }
+    var section by remember { mutableStateOf("contacts") }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val theme = exportingTheme
+        exportingTheme = null
+        if (uri != null && theme != null) {
+            scope.launch {
+                themeStatus = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(
+                                SavedThemes.exportJson(theme)
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                        } ?: throw IllegalStateException("no stream")
+                    }
+                    context.getString(R.string.b7_theme_exported)
+                } catch (t: Throwable) {
+                    context.getString(R.string.b7_theme_export_failed)
+                }
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            it.readBytes().toString(Charsets.UTF_8)
+                        }
+                    }?.let { SavedThemes.decodeExport(it) }
+                } catch (t: Throwable) {
+                    null
+                }
+                if (imported == null) {
+                    themeStatus = context.getString(R.string.b8_theme_import_failed)
+                } else {
+                    // Same name replaces the older save instead of piling up.
+                    val existing = savedThemes.firstOrNull {
+                        it.name.equals(imported.name, ignoreCase = true)
+                    }
+                    val record = if (existing != null) {
+                        imported.copy(
+                            id = existing.id,
+                            createdAt = existing.createdAt,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    } else {
+                        imported.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                    savedThemes = SavedThemes.upsert(context, record)
+                    themeStatus = context.getString(
+                        R.string.b8_theme_imported, record.name
+                    )
+                }
+            }
+        }
+    }
+
     SectionCard {
         ManagerTitle(R.string.s18_theme_title)
         ManagerBody(R.string.s18_theme_body)
@@ -2822,12 +3280,74 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
             onPick = { c -> set { it.copy(theme = Settings.THEME_CUSTOM, customThemeText = c) } }
         )
         ColorPickerField(
+            labelRes = R.string.b8_shadow,
+            argb = settings.customThemeShadow,
+            onPick = { c -> set { it.copy(customThemeShadow = c) } },
+            onClear = { set { it.copy(customThemeShadow = 0) } }
+        )
+        Text(
+            stringResource(R.string.b8_shadow_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ColorPickerField(
             labelRes = R.string.accent,
             argb = settings.customAccent,
             onPick = { c ->
                 set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = c) }
             }
         )
+        Spacer(Modifier.size(12.dp))
+        // Font size/style apply on top of every preset (ThemeEngine), so
+        // these controls are never dead while a preset is active.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.b8_font_size),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                stringResource(
+                    R.string.b8_font_size_value,
+                    (ThemeEngine.clampFontScale(settings.fontScale) * 100).toInt()
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Slider(
+            value = ThemeEngine.clampFontScale(settings.fontScale),
+            onValueChange = { v ->
+                set { it.copy(fontScale = ThemeEngine.clampFontScale(v)) }
+            },
+            valueRange = ThemeEngine.FONT_SCALE_MIN..ThemeEngine.FONT_SCALE_MAX,
+            steps = 8
+        )
+        Text(
+            stringResource(R.string.b8_font_style),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Settings.FONT_STYLES.forEach { style ->
+                FilterChip(
+                    selected = settings.fontStyle == style,
+                    onClick = { set { it.copy(fontStyle = style) } },
+                    label = {
+                        Text(
+                            fontStyleLabel(style),
+                            fontFamily = lephonoFontFamily(style)
+                        )
+                    }
+                )
+            }
+        }
         Spacer(Modifier.size(8.dp))
         Text(
             stringResource(R.string.s18_theme_preview),
@@ -2837,17 +3357,17 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
         val previewBg = if (settings.customThemeBackground != 0) {
             Color(settings.customThemeBackground)
         } else {
-            Color(0xFF0B0C0E)
+            MaterialTheme.colorScheme.background
         }
         val previewSurface = if (settings.customThemeSurface != 0) {
             Color(settings.customThemeSurface)
         } else {
-            Color(0xFF15171C)
+            MaterialTheme.colorScheme.surface
         }
         val previewText = if (settings.customThemeText != 0) {
             Color(settings.customThemeText)
         } else {
-            Color(0xFFE8EAEF)
+            MaterialTheme.colorScheme.onSurface
         }
         val previewAccent = if (settings.accent == Settings.ACCENT_CUSTOM &&
             settings.customAccent != 0
@@ -2855,6 +3375,11 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
             Color(settings.customAccent)
         } else {
             Accents.getOrElse(settings.accent) { Accents[0] }
+        }
+        val previewShadow = if (settings.customThemeShadow != 0) {
+            Color(settings.customThemeShadow)
+        } else {
+            Color.Unspecified
         }
         Box(
             Modifier
@@ -2866,6 +3391,15 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (previewShadow == Color.Unspecified) Modifier
+                        else Modifier.shadow(
+                            elevation = 8.dp,
+                            shape = RoundedCornerShape(12.dp),
+                            ambientColor = previewShadow,
+                            spotColor = previewShadow
+                        )
+                    )
                     .clip(RoundedCornerShape(12.dp))
                     .background(previewSurface)
                     .padding(14.dp)
@@ -2890,7 +3424,11 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
                     Text(
                         stringResource(R.string.s18_theme_apply_custom),
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFF06121C)
+                        color = if (previewAccent.luminance() <= 0.5f) {
+                            Color.White
+                        } else {
+                            Color(0xFF06121C)
+                        }
                     )
                 }
             }
@@ -2905,7 +3443,10 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
                     it.copy(
                         customThemeBackground = 0,
                         customThemeSurface = 0,
-                        customThemeText = 0
+                        customThemeText = 0,
+                        customThemeShadow = 0,
+                        fontScale = 1f,
+                        fontStyle = Settings.FONT_DEFAULT
                     )
                 }
             }) {
@@ -2935,12 +3476,285 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
                 label = { Text(stringResource(R.string.accent_custom)) }
             )
         }
+
+        // ---- Per-section overrides (spec §11.2) ----
+        Spacer(Modifier.size(18.dp))
+        Text(
+            stringResource(R.string.b8_section_themes),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            stringResource(R.string.b8_section_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(8.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ThemeEngine.SECTIONS.forEach { key ->
+                FilterChip(
+                    selected = section == key,
+                    onClick = { section = key },
+                    label = { Text(tabLabel(key)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        TabThemeRow(section, settings) { v ->
+            set { st ->
+                st.copy(
+                    tabThemes = if (v == null) st.tabThemes - section
+                    else st.tabThemes + (section to v)
+                )
+            }
+        }
+        val override = settings.sectionThemes[section] ?: SectionThemeOverride()
+        fun updateOverride(next: SectionThemeOverride) {
+            set { st ->
+                st.copy(
+                    sectionThemes = if (next.isEmpty) st.sectionThemes - section
+                    else st.sectionThemes + (section to next)
+                )
+            }
+        }
+        ColorPickerField(
+            labelRes = R.string.s18_theme_background,
+            argb = override.background,
+            onPick = { c -> updateOverride(override.copy(background = c)) },
+            onClear = { updateOverride(override.copy(background = 0)) }
+        )
+        ColorPickerField(
+            labelRes = R.string.s18_theme_text,
+            argb = override.text,
+            onPick = { c -> updateOverride(override.copy(text = c)) },
+            onClear = { updateOverride(override.copy(text = 0)) }
+        )
+        ColorPickerField(
+            labelRes = R.string.accent,
+            argb = override.accent,
+            onPick = { c -> updateOverride(override.copy(accent = c)) },
+            onClear = { updateOverride(override.copy(accent = 0)) }
+        )
+        ColorPickerField(
+            labelRes = R.string.b8_shadow,
+            argb = override.shadow,
+            onPick = { c -> updateOverride(override.copy(shadow = c)) },
+            onClear = { updateOverride(override.copy(shadow = 0)) }
+        )
+        Spacer(Modifier.size(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.b8_font_size),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                if (override.fontScale == 0f) {
+                    stringResource(R.string.b8_inherit)
+                } else {
+                    stringResource(
+                        R.string.b8_font_size_value,
+                        (override.fontScale * 100).toInt()
+                    )
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Slider(
+            value = if (override.fontScale == 0f) {
+                ThemeEngine.clampFontScale(settings.fontScale)
+            } else {
+                override.fontScale
+            },
+            onValueChange = { v ->
+                updateOverride(
+                    override.copy(fontScale = ThemeEngine.clampFontScale(v))
+                )
+            },
+            valueRange = ThemeEngine.FONT_SCALE_MIN..ThemeEngine.FONT_SCALE_MAX,
+            steps = 8
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = override.fontScale == 0f,
+                onClick = { updateOverride(override.copy(fontScale = 0f)) },
+                label = { Text(stringResource(R.string.b8_inherit)) }
+            )
+            FilterChip(
+                selected = override.fontStyle.isEmpty(),
+                onClick = { updateOverride(override.copy(fontStyle = "")) },
+                label = {
+                    Text(
+                        stringResource(R.string.b8_font_style) + ": " +
+                            stringResource(R.string.b8_inherit)
+                    )
+                }
+            )
+            Settings.FONT_STYLES.forEach { style ->
+                FilterChip(
+                    selected = override.fontStyle == style,
+                    onClick = { updateOverride(override.copy(fontStyle = style)) },
+                    label = {
+                        Text(
+                            fontStyleLabel(style),
+                            fontFamily = lephonoFontFamily(style)
+                        )
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        TextButton(onClick = {
+            set { st ->
+                st.copy(
+                    sectionThemes = st.sectionThemes - section,
+                    tabThemes = st.tabThemes - section
+                )
+            }
+        }) {
+            Text(stringResource(R.string.b8_section_reset))
+        }
+
+        // ---- Saved themes (spec §11.3; also in Memory Management) ----
+        Spacer(Modifier.size(18.dp))
+        Text(
+            stringResource(R.string.b8_saved_themes),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { savingTheme = true }) {
+                Text(stringResource(R.string.b8_save_theme))
+            }
+            OutlinedButton(onClick = {
+                importLauncher.launch(arrayOf("*/*"))
+            }) {
+                Text(stringResource(R.string.b8_import_theme))
+            }
+        }
+        if (savedThemes.isEmpty()) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                stringResource(R.string.b7_themes_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        savedThemes.forEach { theme ->
+            Spacer(Modifier.size(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        theme.name,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        themeName(theme.theme),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(onClick = {
+                    set { SavedThemes.appliedTo(theme, it) }
+                    themeStatus = context.getString(
+                        R.string.b7_theme_applied, theme.name
+                    )
+                }) {
+                    Text(stringResource(R.string.b7_theme_apply))
+                }
+                OutlinedButton(onClick = {
+                    exportingTheme = theme
+                    exportLauncher.launch(SavedThemes.exportFileName(theme))
+                }) {
+                    Text(stringResource(R.string.b7_theme_export))
+                }
+                TextButton(onClick = {
+                    savedThemes = SavedThemes.delete(context, theme.id)
+                }) {
+                    Text(stringResource(R.string.delete))
+                }
+            }
+        }
+        if (themeStatus != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                themeStatus ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    if (savingTheme) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { savingTheme = false },
+            title = { Text(stringResource(R.string.b8_save_theme)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.b7_theme_name)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        val snapshot = SavedThemes.fromSettings(name, settings)
+                        val existing = savedThemes.firstOrNull {
+                            it.name.equals(snapshot.name, ignoreCase = true)
+                        }
+                        val record = if (existing != null) {
+                            snapshot.copy(
+                                id = existing.id,
+                                createdAt = existing.createdAt
+                            )
+                        } else {
+                            snapshot
+                        }
+                        savedThemes = SavedThemes.upsert(context, record)
+                        themeStatus = context.getString(
+                            R.string.b8_theme_saved, record.name
+                        )
+                        savingTheme = false
+                    }
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { savingTheme = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }
 
 @Composable
-private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
-    var hexText by remember {
+private fun ColorPickerField(
+    labelRes: Int,
+    argb: Int,
+    onPick: (Int) -> Unit,
+    onClear: (() -> Unit)? = null
+) {
+    // Keyed on argb: an unkeyed remember kept the first hex forever, so
+    // swatch picks and resets never showed in the field (Batch 8 audit).
+    var hexText by remember(argb) {
         mutableStateOf(if (argb != 0) AccentColor.formatHex(argb) else "")
     }
     var hexError by remember { mutableStateOf(false) }
@@ -2984,6 +3798,11 @@ private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
         }) {
             Text(stringResource(R.string.accent_apply))
         }
+        if (onClear != null && argb != 0) {
+            TextButton(onClick = onClear) {
+                Text(stringResource(R.string.b8_inherit))
+            }
+        }
     }
     if (hexError) {
         Text(
@@ -3000,13 +3819,25 @@ private fun ColorPickerField(labelRes: Int, argb: Int, onPick: (Int) -> Unit) {
 private fun iconChoiceLabel(choice: String): String = stringResource(
     when (choice) {
         "person" -> R.string.s18_icon_person
+        "person_hair" -> R.string.b9_icon_person_hair
+        "person_phone" -> R.string.b9_icon_person_phone
         "call" -> R.string.s18_icon_call
+        "dialpad" -> R.string.b9_icon_dialpad
+        "phone_wave" -> R.string.b9_icon_phone_wave
         "mail" -> R.string.s18_icon_mail
+        "mail_open" -> R.string.b9_icon_mail_open
+        "mail_half" -> R.string.b9_icon_mail_half
+        "chat" -> R.string.b9_icon_chat
         "list" -> R.string.s18_icon_list
+        "clock" -> R.string.b9_icon_clock
+        "history" -> R.string.b9_icon_history
         "star" -> R.string.s18_icon_star
         "search" -> R.string.s18_icon_search
         "lock" -> R.string.s18_icon_lock
         "settings" -> R.string.s18_icon_settings
+        "note" -> R.string.tab_notes
+        "note_page" -> R.string.b9_icon_note_page
+        "note_sticky" -> R.string.b9_icon_note_sticky
         else -> R.string.s18_icon_default
     }
 )
@@ -3030,13 +3861,35 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
             }
         }
         Spacer(Modifier.size(10.dp))
+        // Live preview of both states exactly as the bottom bar draws
+        // them: selected on top, unselected below (Batch 9).
+        val fillTint = if (settings.iconFillColor != 0) {
+            Color(settings.iconFillColor)
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             Settings.TABS.forEach { tab ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val selectedState = com.lephono.bisto.core.IconSystem.resolveState(
+                        settings.iconStyle, settings.iconStateMode, selected = true
+                    )
+                    val unselectedState = com.lephono.bisto.core.IconSystem.resolveState(
+                        settings.iconStyle, settings.iconStateMode, selected = false
+                    )
                     Icon(
-                        lephonoTabIcon(tab, settings.iconStyle, settings.tabIcons[tab]),
+                        lephonoTabIcon(tab, selectedState.style, settings.tabIcons[tab]),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = fillTint
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Icon(
+                        lephonoTabIcon(tab, unselectedState.style, settings.tabIcons[tab]),
+                        contentDescription = null,
+                        tint = when (unselectedState.tint) {
+                            com.lephono.bisto.core.IconSystem.TintRole.FILL -> fillTint
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                     Text(
                         tabLabel(tab),
@@ -3046,6 +3899,44 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
                 }
             }
         }
+        Spacer(Modifier.size(14.dp))
+        Text(
+            stringResource(R.string.b9_icon_state_mode),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            stringResource(R.string.b9_icon_state_mode_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                Settings.ICON_STATE_CONTRAST to R.string.b9_icon_state_contrast,
+                Settings.ICON_STATE_CLASSIC to R.string.b9_icon_state_classic,
+                Settings.ICON_STATE_UNIFORM to R.string.b9_icon_state_uniform
+            ).forEach { (mode, labelRes) ->
+                FilterChip(
+                    selected = settings.iconStateMode == mode,
+                    onClick = { set { it.copy(iconStateMode = mode) } },
+                    label = { Text(stringResource(labelRes)) }
+                )
+            }
+        }
+        ColorPickerField(
+            labelRes = R.string.b9_icon_fill_colour,
+            argb = settings.iconFillColor,
+            onPick = { picked -> set { it.copy(iconFillColor = picked) } },
+            onClear = { set { it.copy(iconFillColor = 0) } }
+        )
+        Text(
+            stringResource(R.string.b9_icon_fill_colour_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(Modifier.size(14.dp))
         Text(
             stringResource(R.string.s18_icons_per_tab),
@@ -3058,7 +3949,7 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Settings.ICON_CHOICES.forEach { choice ->
+                com.lephono.bisto.core.IconSystem.choicesForTab(tab).forEach { choice ->
                     val selected = (settings.tabIcons[tab] ?: "default") == choice
                     FilterChip(
                         selected = selected,
@@ -3086,7 +3977,17 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
             }
         }
         Spacer(Modifier.size(10.dp))
-        TextButton(onClick = { set { it.copy(tabIcons = emptyMap()) } }) {
+        TextButton(
+            onClick = {
+                set {
+                    it.copy(
+                        tabIcons = emptyMap(),
+                        iconFillColor = 0,
+                        iconStateMode = Settings.ICON_STATE_CONTRAST
+                    )
+                }
+            }
+        ) {
             Text(stringResource(R.string.s18_icons_reset))
         }
     }
