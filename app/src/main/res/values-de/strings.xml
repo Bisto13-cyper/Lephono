@@ -936,4 +936,22 @@
     <string name="c19_photo_pick_failed">Dieses Foto konnte nicht gelesen werden. Versuchen Sie ein anderes Bild.</string>
     <string name="c19_save_partial">Einige Änderungen konnten nicht in das Konto dieses Kontakts geschrieben werden. Alles andere wurde gespeichert; tippen Sie erneut auf Speichern.</string>
     <string name="c19_name">Name</string>
+    <string name="tab_notes">Notizen</string>
+    <string name="notes_search_hint">Notizen suchen</string>
+    <string name="notes_empty">Noch keine Notizen</string>
+    <string name="notes_empty_body">Tippe auf +, um deine erste Notiz zu schreiben. Notizen bleiben auf diesem Telefon.</string>
+    <string name="notes_no_results">Keine Notizen für diese Suche</string>
+    <string name="notes_new">Neue Notiz</string>
+    <string name="notes_edit">Notiz bearbeiten</string>
+    <string name="notes_title_hint">Titel</string>
+    <string name="notes_body_hint">Notiz</string>
+    <string name="notes_linked_name_hint">Verknüpfter Kontakt (optional)</string>
+    <string name="notes_linked_number_hint">Verknüpfte Nummer (optional)</string>
+    <string name="notes_pinned">Angeheftet</string>
+    <string name="notes_pin">Notiz anheften</string>
+    <string name="notes_unpin">Notiz lösen</string>
+    <string name="notes_untitled">Notiz ohne Titel</string>
+    <string name="notes_share">Notiz teilen</string>
+    <string name="notes_delete_title">Diese Notiz löschen?</string>
+    <string name="notes_delete_body">Die Notiz wird von diesem Telefon entfernt. Das kann nicht rückgängig gemacht werden.</string>
 </resources>

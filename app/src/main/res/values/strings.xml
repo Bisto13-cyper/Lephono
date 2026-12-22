@@ -935,4 +935,22 @@
     <string name="c19_photo_pick_failed">Could not read that photo. Try another image.</string>
     <string name="c19_save_partial">Some changes could not be written to this contact\'s account. Everything else was saved; press Save to retry.</string>
     <string name="c19_name">Name</string>
+    <string name="tab_notes">Notes</string>
+    <string name="notes_search_hint">Search notes</string>
+    <string name="notes_empty">No notes yet</string>
+    <string name="notes_empty_body">Tap + to write your first note. Notes stay on this phone.</string>
+    <string name="notes_no_results">No notes match your search</string>
+    <string name="notes_new">New note</string>
+    <string name="notes_edit">Edit note</string>
+    <string name="notes_title_hint">Title</string>
+    <string name="notes_body_hint">Note</string>
+    <string name="notes_linked_name_hint">Linked contact (optional)</string>
+    <string name="notes_linked_number_hint">Linked number (optional)</string>
+    <string name="notes_pinned">Pinned</string>
+    <string name="notes_pin">Pin note</string>
+    <string name="notes_unpin">Unpin note</string>
+    <string name="notes_untitled">Untitled note</string>
+    <string name="notes_share">Share note</string>
+    <string name="notes_delete_title">Delete this note?</string>
+    <string name="notes_delete_body">The note will be removed from this phone. This cannot be undone.</string>
 </resources>

@@ -10,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
@@ -32,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +44,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -57,16 +64,19 @@ import com.lephono.bisto.ui.screens.ContactDetailScreen
 import com.lephono.bisto.ui.screens.ContactEditScreen
 import com.lephono.bisto.ui.screens.ContactsScreen
 import com.lephono.bisto.ui.screens.MessagesScreen
+import com.lephono.bisto.ui.screens.NotesScreen
 import com.lephono.bisto.ui.screens.PhoneScreen
 import com.lephono.bisto.ui.screens.RecentScreen
 import com.lephono.bisto.ui.screens.SettingsScreen
 import com.lephono.bisto.ui.screens.ThreadScreen
+import kotlinx.coroutines.launch
 
 private enum class Tab(val label: Int, val icon: ImageVector, val key: String) {
     Contacts(R.string.tab_contacts, Icons.Filled.Person, "contacts"),
     Phone(R.string.tab_phone, Icons.Filled.Call, "phone"),
     Messages(R.string.tab_messages, Icons.Filled.Email, "messages"),
-    Recent(R.string.tab_recent, Icons.Filled.List, "recent")
+    Recent(R.string.tab_recent, Icons.Filled.List, "recent"),
+    Notes(R.string.tab_notes, Icons.Filled.Edit, "notes")
 }
 
 class MainActivity : ComponentActivity() {
@@ -189,6 +199,35 @@ private fun AppRoot(
     var messagesGroups by rememberSaveable { mutableStateOf(false) }
     var permsTick by remember { mutableStateOf(0) }
 
+    // Five-section pager (Batch 1): swipe and bottom bar share [tab] as the
+    // single selected-section state. The pager is only composed on the main
+    // surface; overlays (settings, detail, thread...) replace it, so a tab
+    // change made from an overlay is applied to the pager when it returns.
+    val pagerState = rememberPagerState(initialPage = Tab.Phone.ordinal) {
+        Tab.values().size
+    }
+    val scope = rememberCoroutineScope()
+    val overlayOpen = openContact != null || openThread != null || showCodes ||
+        showSettings || addingContact || showBlocked
+    fun goToTab(target: Tab, animate: Boolean) {
+        tab = target
+        if (animate && !overlayOpen) {
+            scope.launch { pagerState.animateScrollToPage(target.ordinal) }
+        }
+    }
+    // User swipe settles on a page -> that becomes the selected section.
+    LaunchedEffect(pagerState.currentPage) {
+        val pageTab = Tab.values()[pagerState.currentPage]
+        if (!overlayOpen && pageTab != tab) tab = pageTab
+    }
+    // Returning from an overlay (or a widget/bubble jump) lands the pager on
+    // the selected section without animation.
+    LaunchedEffect(overlayOpen) {
+        if (!overlayOpen && pagerState.currentPage != tab.ordinal) {
+            pagerState.scrollToPage(tab.ordinal)
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permsTick++ }
@@ -235,7 +274,7 @@ private fun AppRoot(
     // conversation, then clear the request so recomposition cannot replay it.
     LaunchedEffect(navRequest) {
         val request = navRequest ?: return@LaunchedEffect
-        Tab.values().firstOrNull { it.key == request.tabKey }?.let { tab = it }
+        Tab.values().firstOrNull { it.key == request.tabKey }?.let { goToTab(it, animate = true) }
         if (request.thread != null) {
             tab = Tab.Messages
             openThread = request.thread
@@ -252,6 +291,7 @@ private fun AppRoot(
             Tab.Recent -> model.refreshCalls()
             Tab.Messages -> model.refreshSms()
             Tab.Phone -> model.refreshLines()
+            Tab.Notes -> Unit
         }
     }
 
@@ -321,12 +361,13 @@ private fun AppRoot(
                         selected = tab == t && openContact == null && openThread == null &&
                             !showCodes && !showSettings && !showBlocked,
                         onClick = {
-                            tab = t
+                            val animate = !overlayOpen
                             openContact = null
                             openThread = null
                             showCodes = false
                             showSettings = false
                             showBlocked = false
+                            goToTab(t, animate)
                         },
                         icon = {
                             // CallLog.Calls.MISSED_TYPE is 3 and isNew marks what the owner
@@ -386,7 +427,17 @@ private fun AppRoot(
                     )
                 } else CodesScreen(model = model, onBack = { showCodes = false })
 
-                showSettings -> SettingsScreen(
+                showSettings -> Box(
+                    Modifier.fillMaxSize().settingsEdgeSwipe(
+                        onSwipe = { delta ->
+                            val next = Tab.values().getOrNull(tab.ordinal + delta)
+                            if (next != null) {
+                                showSettings = false
+                                goToTab(next, animate = false)
+                            }
+                        }
+                    )
+                ) { SettingsScreen(
                     model = model,
                     section = settingsSection,
                     onRequestRole = {
@@ -404,7 +455,7 @@ private fun AppRoot(
                     },
                     onOpenBlocked = { showBlocked = true },
                     onBack = { showSettings = false }
-                )
+                ) }
 
                 else -> Column(Modifier.fillMaxSize()) {
                     Row(
@@ -433,108 +484,120 @@ private fun AppRoot(
                         }
                     }
 
-                    val lockGate = when {
-                        showCodes -> com.lephono.bisto.data.AppLockGate.VAULT
-                        tab == Tab.Contacts -> com.lephono.bisto.data.AppLockGate.CONTACTS
-                        tab == Tab.Messages -> com.lephono.bisto.data.AppLockGate.MESSAGES
-                        else -> null
-                    }
-                    var lockTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
-                    if (lockGate != null && lockTick >= 0 &&
-                        com.lephono.bisto.data.AppLock.shouldLock(settings, lockGate)
-                    ) {
-                        com.lephono.bisto.data.AppLockGateScreen(
-                            gate = lockGate,
-                            title = stringResource(tab.label),
-                            onUnlocked = { lockTick++ }
-                        )
-                    } else when (tab) {
-                        Tab.Phone -> PhoneScreen(
-                            model = model,
-                            useArabicDigits = settings.arabicDigits,
-                            onOpenCodes = { showCodes = true },
-                            onCallNumber = { call(it) },
-                            initialNumber = dialPrefill ?: "",
-                            onCallNumberOnLine = { n, sub -> call(n, sub) },
-                            roleHeld = roleHeld,
-                            roleAvailable = roleAvailable,
-                            onRequestRole = {
-                                val intent = Role.requestIntent(context)
-                                if (intent != null) roleLauncher.launch(intent)
-                                else Role.openDefaultApps(context)
-                            },
-                            onOpenRoleSettings = { Role.openDefaultApps(context) },
-                            favourites = model.contacts.collectAsState().value.filter { it.starred }.take(10),
-                            speedDial = settings.speedDial,
-                            voicemail = model.voicemailNumber
-                        )
-
-                        Tab.Contacts -> if (contactsGranted) {
-                            ContactsScreen(
-                                model = model,
-                                showGroups = settings.showGroups,
-                                favouritesFirst = settings.favouritesFirst,
-                                groupsTab = contactsGroups,
-                                onGroupsTab = { contactsGroups = it },
-                                onOpenContact = { openContact = it },
-                                onAddContact = { addingContact = true }
-                            )
-                        } else {
-                            PermissionCard(
-                                title = stringResource(R.string.tab_contacts),
-                                body = stringResource(R.string.permission_contacts_body),
-                                button = stringResource(R.string.grant),
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(Manifest.permission.READ_CONTACTS)
-                                    )
-                                }
-                            )
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        beyondViewportPageCount = 1
+                    ) { page ->
+                        val pageTab = Tab.values()[page]
+                        val lockGate = when (pageTab) {
+                            Tab.Contacts -> com.lephono.bisto.data.AppLockGate.CONTACTS
+                            Tab.Messages -> com.lephono.bisto.data.AppLockGate.MESSAGES
+                            else -> null
                         }
-
-                        Tab.Messages -> if (smsGranted) {
-                            MessagesScreen(
-                                model = model,
-                                groupsTab = messagesGroups,
-                                onGroupsTab = { messagesGroups = it },
-                                onOpenThread = { id, title, address ->
-                                    openThread = Triple(id, title, address)
-                                }
+                        var lockTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
+                        if (lockGate != null && pageTab == tab && lockTick >= 0 &&
+                            com.lephono.bisto.data.AppLock.shouldLock(settings, lockGate)
+                        ) {
+                            com.lephono.bisto.data.AppLockGateScreen(
+                                gate = lockGate,
+                                title = stringResource(pageTab.label),
+                                onUnlocked = { lockTick++ }
                             )
-                        } else {
-                            PermissionCard(
-                                title = stringResource(R.string.tab_messages),
-                                body = stringResource(R.string.permission_sms_body),
-                                button = stringResource(R.string.grant),
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(Manifest.permission.READ_SMS)
-                                    )
-                                }
-                            )
-                        }
-
-                        Tab.Recent -> if (callsGranted) {
-                            RecentScreen(
+                        } else if (lockGate != null && pageTab != tab &&
+                            com.lephono.bisto.data.AppLock.shouldLock(settings, lockGate)
+                        ) {
+                            Box(Modifier.fillMaxSize())
+                        } else when (pageTab) {
+                            Tab.Phone -> PhoneScreen(
                                 model = model,
+                                useArabicDigits = settings.arabicDigits,
                                 onOpenCodes = { showCodes = true },
-                                onCall = { call(it) },
-                                onOpenBlocked = { showBlocked = true }
+                                onCallNumber = { call(it) },
+                                initialNumber = dialPrefill ?: "",
+                                onCallNumberOnLine = { n, sub -> call(n, sub) },
+                                roleHeld = roleHeld,
+                                roleAvailable = roleAvailable,
+                                onRequestRole = {
+                                    val intent = Role.requestIntent(context)
+                                    if (intent != null) roleLauncher.launch(intent)
+                                    else Role.openDefaultApps(context)
+                                },
+                                onOpenRoleSettings = { Role.openDefaultApps(context) },
+                                favourites = model.contacts.collectAsState().value.filter { it.starred }.take(10),
+                                speedDial = settings.speedDial,
+                                voicemail = model.voicemailNumber
                             )
-                        } else {
-                            PermissionCard(
-                                title = stringResource(R.string.tab_recent),
-                                body = stringResource(R.string.permission_calls_body),
-                                button = stringResource(R.string.grant),
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.READ_CALL_LOG,
-                                            Manifest.permission.READ_PHONE_STATE
+
+                            Tab.Contacts -> if (contactsGranted) {
+                                ContactsScreen(
+                                    model = model,
+                                    showGroups = settings.showGroups,
+                                    favouritesFirst = settings.favouritesFirst,
+                                    groupsTab = contactsGroups,
+                                    onGroupsTab = { contactsGroups = it },
+                                    onOpenContact = { openContact = it },
+                                    onAddContact = { addingContact = true }
+                                )
+                            } else {
+                                PermissionCard(
+                                    title = stringResource(R.string.tab_contacts),
+                                    body = stringResource(R.string.permission_contacts_body),
+                                    button = stringResource(R.string.grant),
+                                    onClick = {
+                                        permissionLauncher.launch(
+                                            arrayOf(Manifest.permission.READ_CONTACTS)
                                         )
-                                    )
-                                }
-                            )
+                                    }
+                                )
+                            }
+
+                            Tab.Messages -> if (smsGranted) {
+                                MessagesScreen(
+                                    model = model,
+                                    groupsTab = messagesGroups,
+                                    onGroupsTab = { messagesGroups = it },
+                                    onOpenThread = { id, title, address ->
+                                        openThread = Triple(id, title, address)
+                                    }
+                                )
+                            } else {
+                                PermissionCard(
+                                    title = stringResource(R.string.tab_messages),
+                                    body = stringResource(R.string.permission_sms_body),
+                                    button = stringResource(R.string.grant),
+                                    onClick = {
+                                        permissionLauncher.launch(
+                                            arrayOf(Manifest.permission.READ_SMS)
+                                        )
+                                    }
+                                )
+                            }
+
+                            Tab.Recent -> if (callsGranted) {
+                                RecentScreen(
+                                    model = model,
+                                    onOpenCodes = { showCodes = true },
+                                    onCall = { call(it) },
+                                    onOpenBlocked = { showBlocked = true }
+                                )
+                            } else {
+                                PermissionCard(
+                                    title = stringResource(R.string.tab_recent),
+                                    body = stringResource(R.string.permission_calls_body),
+                                    button = stringResource(R.string.grant),
+                                    onClick = {
+                                        permissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_CALL_LOG,
+                                                Manifest.permission.READ_PHONE_STATE
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+
+                            Tab.Notes -> NotesScreen()
                         }
                     }
                 }
@@ -544,3 +607,56 @@ private fun AppRoot(
     }
     }
 }
+
+/**
+ * Section swipe inside Settings (Batch 1): an edge swipe (starting within
+ * 28dp of either screen edge, travelling 72dp+) switches to the neighbouring
+ * section and leaves Settings. Edge-only on purpose — Settings is full of
+ * sliders and horizontally scrolling chip rows that a full-width drag
+ * detector would fight. Direction follows layout direction, matching the
+ * main pager (in RTL the next section is reached by swiping right).
+ */
+@Composable
+private fun Modifier.settingsEdgeSwipe(onSwipe: (Int) -> Unit): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    return this.pointerInput(rtl) {
+        val edgePx = with(density) { 28.dp.toPx() }
+        val travelPx = with(density) { 72.dp.toPx() }
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent(
+                    androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                ).changes.firstOrNull {
+                    it.changedToDown()
+                } ?: continue
+                val startX = down.position.x
+                val fromEdge = startX <= edgePx || startX >= size.width - edgePx
+                if (!fromEdge) continue
+                var lastX = startX
+                var up = false
+                while (!up) {
+                    val event = awaitPointerEvent(
+                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                    )
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: break
+                    lastX = change.position.x
+                    if (change.changedToUpOrCanceled()) up = true
+                }
+                val drag = lastX - startX
+                if (kotlin.math.abs(drag) >= travelPx) {
+                    var delta = if (drag < 0) 1 else -1
+                    if (rtl) delta = -delta
+                    onSwipe(delta)
+                }
+            }
+        }
+    }
+}
+
+private fun androidx.compose.ui.input.pointer.PointerInputChange.changedToDown(): Boolean =
+    !previousPressed && pressed
+
+private fun androidx.compose.ui.input.pointer.PointerInputChange.changedToUpOrCanceled(): Boolean =
+    previousPressed && !pressed

@@ -935,4 +935,22 @@
     <string name="c19_photo_pick_failed">تعذّرت قراءة هذه الصورة. جرّب صورة أخرى.</string>
     <string name="c19_save_partial">تعذّرت كتابة بعض التغييرات في حساب جهة الاتصال. تم حفظ كل شيء آخر؛ اضغط حفظ للمحاولة مرة أخرى.</string>
     <string name="c19_name">الاسم</string>
+    <string name="tab_notes">الملاحظات</string>
+    <string name="notes_search_hint">ابحث في الملاحظات</string>
+    <string name="notes_empty">لا توجد ملاحظات بعد</string>
+    <string name="notes_empty_body">اضغط + لكتابة أول ملاحظة. تبقى الملاحظات على هذا الهاتف.</string>
+    <string name="notes_no_results">لا توجد ملاحظات مطابقة لبحثك</string>
+    <string name="notes_new">ملاحظة جديدة</string>
+    <string name="notes_edit">تعديل الملاحظة</string>
+    <string name="notes_title_hint">العنوان</string>
+    <string name="notes_body_hint">الملاحظة</string>
+    <string name="notes_linked_name_hint">جهة اتصال مرتبطة (اختياري)</string>
+    <string name="notes_linked_number_hint">رقم مرتبط (اختياري)</string>
+    <string name="notes_pinned">مثبّتة</string>
+    <string name="notes_pin">تثبيت الملاحظة</string>
+    <string name="notes_unpin">إلغاء تثبيت الملاحظة</string>
+    <string name="notes_untitled">ملاحظة بدون عنوان</string>
+    <string name="notes_share">مشاركة الملاحظة</string>
+    <string name="notes_delete_title">حذف هذه الملاحظة؟</string>
+    <string name="notes_delete_body">ستتم إزالة الملاحظة من هذا الهاتف. لا يمكن التراجع عن هذا.</string>
 </resources>

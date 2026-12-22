@@ -2,6 +2,7 @@ package com.lephono.bisto.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
@@ -78,6 +79,7 @@ fun lephonoTabIcon(tabKey: String, iconStyle: String, choice: String?): ImageVec
             "contacts" -> "person"
             "messages" -> "mail"
             "recent" -> "list"
+            "notes" -> "note"
             else -> "call"
         }
     } else {
@@ -96,6 +98,7 @@ fun lephonoIcon(name: String, iconStyle: String): ImageVector = when (iconStyle)
         "search" -> Icons.Outlined.Search
         "lock" -> Icons.Outlined.Lock
         "settings" -> Icons.Outlined.Settings
+        "note" -> Icons.Filled.Edit
         else -> Icons.Outlined.Call
     }
     Settings.ICON_ROUNDED -> when (name) {
@@ -106,6 +109,7 @@ fun lephonoIcon(name: String, iconStyle: String): ImageVector = when (iconStyle)
         "search" -> Icons.Rounded.Search
         "lock" -> Icons.Rounded.Lock
         "settings" -> Icons.Rounded.Settings
+        "note" -> Icons.Filled.Edit
         else -> Icons.Rounded.Call
     }
     else -> when (name) {
@@ -116,6 +120,7 @@ fun lephonoIcon(name: String, iconStyle: String): ImageVector = when (iconStyle)
         "search" -> Icons.Filled.Search
         "lock" -> Icons.Filled.Lock
         "settings" -> Icons.Filled.Settings
+        "note" -> Icons.Filled.Edit
         else -> Icons.Filled.Call
     }
 }
