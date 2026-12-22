@@ -122,6 +122,21 @@ object CallExtras {
             .filter { sameNumber(it.number, number) && sameSession(it.callStart, callStart) }
             .sortedWith(compareBy<Mark> { it.offsetSec }.thenBy { it.createdAt })
 
+    /** Merge restored marks in by id (backup restore). Returns count added. */
+    fun importMarks(context: Context, marks: List<Mark>): Int = synchronized(lock) {
+        val existing = loadMarks(context)
+        val have = existing.map { it.id }.toSet()
+        val fresh = marks.filter { it.id.isNotBlank() && it.id !in have }
+        if (fresh.isNotEmpty()) {
+            save(
+                context, KEY_MARKS,
+                encodeMarks((existing + fresh).sortedByDescending { it.createdAt }
+                    .take(MAX_MARKS))
+            )
+        }
+        fresh.size
+    }
+
     fun deleteMark(context: Context, id: String): Boolean = synchronized(lock) {
         val all = loadMarks(context)
         val kept = all.filter { it.id != id }
@@ -185,6 +200,22 @@ object CallExtras {
         allTimedNotes(context)
             .filter { sameNumber(it.number, number) && sameSession(it.callStart, callStart) }
             .sortedWith(compareBy<TimedNote> { it.offsetSec }.thenBy { it.createdAt })
+
+    /** Merge restored timed notes in by id (backup restore). Returns count added. */
+    fun importTimedNotes(context: Context, notes: List<TimedNote>): Int =
+        synchronized(lock) {
+            val existing = loadNotes(context)
+            val have = existing.map { it.id }.toSet()
+            val fresh = notes.filter { it.id.isNotBlank() && it.id !in have }
+            if (fresh.isNotEmpty()) {
+                save(
+                    context, KEY_NOTES,
+                    encodeNotes((existing + fresh).sortedByDescending { it.createdAt }
+                        .take(MAX_NOTES))
+                )
+            }
+            fresh.size
+        }
 
     fun deleteNote(context: Context, id: String): Boolean = synchronized(lock) {
         val all = loadNotes(context)

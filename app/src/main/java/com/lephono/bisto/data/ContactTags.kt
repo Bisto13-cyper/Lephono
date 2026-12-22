@@ -336,6 +336,106 @@ object ContactTags {
         return out
     }
 
+    /** Every contact-specific definition, keyed by contact lookup key (backup). */
+    fun locals(context: Context): Map<String, List<Tag>> {
+        val out = HashMap<String, List<Tag>>()
+        for (key in prefs(context).all.keys) {
+            if (key.startsWith(PREFIX_LOCAL)) {
+                val lookupKey = key.removePrefix(PREFIX_LOCAL)
+                val tags = localFor(context, lookupKey)
+                if (tags.isNotEmpty()) out[lookupKey] = tags
+            }
+        }
+        return out
+    }
+
+    /** Every phone/email field attachment, keyed by lookup key (backup). */
+    fun allFieldTags(context: Context): Map<String, List<FieldTag>> {
+        val out = HashMap<String, List<FieldTag>>()
+        for (key in prefs(context).all.keys) {
+            if (key.startsWith(PREFIX_FIELD)) {
+                val lookupKey = key.removePrefix(PREFIX_FIELD)
+                val fields = fieldTagsFor(context, lookupKey)
+                if (fields.isNotEmpty()) out[lookupKey] = fields
+            }
+        }
+        return out
+    }
+
+    /**
+     * Merge a backup's tags in (restore): global definitions de-duplicate
+     * by category+name (ids remapped), contact-local definitions merge per
+     * contact the same way, assignments and field attachments union.
+     * Nothing existing is removed. Returns definitions added.
+     */
+    fun importAll(
+        context: Context,
+        global: List<Tag>,
+        locals: Map<String, List<Tag>>,
+        assignments: Map<String, Set<String>>,
+        fieldTags: Map<String, List<FieldTag>>
+    ): Int {
+        var added = 0
+        val remap = HashMap<String, String>()
+        val mergedGlobal = all(context).toMutableList()
+        for (tag in global) {
+            val existing = mergedGlobal.firstOrNull {
+                it.id == tag.id ||
+                    TagDefs.sameDefinition(it.category, it.name, tag.category, tag.name)
+            }
+            if (existing != null) {
+                remap[tag.id] = existing.id
+            } else {
+                mergedGlobal.add(tag.copy(local = false))
+                remap[tag.id] = tag.id
+                added++
+            }
+        }
+        store(context, mergedGlobal)
+        for ((lookupKey, tags) in locals) {
+            if (lookupKey.isBlank()) continue
+            val merged = localFor(context, lookupKey).toMutableList()
+            for (tag in tags) {
+                val existing = merged.firstOrNull {
+                    it.id == tag.id ||
+                        TagDefs.sameDefinition(it.category, it.name, tag.category, tag.name)
+                }
+                if (existing != null) {
+                    remap[tag.id] = existing.id
+                } else {
+                    val localTag = tag.copy(local = true)
+                    merged.add(localTag)
+                    remap[tag.id] = localTag.id
+                    added++
+                }
+            }
+            prefs(context).edit()
+                .putString(PREFIX_LOCAL + lookupKey, encodeTags(merged)).apply()
+        }
+        for ((lookupKey, ids) in assignments) {
+            if (lookupKey.isBlank()) continue
+            val mapped = ids.map { remap[it] ?: it }.toSet()
+            setFor(context, lookupKey, idsFor(context, lookupKey) + mapped)
+        }
+        for ((lookupKey, fields) in fieldTags) {
+            if (lookupKey.isBlank()) continue
+            val mapped = fields.map { it.copy(tagId = remap[it.tagId] ?: it.tagId) }
+            val existing = fieldTagsFor(context, lookupKey)
+            setFieldTags(
+                context, lookupKey,
+                (existing + mapped).distinctBy { it.tagId }
+            )
+            // Field tags imply the assignment exists.
+            val ids = idsFor(context, lookupKey) + mapped.map { it.tagId }
+            setFor(context, lookupKey, ids)
+            setFieldTags(
+                context, lookupKey,
+                (existing + mapped).distinctBy { it.tagId }
+            )
+        }
+        return added
+    }
+
     /** How many contacts carry [id] (Settings delete confirmation). */
     fun countFor(context: Context, id: String): Int =
         assignments(context).values.count { id in it }

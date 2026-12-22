@@ -105,4 +105,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.zxing.core)
     testImplementation("junit:junit:4.13.2")
+    // Real org.json on the JVM so Backup export/parse round-trips in tests
+    // (the android.jar stub throws). Test-only; the app uses the platform's.
+    testImplementation("org.json:json:20240303")
 }

@@ -4005,6 +4005,9 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var restoreMessages by remember { mutableStateOf(true) }
     var restoreSettings by remember { mutableStateOf(true) }
     var restoreBlocklist by remember { mutableStateOf(true) }
+    var restoreTags by remember { mutableStateOf(true) }
+    var restoreNotes by remember { mutableStateOf(true) }
+    var restoreSims by remember { mutableStateOf(true) }
     var applying by remember { mutableStateOf(false) }
 
     val prefs = remember { Prefs(context) }
@@ -4055,6 +4058,9 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         restoreMessages = restored.messages.isNotEmpty()
                         restoreSettings = restored.settings != null
                         restoreBlocklist = restored.blocklist.isNotEmpty()
+                        restoreTags = !restored.tags.isEmpty
+                        restoreNotes = !restored.notes.isEmpty
+                        restoreSims = !restored.sims.isEmpty
                         status = null
                     }
                 } catch (t: Throwable) {
@@ -4164,6 +4170,30 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 enabled = pending.blocklist.isNotEmpty(),
                 onChange = { restoreBlocklist = it }
             )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_tags, pending.tags.definitionCount
+                ),
+                checked = restoreTags,
+                enabled = !pending.tags.isEmpty,
+                onChange = { restoreTags = it }
+            )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_notes, pending.notes.count
+                ),
+                checked = restoreNotes,
+                enabled = !pending.notes.isEmpty,
+                onChange = { restoreNotes = it }
+            )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.s18_backup_section_sims, pending.sims.identities.size
+                ),
+                checked = restoreSims,
+                enabled = !pending.sims.isEmpty,
+                onChange = { restoreSims = it }
+            )
             ManagerBody(R.string.s18_backup_messages_note)
             Button(
                 onClick = {
@@ -4179,7 +4209,10 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                             contacts = restoreContacts,
                                             messages = restoreMessages,
                                             settings = restoreSettings,
-                                            blocklist = restoreBlocklist
+                                            blocklist = restoreBlocklist,
+                                            tags = restoreTags,
+                                            notes = restoreNotes,
+                                            sims = restoreSims
                                         ),
                                         applySettings = { st ->
                                             model.updateSettings { st }

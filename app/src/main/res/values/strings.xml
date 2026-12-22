@@ -670,7 +670,7 @@
     <string name="b9_icon_fill_colour">Icon fill colour</string>
     <string name="b9_icon_fill_colour_body">Paints the selected tab icon (and every tab in Uniform). Clear it to inherit the accent colour.</string>
     <string name="s18_backup_title">Backup Manager</string>
-    <string name="s18_backup_body">One readable file with contacts, messages, settings and blocklist. The codes vault and app-lock PIN are never included.</string>
+    <string name="s18_backup_body">One readable file with contacts, messages, settings, blocklist, tags, notes and SIM identities. The codes vault and app-lock PIN are never included.</string>
     <string name="s18_backup_drive_title">Google Drive via file picker</string>
     <string name="s18_backup_drive_body">Lephono has no Drive sign-in. In the system file or folder picker, choose Google Drive as the location; Android then gives Lephono access only to that file or folder.</string>
     <string name="s18_backup_export_full">Export full backup</string>
@@ -680,6 +680,9 @@
     <string name="s18_backup_section_messages">Messages (%1$d)</string>
     <string name="s18_backup_section_settings">Settings, styles and groups</string>
     <string name="s18_backup_section_blocklist">Blocklist (%1$d)</string>
+    <string name="s18_backup_section_tags">Tags (%1$d)</string>
+    <string name="s18_backup_section_notes">Notes (%1$d)</string>
+    <string name="s18_backup_section_sims">SIM identities (%1$d)</string>
     <string name="s18_backup_apply_restore">Apply restore</string>
     <string name="s18_backup_messages_note">Restoring messages needs Lephono as the default messaging app; Android refuses message writes otherwise.</string>
     <string name="s18_backup_restore_summary">Restored: %1$d contacts, %2$d messages, %3$d blocked. Skipped %4$d contacts, %5$d messages failed.</string>

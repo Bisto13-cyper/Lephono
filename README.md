@@ -7,6 +7,18 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.13-debug
+
+Backup gap closed: export, selective restore and scheduled backup now
+include tags (global and contact-local definitions, assignments,
+phone/email field attachments), notes (Notes section, call notes, timed
+in-call notes, callmarks) and SIM identities (labels/colours/default,
+per-contact line prefs) — everything the Memory Management wipe clears,
+so wipe -> restore no longer loses them. Restore merges (nothing
+existing is removed); SIM identities reattach by ICCID hash, then
+subscription id, then carrier+number, and unmatched identities are kept
+and reported. Old v1/v2 backups still restore.
+
 ## 1.10.0
 
 Versioning continues 1.10, 1.11, ... (no 2.0 yet).

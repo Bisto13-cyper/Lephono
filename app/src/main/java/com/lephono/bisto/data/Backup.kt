@@ -18,6 +18,9 @@ import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.SimIdentitiesCodec
+import com.lephono.bisto.core.SimIdentity
+import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.core.ThemeEngine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +35,12 @@ import java.util.Locale
  * v2 (1.8 Backup Manager): + contacts (name/numbers/starred), messages
  * (SMS address/body/date/type), and the blocklist, so a restore can be
  * selective — see [RestoreSelection] / [applySelective].
+ * v3 (1.9.13-debug): + tags (global/contact-local definitions,
+ * assignments, phone/email field attachments), notes (Notes section,
+ * call notes, timed in-call notes, callmarks) and SIM identities
+ * (labels/colours/default, per-contact line prefs) — everything the
+ * Memory Management wipe clears, so wipe -> restore loses none of it.
+ * v1/v2 files still restore; absent sections simply stay untouched.
  *
  * Deliberately never included: the codes vault (its key lives in the
  * Keystore and cannot leave the device), the app-lock PIN hash, call
@@ -45,16 +54,21 @@ import java.util.Locale
 object Backup {
 
     const val HEADER =
-        "Lephono backup v2. May contain: settings, per-contact colours and ring modes, " +
-            "groups and their members, contacts, messages, blocklist. " +
+        "Lephono backup v3. May contain: settings, per-contact colours and ring modes, " +
+            "groups and their members, contacts, messages, blocklist, tags, notes, " +
+            "call notes and callmarks, SIM identities. " +
             "Does not contain: call history, contact photos, the codes vault, or the app-lock PIN."
 
     const val SECTION_CONTACTS = "contacts"
     const val SECTION_MESSAGES = "messages"
     const val SECTION_SETTINGS = "settings"
     const val SECTION_BLOCKLIST = "blocklist"
+    const val SECTION_TAGS = "tags"
+    const val SECTION_NOTES = "notes"
+    const val SECTION_SIMS = "sims"
     val ALL_SECTIONS = setOf(
-        SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST
+        SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST,
+        SECTION_TAGS, SECTION_NOTES, SECTION_SIMS
     )
 
     data class BackupContact(
@@ -72,18 +86,59 @@ object Backup {
         val read: Boolean = true
     )
 
+    /** Tags section: definitions + assignments + field attachments. */
+    data class BackupTags(
+        val global: List<ContactTags.Tag> = emptyList(),
+        val locals: Map<String, List<ContactTags.Tag>> = emptyMap(),
+        val assignments: Map<String, Set<String>> = emptyMap(),
+        val fieldTags: Map<String, List<ContactTags.FieldTag>> = emptyMap()
+    ) {
+        val isEmpty: Boolean
+            get() = global.isEmpty() && locals.isEmpty() &&
+                assignments.isEmpty() && fieldTags.isEmpty()
+        val definitionCount: Int get() = global.size + locals.values.sumOf { it.size }
+    }
+
+    /** Notes section: Notes store + call notes + timed notes + callmarks. */
+    data class BackupNotes(
+        val notes: List<NotesStore.Note> = emptyList(),
+        /** Call-log id -> note text (CallNotes). */
+        val callNotes: Map<Long, String> = emptyMap(),
+        val timedNotes: List<TimedNote> = emptyList(),
+        val marks: List<Mark> = emptyList()
+    ) {
+        val isEmpty: Boolean
+            get() = notes.isEmpty() && callNotes.isEmpty() &&
+                timedNotes.isEmpty() && marks.isEmpty()
+        val count: Int get() = notes.size + callNotes.size + timedNotes.size + marks.size
+    }
+
+    /** SIM section: identities + per-contact line prefs (lookupKey -> subId). */
+    data class BackupSims(
+        val identities: List<SimIdentity> = emptyList(),
+        val contactLines: Map<String, Int> = emptyMap()
+    ) {
+        val isEmpty: Boolean get() = identities.isEmpty() && contactLines.isEmpty()
+    }
+
     /** Which sections a restore applies (Backup Manager checkboxes). */
     data class RestoreSelection(
         val contacts: Boolean = true,
         val messages: Boolean = true,
         val settings: Boolean = true,
-        val blocklist: Boolean = true
+        val blocklist: Boolean = true,
+        val tags: Boolean = true,
+        val notes: Boolean = true,
+        val sims: Boolean = true
     ) {
         fun includes(section: String): Boolean = when (section) {
             SECTION_CONTACTS -> contacts
             SECTION_MESSAGES -> messages
             SECTION_SETTINGS -> settings
             SECTION_BLOCKLIST -> blocklist
+            SECTION_TAGS -> tags
+            SECTION_NOTES -> notes
+            SECTION_SIMS -> sims
             else -> false
         }
     }
@@ -95,12 +150,16 @@ object Backup {
         val contacts: List<BackupContact> = emptyList(),
         val messages: List<BackupMessage> = emptyList(),
         val blocklist: List<String> = emptyList(),
+        val tags: BackupTags = BackupTags(),
+        val notes: BackupNotes = BackupNotes(),
+        val sims: BackupSims = BackupSims(),
         /** Sections actually present in the file (v1 files: settings only). */
         val sectionsPresent: Set<String> = emptySet()
     ) {
         val isEmpty: Boolean
             get() = settings == null && styles.isEmpty() && groups.isEmpty() &&
-                contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty()
+                contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty() &&
+                tags.isEmpty && notes.isEmpty && sims.isEmpty
     }
 
     data class Applied(
@@ -109,10 +168,16 @@ object Backup {
         val messagesAdded: Int = 0,
         val messagesFailed: Int = 0,
         val settingsApplied: Boolean = false,
-        val blocklistAdded: Int = 0
+        val blocklistAdded: Int = 0,
+        val tagsAdded: Int = 0,
+        val notesAdded: Int = 0,
+        val simsApplied: Int = 0,
+        /** Restored identities no inserted SIM matched (kept, unmatched). */
+        val simsUnmatched: List<String> = emptyList()
     ) {
         val anyApplied: Boolean
-            get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied || blocklistAdded > 0
+            get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
+                blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0
     }
 
     // ---- Export -------------------------------------------------------------
@@ -142,11 +207,14 @@ object Backup {
         contacts: List<BackupContact>,
         messages: List<BackupMessage>,
         blocklist: Collection<String>,
-        sections: Set<String> = ALL_SECTIONS
+        sections: Set<String> = ALL_SECTIONS,
+        tags: BackupTags = BackupTags(),
+        notes: BackupNotes = BackupNotes(),
+        sims: BackupSims = BackupSims()
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("note", HEADER)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("sections", JSONArray(sections.sorted()))
@@ -215,7 +283,59 @@ object Backup {
         if (SECTION_BLOCKLIST in sections) {
             root.put("blocklist", JSONArray(blocklist.sorted()))
         }
+
+        if (SECTION_TAGS in sections) root.put("tags", tagsToJson(tags))
+        if (SECTION_NOTES in sections) root.put("notes", notesToJson(notes))
+        if (SECTION_SIMS in sections) root.put("sims", simsToJson(sims))
         return root.toString(2)
+    }
+
+    private fun tagToJson(tag: ContactTags.Tag): JSONObject = JSONObject().apply {
+        put("id", tag.id)
+        put("name", tag.name)
+        put("color", tag.color)
+        put("category", tag.category)
+        put("local", tag.local)
+    }
+
+    private fun tagsToJson(tags: BackupTags): JSONObject {
+        val o = JSONObject()
+        o.put("global", JSONArray(tags.global.map { tagToJson(it) }))
+        val locals = JSONObject()
+        tags.locals.forEach { (k, v) -> locals.put(k, JSONArray(v.map { tagToJson(it) })) }
+        o.put("locals", locals)
+        val assignments = JSONObject()
+        tags.assignments.forEach { (k, v) -> assignments.put(k, JSONArray(v.sorted())) }
+        o.put("assignments", assignments)
+        val fields = JSONObject()
+        tags.fieldTags.forEach { (k, v) ->
+            fields.put(k, JSONArray(v.map { f ->
+                JSONObject().put("t", f.tagId).put("k", f.kind).put("v", f.value)
+            }))
+        }
+        o.put("fieldTags", fields)
+        return o
+    }
+
+    private fun notesToJson(notes: BackupNotes): JSONObject {
+        val o = JSONObject()
+        o.put("notes", JSONArray(NotesStore.encode(notes.notes)))
+        val callNotes = JSONObject()
+        notes.callNotes.forEach { (k, v) -> callNotes.put(k.toString(), v) }
+        o.put("callNotes", callNotes)
+        o.put("timedNotes", JSONArray(CallExtras.encodeNotes(notes.timedNotes)))
+        o.put("marks", JSONArray(CallExtras.encodeMarks(notes.marks)))
+        return o
+    }
+
+    private fun simsToJson(sims: BackupSims): JSONObject {
+        val o = JSONObject()
+        // Reuse the store codec (Base64 fields, hashed ICCID only).
+        o.put("identities", SimIdentitiesCodec.encode(sims.identities))
+        val lines = JSONObject()
+        sims.contactLines.forEach { (k, v) -> lines.put(k, v) }
+        o.put("contactLines", lines)
+        return o
     }
 
     private fun settingsToJson(settings: Settings): JSONObject {
@@ -299,6 +419,36 @@ object Backup {
         } catch (t: Throwable) {
             emptyList()
         }
+        val tags = try {
+            BackupTags(
+                global = ContactTags.all(context),
+                locals = ContactTags.locals(context),
+                assignments = ContactTags.assignments(context),
+                fieldTags = ContactTags.allFieldTags(context)
+            )
+        } catch (t: Throwable) {
+            BackupTags()
+        }
+        val notes = try {
+            BackupNotes(
+                notes = NotesStore.all(context),
+                callNotes = CallNotes.all(context),
+                timedNotes = CallExtras.allTimedNotes(context),
+                marks = CallExtras.allMarks(context)
+            )
+        } catch (t: Throwable) {
+            BackupNotes()
+        }
+        val sims = try {
+            BackupSims(
+                identities = SimIdentities.all(context),
+                contactLines = styles.values
+                    .filter { it.lineSubId >= 0 }
+                    .associate { it.lookupKey to it.lineSubId }
+            )
+        } catch (t: Throwable) {
+            BackupSims()
+        }
         return exportFull(
             settings = settings,
             styles = styles,
@@ -306,7 +456,10 @@ object Backup {
             membership = membership,
             contacts = contacts,
             messages = collectMessages(context),
-            blocklist = blocklist
+            blocklist = blocklist,
+            tags = tags,
+            notes = notes,
+            sims = sims
         )
     }
 
@@ -362,6 +515,9 @@ object Backup {
                 if (root.has("contacts")) present.add(SECTION_CONTACTS)
                 if (root.has("messages")) present.add(SECTION_MESSAGES)
                 if (root.has("blocklist")) present.add(SECTION_BLOCKLIST)
+                if (root.has("tags")) present.add(SECTION_TAGS)
+                if (root.has("notes")) present.add(SECTION_NOTES)
+                if (root.has("sims")) present.add(SECTION_SIMS)
 
                 val settings = root.optJSONObject("settings")?.let { settingsFromJson(it) }
 
@@ -431,11 +587,116 @@ object Backup {
                         arr.optString(i).takeIf { it.isNotBlank() }?.let { blocklist.add(it) }
                     }
                 }
-                Restored(settings, styles, groups, contacts, messages, blocklist, present)
+                Restored(
+                    settings, styles, groups, contacts, messages, blocklist,
+                    tags = root.optJSONObject("tags")?.let { tagsFromJson(it) }
+                        ?: BackupTags(),
+                    notes = root.optJSONObject("notes")?.let { notesFromJson(it) }
+                        ?: BackupNotes(),
+                    sims = root.optJSONObject("sims")?.let { simsFromJson(it) }
+                        ?: BackupSims(),
+                    sectionsPresent = present
+                )
             }
         } catch (t: Throwable) {
             Restored(null, emptyList(), emptyList())
         }
+    }
+
+    private fun tagFromJson(o: JSONObject): ContactTags.Tag? {
+        val id = o.optString("id")
+        val name = o.optString("name").trim()
+        if (id.isBlank() || name.isBlank()) return null
+        return ContactTags.Tag(
+            id = id,
+            name = name,
+            color = o.optInt("color", ContactTags.PALETTE[0]),
+            category = o.optString("category", "general"),
+            local = o.optBoolean("local", false)
+        )
+    }
+
+    private fun tagsFromJson(o: JSONObject): BackupTags {
+        fun tagList(arr: JSONArray?): List<ContactTags.Tag> {
+            val out = ArrayList<ContactTags.Tag>()
+            arr?.let {
+                for (i in 0 until it.length()) {
+                    it.optJSONObject(i)?.let { j -> tagFromJson(j)?.let { tag -> out.add(tag) } }
+                }
+            }
+            return out
+        }
+        val locals = HashMap<String, List<ContactTags.Tag>>()
+        o.optJSONObject("locals")?.let { m ->
+            for (k in m.keys()) tagList(m.optJSONArray(k))
+                .takeIf { it.isNotEmpty() }?.let { locals[k] = it }
+        }
+        val assignments = HashMap<String, Set<String>>()
+        o.optJSONObject("assignments")?.let { m ->
+            for (k in m.keys()) {
+                val ids = LinkedHashSet<String>()
+                m.optJSONArray(k)?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    }
+                }
+                if (ids.isNotEmpty()) assignments[k] = ids
+            }
+        }
+        val fieldTags = HashMap<String, List<ContactTags.FieldTag>>()
+        o.optJSONObject("fieldTags")?.let { m ->
+            for (k in m.keys()) {
+                val fields = ArrayList<ContactTags.FieldTag>()
+                m.optJSONArray(k)?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val f = arr.optJSONObject(i) ?: continue
+                        val tagId = f.optString("t")
+                        val kind = f.optString("k")
+                        val value = f.optString("v")
+                        if (tagId.isNotBlank() && value.isNotBlank()) {
+                            fields.add(ContactTags.FieldTag(tagId, kind, value))
+                        }
+                    }
+                }
+                if (fields.isNotEmpty()) fieldTags[k] = fields
+            }
+        }
+        return BackupTags(tagList(o.optJSONArray("global")), locals, assignments, fieldTags)
+    }
+
+    private fun notesFromJson(o: JSONObject): BackupNotes {
+        val callNotes = HashMap<Long, String>()
+        o.optJSONObject("callNotes")?.let { m ->
+            for (k in m.keys()) {
+                k.toLongOrNull()?.let { id ->
+                    m.optString(k).takeIf { it.isNotBlank() }
+                        ?.let { callNotes[id] = it }
+                }
+            }
+        }
+        return BackupNotes(
+            notes = o.optJSONArray("notes")
+                ?.let { NotesStore.decode(it.toString()) } ?: emptyList(),
+            callNotes = callNotes,
+            timedNotes = o.optJSONArray("timedNotes")
+                ?.let { CallExtras.decodeNotes(it.toString()) } ?: emptyList(),
+            marks = o.optJSONArray("marks")
+                ?.let { CallExtras.decodeMarks(it.toString()) } ?: emptyList()
+        )
+    }
+
+    private fun simsFromJson(o: JSONObject): BackupSims {
+        val lines = HashMap<String, Int>()
+        o.optJSONObject("contactLines")?.let { m ->
+            for (k in m.keys()) {
+                val subId = m.optInt(k, -1)
+                if (k.isNotBlank() && subId >= 0) lines[k] = subId
+            }
+        }
+        return BackupSims(
+            identities = SimIdentitiesCodec.decode(o.optString("identities", "")),
+            contactLines = lines
+        )
     }
 
     private fun settingsFromJson(it: JSONObject): Settings {
@@ -533,6 +794,10 @@ object Backup {
         var messagesFailed = 0
         var settingsApplied = false
         var blocklistAdded = 0
+        var tagsAdded = 0
+        var notesAdded = 0
+        var simsApplied = 0
+        val simsUnmatched = ArrayList<String>()
         val db = Db(context.applicationContext)
 
         if (selection.settings) {
@@ -627,13 +892,115 @@ object Backup {
             }
         }
 
+        if (selection.tags && !restored.tags.isEmpty) {
+            try {
+                tagsAdded = ContactTags.importAll(
+                    context, restored.tags.global, restored.tags.locals,
+                    restored.tags.assignments, restored.tags.fieldTags
+                )
+            } catch (t: Throwable) {
+            }
+        }
+
+        if (selection.notes && !restored.notes.isEmpty) {
+            try {
+                val existing = NotesStore.all(context).associateBy { it.id }
+                for (note in restored.notes.notes) {
+                    val current = existing[note.id]
+                    // Merge: new notes land; a newer edit wins over an older copy.
+                    if (current == null || note.updatedAt > current.updatedAt) {
+                        NotesStore.upsert(context, note)
+                        notesAdded++
+                    }
+                }
+                val existingCallNotes = CallNotes.all(context)
+                for ((callId, text) in restored.notes.callNotes) {
+                    if (existingCallNotes[callId] != text) {
+                        CallNotes.setNote(context, callId, text)
+                        notesAdded++
+                    }
+                }
+                notesAdded += CallExtras.importTimedNotes(
+                    context, restored.notes.timedNotes
+                )
+                notesAdded += CallExtras.importMarks(context, restored.notes.marks)
+            } catch (t: Throwable) {
+            }
+        }
+
+        if (selection.sims && !restored.sims.isEmpty) {
+            try {
+                val lines = try {
+                    Lines.list(context)
+                } catch (t: Throwable) {
+                    emptyList()
+                }
+                var defaultKey: String? = null
+                for (identity in restored.sims.identities) {
+                    // Match an inserted SIM: ICCID hash, then subId, then
+                    // carrier+manual number (SimIdentitiesCodec.find order).
+                    val line = lines.firstOrNull { candidate ->
+                        SimIdentitiesCodec.find(
+                            listOf(identity), candidate.subId,
+                            candidate.iccidHash, candidate.carrier, candidate.number
+                        ) != null
+                    }
+                    val toStore = if (line != null) {
+                        identity.copy(
+                            subId = line.subId,
+                            iccidHash = line.iccidHash.ifBlank { identity.iccidHash },
+                            carrier = line.carrier.ifBlank { identity.carrier },
+                            slotHistory = if (
+                                line.slot >= 0 &&
+                                identity.slotHistory.lastOrNull() != line.slot
+                            ) {
+                                identity.slotHistory + line.slot
+                            } else {
+                                identity.slotHistory
+                            }
+                        )
+                    } else {
+                        // No matching SIM inserted: keep the identity so it
+                        // reattaches when that SIM returns, and report it.
+                        simsUnmatched.add(
+                            identity.displayName.ifBlank {
+                                identity.carrier.ifBlank { identity.key }
+                            }
+                        )
+                        identity
+                    }
+                    SimIdentities.put(context, toStore)
+                    if (identity.isDefault) defaultKey = toStore.key
+                    simsApplied++
+                }
+                if (defaultKey != null) SimIdentities.setDefault(context, defaultKey)
+                // Per-contact line prefs: merge into styles, other fields kept.
+                if (restored.sims.contactLines.isNotEmpty()) {
+                    val stylesRepo = StylesRepo(db)
+                    val current = stylesRepo.all()
+                    for ((lookupKey, subId) in restored.sims.contactLines) {
+                        val style = current[lookupKey]
+                        stylesRepo.put(
+                            style?.copy(lineSubId = subId)
+                                ?: ContactStyle(lookupKey, 0, 0, subId, "")
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+            }
+        }
+
         return Applied(
             contactsAdded = contactsAdded,
             contactsSkipped = contactsSkipped,
             messagesAdded = messagesAdded,
             messagesFailed = messagesFailed,
             settingsApplied = settingsApplied,
-            blocklistAdded = blocklistAdded
+            blocklistAdded = blocklistAdded,
+            tagsAdded = tagsAdded,
+            notesAdded = notesAdded,
+            simsApplied = simsApplied,
+            simsUnmatched = simsUnmatched
         )
     }
 }

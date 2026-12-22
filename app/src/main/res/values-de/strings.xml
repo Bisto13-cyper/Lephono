@@ -671,7 +671,7 @@
     <string name="b9_icon_fill_colour">Füllfarbe der Symbole</string>
     <string name="b9_icon_fill_colour_body">Färbt das Symbol des ausgewählten Tabs (und alle Tabs bei Einheitlich). Löschen, um die Akzentfarbe zu übernehmen.</string>
     <string name="s18_backup_title">Sicherungs-Manager</string>
-    <string name="s18_backup_body">Eine lesbare Datei mit Kontakten, Nachrichten, Einstellungen und Sperrliste. Code-Tresor und App-Sperr-PIN sind nie enthalten.</string>
+    <string name="s18_backup_body">Eine lesbare Datei mit Kontakten, Nachrichten, Einstellungen, Sperrliste, Tags, Notizen und SIM-Identitäten. Code-Tresor und App-Sperr-PIN sind nie enthalten.</string>
     <string name="s18_backup_drive_title">Google Drive über Dateiauswahl</string>
     <string name="s18_backup_drive_body">Lephono hat keine Drive-Anmeldung. In der System-Dateiauswahl Google Drive als Ort wählen; Android gibt Lephono dann nur Zugriff auf diese Datei oder diesen Ordner.</string>
     <string name="s18_backup_export_full">Vollständige Sicherung exportieren</string>
@@ -681,6 +681,9 @@
     <string name="s18_backup_section_messages">Nachrichten (%1$d)</string>
     <string name="s18_backup_section_settings">Einstellungen, Stile und Gruppen</string>
     <string name="s18_backup_section_blocklist">Sperrliste (%1$d)</string>
+    <string name="s18_backup_section_tags">Tags (%1$d)</string>
+    <string name="s18_backup_section_notes">Notizen (%1$d)</string>
+    <string name="s18_backup_section_sims">SIM-Identitäten (%1$d)</string>
     <string name="s18_backup_apply_restore">Wiederherstellung anwenden</string>
     <string name="s18_backup_messages_note">Nachrichten wiederherstellen erfordert Lephono als Standard-Nachrichten-App; sonst verweigert Android das Schreiben.</string>
     <string name="s18_backup_restore_summary">Wiederhergestellt: %1$d Kontakte, %2$d Nachrichten, %3$d gesperrt. %4$d Kontakte übersprungen, %5$d Nachrichten fehlgeschlagen.</string>

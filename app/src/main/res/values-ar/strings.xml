@@ -670,7 +670,7 @@
     <string name="b9_icon_fill_colour">لون تعبئة الأيقونات</string>
     <string name="b9_icon_fill_colour_body">بيلوّن أيقونة التبويب المختار (وكل التبويبات في وضع موحّد). امسحه عشان يرث لون التمييز.</string>
     <string name="s18_backup_title">إدارة النسخ الاحتياطي</string>
-    <string name="s18_backup_body">ملف واحد مقروء فيه جهات الاتصال والرسائل والإعدادات وقائمة الحظر. خزنة الأكواد ورقم قفل التطبيق مش بيتحطوا أبدًا.</string>
+    <string name="s18_backup_body">ملف واحد مقروء فيه جهات الاتصال والرسائل والإعدادات وقائمة الحظر والوسوم والملاحظات وهويات الشرائح. خزنة الأكواد ورقم قفل التطبيق مش بيتحطوا أبدًا.</string>
     <string name="s18_backup_drive_title">جوجل درايف من منتقي الملفات</string>
     <string name="s18_backup_drive_body">لي فونو معندوش تسجيل دخول لدرايف. في منتقي ملفات أو مجلدات النظام اختار جوجل درايف كمكان، وأندرويد هيدي لي فونو وصول للملف أو المجلد ده بس.</string>
     <string name="s18_backup_export_full">صدّر نسخة كاملة</string>
@@ -680,6 +680,9 @@
     <string name="s18_backup_section_messages">الرسائل (%1$d)</string>
     <string name="s18_backup_section_settings">الإعدادات والستايلات والمجموعات</string>
     <string name="s18_backup_section_blocklist">قائمة الحظر (%1$d)</string>
+    <string name="s18_backup_section_tags">الوسوم (%1$d)</string>
+    <string name="s18_backup_section_notes">الملاحظات (%1$d)</string>
+    <string name="s18_backup_section_sims">هويات الشرائح (%1$d)</string>
     <string name="s18_backup_apply_restore">طبّق الاسترجاع</string>
     <string name="s18_backup_messages_note">استرجاع الرسائل محتاج لي فونو يكون تطبيق الرسائل الافتراضي، وإلا أندرويد هيرفض كتابة الرسائل.</string>
     <string name="s18_backup_restore_summary">اتسترجع: %1$d جهة اتصال، %2$d رسالة، %3$d محظور. اتخطى %4$d جهة اتصال وفشل %5$d رسالة.</string>
