@@ -1188,8 +1188,8 @@
     <string name="b8_save_theme">حفظ السمة الحالية</string>
     <string name="b8_saved_themes">السمات المحفوظة</string>
     <string name="b8_import_theme">استيراد ملف سمة</string>
-    <string name="b8_theme_saved">تم حفظ السمة '%1$s'.</string>
-    <string name="b8_theme_imported">تم استيراد السمة '%1$s'.</string>
+    <string name="b8_theme_saved">تم حفظ السمة \'%1$s\'.</string>
+    <string name="b8_theme_imported">تم استيراد السمة \'%1$s\'.</string>
     <string name="b8_theme_import_failed">هذا الملف ليس سمة Lephono، أو أنه من إصدار أحدث.</string>
     <string name="b8_groups">مجموعات جهات الاتصال</string>
     <string name="b8_messages_groups">مجموعات الرسائل</string>

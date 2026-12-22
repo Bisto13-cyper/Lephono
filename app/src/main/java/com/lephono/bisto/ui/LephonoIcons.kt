@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.core.Settings
 
@@ -75,18 +76,18 @@ private fun vector(name: String, vararg paths: IconPath): ImageVector {
     )
     for (path in paths) {
         if (path.filled) {
-            builder.addPath(
-                pathData = path.data,
+            builder.path(
+                fill = SolidColor(Color.Black),
                 pathFillType = if (path.evenOdd) PathFillType.EvenOdd else PathFillType.NonZero,
-                fill = SolidColor(Color.Black)
+                pathBuilder = path.data
             )
         } else {
-            builder.addPath(
-                pathData = path.data,
+            builder.path(
                 stroke = SolidColor(Color.Black),
                 strokeLineWidth = path.strokeWidth,
                 strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = path.data
             )
         }
     }

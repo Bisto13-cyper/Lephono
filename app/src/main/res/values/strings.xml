@@ -1188,8 +1188,8 @@
     <string name="b8_save_theme">Save current theme</string>
     <string name="b8_saved_themes">Saved themes</string>
     <string name="b8_import_theme">Import theme file</string>
-    <string name="b8_theme_saved">Theme '%1$s' saved.</string>
-    <string name="b8_theme_imported">Theme '%1$s' imported.</string>
+    <string name="b8_theme_saved">Theme \'%1$s\' saved.</string>
+    <string name="b8_theme_imported">Theme \'%1$s\' imported.</string>
     <string name="b8_theme_import_failed">That file is not a Lephono theme, or it is from a newer version.</string>
     <string name="b8_groups">Contact groups</string>
     <string name="b8_messages_groups">Message groups</string>

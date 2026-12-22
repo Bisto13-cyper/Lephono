@@ -1189,8 +1189,8 @@
     <string name="b8_save_theme">Aktuelles Design speichern</string>
     <string name="b8_saved_themes">Gespeicherte Designs</string>
     <string name="b8_import_theme">Design-Datei importieren</string>
-    <string name="b8_theme_saved">Design '%1$s' gespeichert.</string>
-    <string name="b8_theme_imported">Design '%1$s' importiert.</string>
+    <string name="b8_theme_saved">Design \'%1$s\' gespeichert.</string>
+    <string name="b8_theme_imported">Design \'%1$s\' importiert.</string>
     <string name="b8_theme_import_failed">Diese Datei ist kein Lephono-Design oder stammt aus einer neueren Version.</string>
     <string name="b8_groups">Kontaktgruppen</string>
     <string name="b8_messages_groups">Nachrichtengruppen</string>
