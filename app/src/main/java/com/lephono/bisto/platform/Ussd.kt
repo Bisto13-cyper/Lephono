@@ -18,6 +18,8 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.UssdDiagnosis
 import com.lephono.bisto.core.UssdDiagnosisMapper
 import com.lephono.bisto.core.UssdProblem
+import com.lephono.bisto.core.UssdRoute
+import com.lephono.bisto.core.UssdRouting
 import com.lephono.bisto.core.UssdHistoryEntry
 import com.lephono.bisto.data.UssdHistoryStore
 
@@ -44,6 +46,12 @@ import com.lephono.bisto.data.UssdHistoryStore
 object Ussd {
 
     const val TIMEOUT_MS = 30_000L
+
+    // Android allows ONE USSD request at a time; a second while one is
+    // pending fails immediately with -1, which looks like a carrier
+    // rejection. Guard in-flight (main thread only, like the callbacks).
+    private var inFlight = false
+    private const val FALLBACK_DELAY_MS = 1_200L
 
     sealed class Result {
         /** The carrier answered. [text] may be blank on some networks. */
@@ -121,7 +129,11 @@ object Ussd {
             onResult(Result.InvalidCode)
             return
         }
-        if (Phones.isServiceCode(normalized)) {
+        if (UssdRouting.routeFor(normalized) != UssdRoute.SEND_REQUEST) {
+            // Supplementary-service MMI / call-forwarding / hidden service
+            // codes: sendUssdRequest rejects these (-1, or -3 on Android
+            // 17 QPR2). Telecom MMI handling is how the stock dialer runs
+            // them, so go straight there instead of failing first.
             val opened = openInSystemDialer(context, normalized, subId)
             onResult(
                 if (opened) {
@@ -142,14 +154,20 @@ object Ussd {
      * request carrying only [reply] (usually a digit), not a continuation of
      * the original session, because Android exposes no session to continue.
      */
-    fun sendReply(context: Context, reply: String, subId: Int?, onResult: (Result) -> Unit) {
+    fun sendReply(
+        context: Context,
+        reply: String,
+        subId: Int?,
+        originalCode: String? = null,
+        onResult: (Result) -> Unit
+    ) {
         val text = Phones.ussdReply(reply)
         if (text == null) {
             record(context, reply.trim(), subId, "invalid reply")
             onResult(Result.InvalidReply)
             return
         }
-        request(context, text, subId, onResult)
+        request(context, text, subId, onResult, fallbackCode = originalCode)
     }
 
     /**
@@ -172,7 +190,12 @@ object Ussd {
      */
     // Guarded by hasCallPermission() + try/catch below.
     @SuppressLint("MissingPermission")
-    fun openInSystemDialer(context: Context, code: String, subId: Int? = null): Boolean {
+    fun openInSystemDialer(
+        context: Context,
+        code: String,
+        subId: Int? = null,
+        confirmOnly: Boolean = false
+    ): Boolean {
         // Incomplete codes are refused outright: handing "*100" to Telecom
         // would voice-dial 100, the exact bug the code path exists to avoid.
         val normalized = Phones.ussdCode(code) ?: return false
@@ -187,7 +210,7 @@ object Ussd {
             }
         }
         var opened = false
-        if (hasCallPermission(context)) {
+        if (!confirmOnly && hasCallPermission(context)) {
             // Telecom first: it runs the MMI/USSD code itself on the picked
             // phone account. A plain ACTION_CALL intent was the old fallback
             // and it resolves to Lephono itself (it declares ACTION_CALL and
@@ -290,8 +313,15 @@ object Ussd {
         context: Context,
         code: String,
         subId: Int?,
-        onResult: (Result) -> Unit
+        onResult: (Result) -> Unit,
+        fallbackCode: String? = code
     ) {
+        if (inFlight) {
+            val result = Result.Unavailable(UssdProblem.SESSION_BUSY)
+            record(context, code, subId, describe(result))
+            onResult(result)
+            return
+        }
         // Pre-flight diagnosis (Batch 6): name the blocker before sending
         // instead of collapsing everything into one generic failure.
         val preflight = UssdDiagnosisMapper.preflight(
@@ -328,14 +358,36 @@ object Ussd {
         }
         val handler = Handler(Looper.getMainLooper())
         var delivered = false
+        inFlight = true
         fun deliver(result: Result) {
             // Callback and timeout both run on the main looper, so this flag
             // needs no synchronisation; it just makes delivery exactly-once.
             if (delivered) return
             delivered = true
+            inFlight = false
             handler.removeCallbacksAndMessages(null)
             record(context, code, subId, describe(result))
-            onResult(result)
+            // Automatic layered fallback (once): -1/-2 -> Telecom MMI
+            // session after a short delay so the failed session clears;
+            // -3 -> ACTION_DIAL confirmation per Android 17 guidance.
+            // Timeout never auto-falls-back (request may still land).
+            val fallback = (result as? Result.Failed)?.let {
+                UssdRouting.autoFallback(it.failureCode)
+            }
+            val target = fallbackCode?.let { Phones.ussdCode(it) }
+            if (fallback != null && target != null) {
+                handler.postDelayed({
+                    val opened = openInSystemDialer(
+                        context, target, subId,
+                        confirmOnly = fallback == UssdRoute.SYSTEM_DIALER
+                    )
+                    onResult(
+                        if (opened) Result.HandedOff else result
+                    )
+                }, FALLBACK_DELAY_MS)
+            } else {
+                onResult(result)
+            }
         }
         handler.postDelayed({ deliver(Result.TimedOut) }, TIMEOUT_MS)
         try {

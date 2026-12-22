@@ -163,7 +163,7 @@ fun PhoneScreen(
             }
         }
         if (isReply) {
-            Ussd.sendReply(context, code, subId, onResult)
+            Ussd.sendReply(context, code, subId, originalCode, onResult)
         } else {
             Ussd.send(context, code, subId, onResult)
         }

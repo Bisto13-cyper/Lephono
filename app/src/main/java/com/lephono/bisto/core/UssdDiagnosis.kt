@@ -43,6 +43,9 @@ enum class UssdProblem {
     /** No callback within the timeout; the request may still land. */
     TIMED_OUT,
 
+    /** Another USSD request is still in flight (Android allows one). */
+    SESSION_BUSY,
+
     /** Carrier answered, but with an empty message. */
     EMPTY_RESPONSE,
 
@@ -64,6 +67,7 @@ data class UssdDiagnosis(
             UssdProblem.NO_SERVICE,
             UssdProblem.SIM_INACTIVE,
             UssdProblem.TIMED_OUT,
+            UssdProblem.SESSION_BUSY,
             UssdProblem.EMPTY_RESPONSE,
             UssdProblem.UNKNOWN
         )
@@ -90,10 +94,17 @@ object UssdDiagnosisMapper {
     const val CODE_RETURN_FAILURE = -1
     const val CODE_SERVICE_UNAVAIL = -2
 
+    // Android 17 QPR2: call-forwarding codes via sendUssdRequest fail with
+    // USSD_ERROR_NOT_ALLOWED unless the app is exempt (carrier privileges,
+    // system, call-screening/device-policy role). Google's mitigation is
+    // ACTION_DIAL with explicit user confirmation.
+    const val CODE_NOT_ALLOWED = -3
+
     fun fromFailureCode(failureCode: Int): UssdDiagnosis = UssdDiagnosis(
         problem = when (failureCode) {
             CODE_RETURN_FAILURE -> UssdProblem.CARRIER_REJECTED
             CODE_SERVICE_UNAVAIL -> UssdProblem.SERVICE_UNAVAILABLE
+            CODE_NOT_ALLOWED -> UssdProblem.PLATFORM_RESTRICTED
             else -> UssdProblem.UNKNOWN
         },
         failureCode = failureCode
@@ -120,6 +131,52 @@ object UssdDiagnosisMapper {
         !hasCallPermission -> of(UssdProblem.PERMISSION_MISSING)
         !chosenSimActive -> of(UssdProblem.SIM_INACTIVE)
         radioOff -> of(UssdProblem.NO_SERVICE)
+        else -> null
+    }
+}
+
+
+/** How a code should be run first. Pure, so routing is unit-tested. */
+enum class UssdRoute {
+    /** Plain carrier USSD (*100#): sendUssdRequest, reply in Lephono. */
+    SEND_REQUEST,
+
+    /**
+     * Supplementary-service MMI (*#21#, #21#, ##002#, **21*num#) and
+     * call-forwarding activation: not USSD at all. sendUssdRequest
+     * rejects these with -1 (or -3 on Android 17 QPR2 for forwarding);
+     * Telecom's own MMI handling is the path the stock dialer uses.
+     */
+    TELECOM_MMI,
+
+    /** Hidden service code (*#*#4636#*#*): system dialer only. */
+    SYSTEM_DIALER
+}
+
+object UssdRouting {
+    // Call-forwarding service codes (GSM 22.030): 21/61/62/67/004/002...
+    private val FORWARDING = Regex("""^\*(21|61|62|67|004|002|72|73|74)(\*.*)?#$""")
+
+    fun routeFor(normalizedCode: String): UssdRoute = when {
+        normalizedCode.startsWith("*#*#") -> UssdRoute.SYSTEM_DIALER
+        normalizedCode.startsWith("*#") -> UssdRoute.TELECOM_MMI
+        normalizedCode.startsWith("#") -> UssdRoute.TELECOM_MMI
+        normalizedCode.startsWith("**") -> UssdRoute.TELECOM_MMI
+        FORWARDING.matches(normalizedCode) -> UssdRoute.TELECOM_MMI
+        else -> UssdRoute.SEND_REQUEST
+    }
+
+    /**
+     * After sendUssdRequest fails, may Lephono automatically hand the code
+     * to Telecom/system dialer (once)? -1/-2: yes, Telecom MMI session.
+     * -3: yes, but via ACTION_DIAL confirmation (Android 17 guidance).
+     * Timeout: no — the request may still land and re-running could
+     * execute a paid code twice; the manual button stays.
+     */
+    fun autoFallback(failureCode: Int): UssdRoute? = when (failureCode) {
+        UssdDiagnosisMapper.CODE_RETURN_FAILURE,
+        UssdDiagnosisMapper.CODE_SERVICE_UNAVAIL -> UssdRoute.TELECOM_MMI
+        UssdDiagnosisMapper.CODE_NOT_ALLOWED -> UssdRoute.SYSTEM_DIALER
         else -> null
     }
 }

@@ -891,7 +891,7 @@
     <string name="ussd_history_empty">Noch keine USSD-Codes gesendet.</string>
     <string name="ussd_clear_history">Verlauf löschen</string>
     <string name="ussd_retry_other_sim">Auf %1$s versuchen</string>
-    <string name="ussd_opened_system">In der System-Wähl-App geöffnet.</string>
+    <string name="ussd_opened_system">Der Anbieter hat diesen Code in Lephono nicht ausgeführt, daher wurde er an die Sitzung des Systemdialers übergeben.</string>
     <string name="l19_contacts_data">Kontaktdaten</string>
     <string name="l19_contacts_data_body">Kontakte aus einer .vcf-Datei importieren oder alle Kontakte in eine .vcf-Datei exportieren, die du behalten oder auf ein anderes Handy übertragen kannst.</string>
     <string name="l19_export_vcf_done">%1$d Kontakte exportiert (.vcf)</string>
@@ -1213,4 +1213,5 @@
     <string name="b10_tag_scope_global">Neues Tag wird global für alle Kontakte</string>
     <string name="b10_tags_hint">Tags sind beschreibende Etiketten, keine Beziehungslinks. Sie werden beim Speichern mit dem Kontakt gesichert; globale Tags verwalten Sie in den Einstellungen.</string>
     <string name="b10_tag_exists_cat">Ein Tag mit diesem Namen existiert in dieser Kategorie bereits.</string>
+    <string name="ussd_session_busy">Ein anderer USSD-Code läuft noch — Android erlaubt nur einen gleichzeitig. Warte auf die Antwort und versuche es dann erneut.</string>
 </resources>

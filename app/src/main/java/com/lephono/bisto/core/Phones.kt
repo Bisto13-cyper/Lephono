@@ -107,6 +107,9 @@ object Phones {
         /** USSD_ERROR_SERVICE_UNAVAIL (-2): no USSD service on this line. */
         SERVICE_UNAVAILABLE,
 
+        /** USSD_ERROR_NOT_ALLOWED (-3, Android 17 QPR2): app not exempt. */
+        NOT_ALLOWED,
+
         /** Anything else the platform hands back. */
         UNKNOWN
     }
@@ -114,6 +117,7 @@ object Phones {
     fun ussdFailure(failureCode: Int): UssdFailure = when (failureCode) {
         -1 -> UssdFailure.RETURN_FAILURE
         -2 -> UssdFailure.SERVICE_UNAVAILABLE
+        -3 -> UssdFailure.NOT_ALLOWED
         else -> UssdFailure.UNKNOWN
     }
 

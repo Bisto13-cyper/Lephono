@@ -890,7 +890,7 @@
     <string name="ussd_history_empty">No USSD codes sent yet.</string>
     <string name="ussd_clear_history">Clear history</string>
     <string name="ussd_retry_other_sim">Try on %1$s</string>
-    <string name="ussd_opened_system">Opened in the system dialer.</string>
+    <string name="ussd_opened_system">The carrier would not run this code inside Lephono, so it was handed to the system dialer session instead.</string>
     <string name="l19_contacts_data">Contacts data</string>
     <string name="l19_contacts_data_body">Import contacts from a .vcf file, or export every contact to one .vcf file you can keep or move to another phone.</string>
     <string name="l19_export_vcf_done">Exported %1$d contacts (.vcf)</string>
@@ -1212,4 +1212,5 @@
     <string name="b10_tag_scope_global">New tag joins the global tags for all contacts</string>
     <string name="b10_tags_hint">Tags are descriptive labels, not relationship links. They are saved with the contact when you press Save; global tags are managed in Settings.</string>
     <string name="b10_tag_exists_cat">A tag with this name already exists in this category.</string>
+    <string name="ussd_session_busy">Another USSD code is still running — Android allows one at a time. Wait for its answer, then try again.</string>
 </resources>

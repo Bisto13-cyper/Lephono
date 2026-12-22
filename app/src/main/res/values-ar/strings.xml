@@ -890,7 +890,7 @@
     <string name="ussd_history_empty">لسه ما اتبعتش أكواد USSD.</string>
     <string name="ussd_clear_history">امسح السجل</string>
     <string name="ussd_retry_other_sim">جرّب على %1$s</string>
-    <string name="ussd_opened_system">اتفتح في دايلر النظام.</string>
+    <string name="ussd_opened_system">الشبكة مرضيتش تشغّل الكود ده جوه Lephono، فاتحوّل لجلسة دايلر النظام بدل كده.</string>
     <string name="l19_contacts_data">بيانات جهات الاتصال</string>
     <string name="l19_contacts_data_body">استورد جهات الاتصال من ملف .vcf، أو صدّر كل جهات الاتصال لملف .vcf واحد تحتفظ بيه أو تنقله لموبايل تاني.</string>
     <string name="l19_export_vcf_done">اتصدّر %1$d جهة اتصال (.vcf)</string>
@@ -1212,4 +1212,5 @@
     <string name="b10_tag_scope_global">الوسم الجديد ينضم إلى الوسوم العامة لكل الجهات</string>
     <string name="b10_tags_hint">الوسوم ملصقات وصفية وليست روابط علاقات. تُحفظ مع الجهة عند الضغط على حفظ؛ وتُدار الوسوم العامة من الإعدادات.</string>
     <string name="b10_tag_exists_cat">يوجد وسم بهذا الاسم في هذه الفئة بالفعل.</string>
+    <string name="ussd_session_busy">في كود USSD تاني شغال لسه — أندرويد بيسمح بواحد بس في المرة. استنى رده وبعدين جرّب تاني.</string>
 </resources>

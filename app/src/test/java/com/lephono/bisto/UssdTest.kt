@@ -163,3 +163,34 @@ class UssdHistoryCodecTest {
         assertTrue(UssdHistoryCodec.decode("garbage").isEmpty())
     }
 }
+
+class UssdRoutingTest {
+    @Test fun plainCarrierUssdUsesSendRequest() {
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.SEND_REQUEST,
+            com.lephono.bisto.core.UssdRouting.routeFor("*100#"))
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.SEND_REQUEST,
+            com.lephono.bisto.core.UssdRouting.routeFor("*011#"))
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.SEND_REQUEST,
+            com.lephono.bisto.core.UssdRouting.routeFor("*123*1*2#"))
+    }
+    @Test fun supplementaryMmiUsesTelecom() {
+        for (c in listOf("*#21#","#21#","##002#","**21*01012345678#","*21*01012345678#","*004*01012345678#","*#06#"))
+            org.junit.Assert.assertEquals(c, com.lephono.bisto.core.UssdRoute.TELECOM_MMI,
+                com.lephono.bisto.core.UssdRouting.routeFor(c))
+    }
+    @Test fun serviceCodeUsesSystemDialer() {
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.SYSTEM_DIALER,
+            com.lephono.bisto.core.UssdRouting.routeFor("*#*#4636#*#*"))
+    }
+    @Test fun autoFallbackOnlyForFailureCodes() {
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.TELECOM_MMI,
+            com.lephono.bisto.core.UssdRouting.autoFallback(-1))
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.TELECOM_MMI,
+            com.lephono.bisto.core.UssdRouting.autoFallback(-2))
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdRoute.SYSTEM_DIALER,
+            com.lephono.bisto.core.UssdRouting.autoFallback(-3))
+        org.junit.Assert.assertNull(com.lephono.bisto.core.UssdRouting.autoFallback(100))
+        org.junit.Assert.assertEquals(com.lephono.bisto.core.UssdProblem.PLATFORM_RESTRICTED,
+            com.lephono.bisto.core.UssdDiagnosisMapper.fromFailureCode(-3).problem)
+    }
+}

@@ -7,6 +7,22 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.14-debug
+
+USSD FAILURE -1 fix, layered: supplementary-service MMI and
+call-forwarding codes (*#21#, #21#, ##002#, **21*number#, *21*number#)
+are not USSD — sendUssdRequest rejects them (-1; -3
+USSD_ERROR_NOT_ALLOWED on Android 17 QPR2 for forwarding) — so they now
+go straight to Telecom MMI handling like the stock dialer. Plain carrier
+codes (*100#) still run in Lephono; if the carrier returns -1/-2 the
+code automatically falls back once to the Telecom/system session after a
+short delay (-3 falls back to ACTION_DIAL confirmation, per Android 17
+guidance). Timeouts never auto-retry (the request may still land).
+Only one USSD request runs at a time; a second is named SESSION_BUSY
+instead of failing as a fake carrier rejection. History records the
+failure code and the fallback. Carrier/OEM may still reject a code on a
+given SIM (wrong line, VoLTE/IMS, retired code) — retry-other-SIM stays.
+
 ## 1.9.13-debug
 
 Backup gap closed: export, selective restore and scheduled backup now
