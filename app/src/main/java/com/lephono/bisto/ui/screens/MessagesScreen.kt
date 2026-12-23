@@ -440,7 +440,7 @@ fun MessagesScreen(
                 } ?: MessageGroup(id = 0, title = "")
             },
             modifier = Modifier
-                .align(Alignment.BottomRight)
+                .align(Alignment.BottomEnd)
                 .padding(20.dp)
         ) {
             Icon(

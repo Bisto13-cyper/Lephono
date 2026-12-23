@@ -123,7 +123,7 @@ fun PhoneScreen(
     // and delete all honour the selection (core/DialpadInput).
     var input by rememberSaveable(
         initialNumber,
-        saver = androidx.compose.runtime.saveable.listSaver<DialpadInput.State, String>(
+        stateSaver = androidx.compose.runtime.saveable.listSaver<DialpadInput.State, String>(
             save = { listOf(it.text, it.selectionStart.toString(), it.selectionEnd.toString()) },
             restore = {
                 DialpadInput.State(

@@ -91,7 +91,16 @@ fun RecentScreen(
     onCall: (String) -> Unit,
     // Kept for call-site compatibility; the Blocked tab now lives in
     // Contacts, so Recent no longer shows a blocked entry point.
-    @Suppress("UNUSED_PARAMETER") onOpenBlocked: (() -> Unit)? = null
+    @Suppress("UNUSED_PARAMETER") onOpenBlocked: (() -> Unit)? = null,
+    // Activity revisit routes (Recent > Activities): open the place the
+    // activity belongs to, never repeat its consequence.
+    onOpenContact: (Long) -> Unit = {},
+    onOpenThread: (Long, String, String) -> Unit = { _, _, _ -> },
+    onOpenNote: (String) -> Unit = {},
+    onOpenMessagesGroups: () -> Unit = {},
+    onOpenFamilyTree: () -> Unit = {},
+    onOpenPhoneInput: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     var filter by rememberSaveable { mutableStateOf(0) }
     // Recent has two tabs: Calls (the call log) and Activities (app-wide).

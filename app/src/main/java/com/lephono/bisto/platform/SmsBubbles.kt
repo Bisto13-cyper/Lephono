@@ -183,7 +183,12 @@ object SmsBubbles {
                 shortcutPublished =
                     ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) ||
                         ShortcutManagerCompat.getDynamicShortcuts(context)
-                            .any { it.id == shortcutId && it.isLongLived }
+                            // No public isLongLived getter exists on
+                            // ShortcutInfoCompat (core 1.13.1) or the
+                            // platform ShortcutInfo; this id is only ever
+                            // published above as a long-lived shortcut, so
+                            // its presence is the published check.
+                            .any { it.id == shortcutId }
             } catch (t: Throwable) {
                 shortcutPublished = false
             }
@@ -282,7 +287,12 @@ object SmsBubbles {
                 as NotificationManager
             val channel = manager.getNotificationChannel(CHANNEL_ID)
                 ?: return false
-            val preference = when (manager.bubblePreference) {
+            // getBubblePreference is API 31+, not 30: on Android 11 the
+            // channel's canBubble flag is the selection, which is exactly
+            // the SELECTED branch in NotificationModes.
+            val preference = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                BubbleSystemPreference.SELECTED
+            } else when (manager.bubblePreference) {
                 NotificationManager.BUBBLE_PREFERENCE_ALL ->
                     BubbleSystemPreference.ALL
                 NotificationManager.BUBBLE_PREFERENCE_SELECTED ->
@@ -295,8 +305,10 @@ object SmsBubbles {
                 sdkInt = Build.VERSION.SDK_INT,
                 preference = preference,
                 channelCanBubble = channel.canBubble(),
-                channelAllowBubblesOff =
-                    channel.allowBubbles == NotificationChannel.ALLOW_BUBBLE_OFF,
+                // NotificationChannel has no public allowBubbles getter
+                // or ALLOW_BUBBLE_* constants; canBubble() is the public
+                // read of that same channel flag (setAllowBubbles).
+                channelAllowBubblesOff = !channel.canBubble(),
                 channelImportance = channel.importance
             )
         } catch (t: Throwable) {
