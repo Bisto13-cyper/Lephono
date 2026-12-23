@@ -7,6 +7,24 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.19-debug
+
+Bug/QA batch. Messages: thread header actions moved to an overflow
+menu (no more letter-wrapped Archive chip), thread anchored to the
+bottom, composer always visible above keyboard/nav. Drafts are
+per-conversation, persisted, and cleared only after a send is
+accepted. Sent messages are written to the SMS provider (OUTBOX ->
+SENT/FAILED) with a persisted local record, real sent-result
+tracking, Sending/Sent/Not sent status (never fake Delivered),
+friendly failure reasons, and Retry/Edit on failed bubbles without
+duplicates. Recent rows are opaque with icon-only swipe actions, so
+"Send a message" no longer overlaps time/info. Each call shows the
+SIM used (history + details) from CallLog account/subscription data
+mapped to SIM Management identities, with an honest unavailable
+state instead of guessing. Contact detail: tap a phone number to
+copy it, long-press other fields for Copy. Avatar initials never
+draw over a photo and auto-size inside the circle.
+
 ## 1.9.18-debug
 
 Hidden groups no longer appear in Contacts > Groups at all (manage

@@ -57,6 +57,8 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.CallRow
+import com.lephono.bisto.core.CallSim
+import com.lephono.bisto.core.CallSimResult
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.ActivityLogStore
@@ -71,6 +73,8 @@ import com.lephono.bisto.data.VoicemailRepo
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.CallSimBadge
+import com.lephono.bisto.ui.rememberCallSimCandidates
 import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.ContactColours
@@ -119,6 +123,9 @@ fun RecentScreen(
     var noteDraft by remember { mutableStateOf("") }
     val context = LocalContext.current
     val calls = model.calls.collectAsState().value
+    // SIMs a past call could have used (live + removed identities),
+    // loaded once; each row resolves its own recorded SIM purely.
+    val simCandidates = rememberCallSimCandidates()
     val blockedNow = model.blocked.collectAsState().value
     val settings = model.settings.collectAsState().value
     val arabic = settings.arabicDigits
@@ -620,6 +627,7 @@ fun RecentScreen(
                 val rowName = model.nameFor(call.number, call.name)
                 CallRowItem(
                     call = call,
+                    simResult = CallSim.resolve(call.simRef, simCandidates),
                     name = rowName,
                     blocked = com.lephono.bisto.data.BlocklistRepo
                         .matches(call.number, blockedNow),
@@ -651,6 +659,7 @@ fun RecentScreen(
                     val subName = model.nameFor(sub.number, sub.name)
                     CallRowItem(
                         call = sub,
+                        simResult = CallSim.resolve(sub.simRef, simCandidates),
                         name = subName,
                         blocked = com.lephono.bisto.data.BlocklistRepo
                             .matches(sub.number, blockedNow),
@@ -875,6 +884,7 @@ fun RecentScreen(
 @Composable
 private fun CallRowItem(
     call: CallRow,
+    simResult: CallSimResult? = null,
     name: String?,
     blocked: Boolean = false,
     unknown: Boolean = false,
@@ -904,13 +914,23 @@ private fun CallRowItem(
     }
     val arabic = com.lephono.bisto.ui.LocalDigits.current
     val display = name ?: localizeDigits(Phones.format(call.number), arabic)
-    val initials = display.take(2)
+    // Initials only from a name; a bare number's first digits ("+2",
+    // "01") are not initials and clipped oddly in the circle.
+    val initials = name?.trim()?.split(Regex("\\s+"))
+        ?.filter { it.isNotEmpty() }
+        ?.take(2)?.joinToString("") { it.take(1) }
+        ?.takeIf { it.isNotBlank() } ?: "#"
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Opaque, always: the swipe background (call/message) is
+            // drawn behind this row, and a transparent row let its
+            // "Send a message" text show through over the time/info
+            // icon even when settled (1.9.18 screenshot).
             .background(
-                if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
+                if (selected) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.background
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(start = if (indent) 72.dp else 18.dp, end = 18.dp, top = 9.dp, bottom = 9.dp),
@@ -941,6 +961,8 @@ private fun CallRowItem(
                         text = stringResource(R.string.call_unknown),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .background(
                                 MaterialTheme.colorScheme.errorContainer,
@@ -950,24 +972,42 @@ private fun CallRowItem(
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = label, style = MaterialTheme.typography.bodySmall, color = labelColour)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = labelColour,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
                 if (call.duration > 0) {
                     Text(
-                        text = "  " + localizeDigits(Format.duration(call.duration), arabic),
+                        text = localizeDigits(Format.duration(call.duration), arabic),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 if (count > 1) {
                     Text(
-                        text = "  (" + localizeDigits(count.toString(), arabic) + ") " +
+                        text = "(" + localizeDigits(count.toString(), arabic) + ") " +
                             if (expanded) "\u25B2" else "\u25BC",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable { onToggleExpand() }
                     )
                 }
+                // Which SIM this call used; "SIM ?" when the log did
+                // not record one — never a guess.
+                CallSimBadge(result = simResult)
             }
             if (!note.isNullOrBlank()) {
                 LinkifiedText(
@@ -979,11 +1019,14 @@ private fun CallRowItem(
                 )
             }
         }
+        Spacer(Modifier.size(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = localizeDigits(Format.time(call.date), arabic),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
             if (call.isNew) {
                 Box(
@@ -995,7 +1038,7 @@ private fun CallRowItem(
             }
         }
         if (onDetails != null) {
-            IconButton(onClick = onDetails) {
+            IconButton(onClick = onDetails, modifier = Modifier.size(40.dp)) {
                 Icon(
                     lephonoActionIcon("info"),
                     contentDescription = stringResource(R.string.details),
@@ -1051,13 +1094,18 @@ private fun SwipeCallRow(
                     .padding(horizontal = 20.dp),
                 contentAlignment = if (calling) Alignment.CenterStart else Alignment.CenterEnd
             ) {
-                Text(
-                    text = stringResource(
+                // Icon only (1.9.18): the old "Send a message" text sat
+                // behind the row's time/info icon and overlapped them
+                // while swiping (and showed through the transparent
+                // row when settled). The description keeps it spoken.
+                Icon(
+                    lephonoActionIcon(if (calling) "call" else "send"),
+                    contentDescription = stringResource(
                         if (calling) R.string.call else R.string.send_a_message
                     ),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (calling) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSecondaryContainer
+                    tint = if (calling) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(26.dp)
                 )
             }
         },
@@ -1392,6 +1440,7 @@ private fun ActivityRow(
                 )
             }
         }
+        Spacer(Modifier.size(8.dp))
         Text(
             localizeDigits(
                 Format.dayLabel(entry.timeMillis) + " " +
@@ -1399,7 +1448,9 @@ private fun ActivityRow(
                 arabic
             ),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

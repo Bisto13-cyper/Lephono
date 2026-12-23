@@ -1,7 +1,10 @@
 package com.lephono.bisto.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -10,6 +13,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -182,5 +187,131 @@ fun SimBadge(shape: String, color: Color, size: Dp = 18.dp, modifier: Modifier =
             }
             else -> drawCircle(color, r * 0.92f) // circle + unknown
         }
+    }
+}
+
+/**
+ * 1.9.18: every SIM a past call could have used — live lines (with the
+ * phone-account handle ids mapped to them) plus stored identities of
+ * SIMs no longer inserted. Blocking (subscription/account reads and
+ * identity sync): call from IO, once per screen, then resolve each row
+ * with the pure [com.lephono.bisto.core.CallSim.resolve].
+ */
+fun loadCallSimCandidates(
+    context: android.content.Context
+): List<com.lephono.bisto.core.CallSimCandidate> {
+    val lines = try {
+        com.lephono.bisto.platform.Lines.list(context)
+    } catch (t: Throwable) {
+        emptyList()
+    }
+    val options = try {
+        com.lephono.bisto.platform.Lines.accountOptions(context)
+    } catch (t: Throwable) {
+        emptyList()
+    }
+    val currentKeys = HashSet<String>()
+    val current = lines.map { line ->
+        val badge = try {
+            com.lephono.bisto.platform.Lines.badgeFor(context, line)
+        } catch (t: Throwable) {
+            null
+        }
+        val identity = try {
+            com.lephono.bisto.data.SimIdentities.forLine(context, line)
+        } catch (t: Throwable) {
+            null
+        }
+        identity?.key?.let { currentKeys.add(it) }
+        com.lephono.bisto.core.CallSimCandidate(
+            subId = line.subId,
+            slot = line.slot,
+            label = badge?.label ?: identity?.displayName.orEmpty(),
+            carrier = line.carrier,
+            number = line.number,
+            manualNumber = identity?.manualNumber.orEmpty(),
+            iccidHash = line.iccidHash.ifBlank { identity?.iccidHash.orEmpty() },
+            accountIds = options
+                .filter { it.subId == line.subId }
+                .map { it.handle.id }
+                .toSet(),
+            badgeShape = badge?.shape ?: identity?.badgeShape ?: "circle",
+            badgeColor = badge?.colourArgb ?: identity?.badgeColor ?: 0,
+            current = true,
+            identityKey = identity?.key.orEmpty()
+        )
+    }
+    val removed = try {
+        com.lephono.bisto.data.SimIdentities
+            .removedCallSimCandidates(context, currentKeys)
+    } catch (t: Throwable) {
+        emptyList()
+    }
+    return current + removed
+}
+
+/** [loadCallSimCandidates] loaded off the main thread, once per screen. */
+@androidx.compose.runtime.Composable
+fun rememberCallSimCandidates(
+): List<com.lephono.bisto.core.CallSimCandidate> {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val state = androidx.compose.runtime.produceState(
+        initialValue = emptyList<com.lephono.bisto.core.CallSimCandidate>()
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            loadCallSimCandidates(context)
+        }
+    }
+    return state.value
+}
+
+/**
+ * Compact SIM pill for a call row / call details: identity badge shape
+ * in its colour plus its label, ellipsised so it can never push the
+ * row's time or actions off-screen. A null [result] is the honest
+ * unavailable state ("SIM ?"), never a guessed SIM.
+ */
+@androidx.compose.runtime.Composable
+fun CallSimBadge(
+    result: com.lephono.bisto.core.CallSimResult?,
+    modifier: Modifier = Modifier
+) {
+    val label = result?.label
+        ?: androidx.compose.ui.res.stringResource(
+            com.lephono.bisto.R.string.sim_unknown_short
+        )
+    val colour = when {
+        result == null -> Color(0xFF9AA2AE)
+        result.badgeColor != 0 -> Color(result.badgeColor)
+        else -> Color(
+            com.lephono.bisto.platform.Lines.colourForSlot(result.slot)
+        )
+    }
+    val description = androidx.compose.ui.res.stringResource(
+        com.lephono.bisto.R.string.sim_used
+    ) + ": " + label
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier
+            .background(
+                colour.copy(alpha = 0.18f),
+                androidx.compose.foundation.shape.RoundedCornerShape(50)
+            )
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+            .semantics { contentDescription = description },
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        SimBadge(shape = result?.badgeShape ?: "circle", color = colour, size = 11.dp)
+        androidx.compose.foundation.layout.Spacer(
+            Modifier.size(width = 4.dp, height = 1.dp)
+        )
+        androidx.compose.material3.Text(
+            text = label,
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 110.dp)
+        )
     }
 }

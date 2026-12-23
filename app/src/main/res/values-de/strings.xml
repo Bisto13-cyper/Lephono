@@ -1298,4 +1298,21 @@
     <string name="settings_ussd_summary">USSD-Codes und Verlauf</string>
     <string name="settings_notif_summary">Kanäle, Bubbles und Alarmstil</string>
     <string name="settings_memory_summary">Notizen, Aufnahmen, Designs und Speicher</string>
+    <string name="msg_sending">Wird gesendet…</string>
+    <string name="msg_sent">Gesendet</string>
+    <string name="msg_not_sent">Nicht gesendet</string>
+    <string name="msg_retry">Erneut senden</string>
+    <string name="msg_edit_failed">Bearbeiten</string>
+    <string name="msg_fail_no_service">Kein Netz. Signal oder SIM prüfen, dann erneut senden.</string>
+    <string name="msg_fail_radio_off">Funk ist aus (Flugmodus?). Einschalten, dann erneut senden.</string>
+    <string name="msg_fail_limit">Sendelimit erreicht. Kurz warten, dann erneut senden.</string>
+    <string name="msg_fail_invalid">Ungültige Nummer oder Nachricht. Bearbeiten, dann erneut senden.</string>
+    <string name="msg_fail_permission">Nicht erlaubt. Lephono braucht die SMS-Berechtigung / Nachrichtenrolle.</string>
+    <string name="msg_fail_generic">Das Netz hat sie nicht angenommen. Erneut senden.</string>
+    <string name="msg_conversation_options">Optionen der Unterhaltung</string>
+    <string name="sim_unknown_short">SIM ?</string>
+    <string name="sim_unavailable">Für diesen Anruf nicht aufgezeichnet</string>
+    <string name="sim_not_inserted">derzeit nicht eingelegt</string>
+    <string name="copied_value">Kopiert</string>
+    <string name="tap_to_copy">Tippen zum Kopieren</string>
 </resources>

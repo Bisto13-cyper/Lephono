@@ -1,6 +1,7 @@
 package com.lephono.bisto.data
 
 import android.content.Context
+import com.lephono.bisto.core.CallSimCandidate
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.SimIdentitiesCodec
 import com.lephono.bisto.core.SimIdentity
@@ -99,4 +100,32 @@ object SimIdentities {
     fun remove(context: Context, key: String) {
         save(context, all(context).filter { it.key != key })
     }
+
+    /**
+     * Stored identities whose SIM is not inserted now, as call-history
+     * candidates (1.9.18): a past call on a removed/swapped SIM keeps
+     * that SIM's own name/badge/slot instead of borrowing the identity
+     * of whatever SIM now occupies the slot. [currentIdentityKeys] are
+     * the identities matched to live lines by the caller.
+     */
+    fun removedCallSimCandidates(
+        context: Context,
+        currentIdentityKeys: Set<String>
+    ): List<CallSimCandidate> =
+        all(context)
+            .filter { it.key !in currentIdentityKeys }
+            .map { identity ->
+                CallSimCandidate(
+                    subId = identity.subId,
+                    slot = identity.currentSlot,
+                    label = identity.displayName,
+                    carrier = identity.carrier,
+                    manualNumber = identity.manualNumber,
+                    iccidHash = identity.iccidHash,
+                    badgeShape = identity.badgeShape,
+                    badgeColor = identity.badgeColor,
+                    current = false,
+                    identityKey = identity.key
+                )
+            }
 }

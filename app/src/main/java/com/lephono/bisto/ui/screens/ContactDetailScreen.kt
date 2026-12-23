@@ -6,7 +6,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,14 +57,18 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.ContactCopyValues
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Links
 import com.lephono.bisto.core.Phones
@@ -891,22 +899,46 @@ private fun ContactDetailContent(
                         }
                     }
                 }
-                Text(
-                    name.ifBlank { contact.name },
-                    style = MaterialTheme.typography.headlineMedium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                )
-                primaryNumber?.let { number ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                if (editMode) {
+                    Text(
+                        name.ifBlank { contact.name },
+                        style = MaterialTheme.typography.headlineMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                } else {
+                    CopyableField(
+                        kind = ContactCopyValues.Kind.NAME,
+                        rawValue = name.ifBlank { contact.name },
+                        onTap = {}
+                    ) {
                         Text(
-                            localizeDigits(Phones.format(number), arabicDigits),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            name.ifBlank { contact.name },
+                            style = MaterialTheme.typography.headlineMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
                         )
-                        if (isBlockedNumber(number)) {
-                            Spacer(Modifier.size(8.dp))
-                            BlockedLabel()
+                    }
+                }
+                primaryNumber?.let { number ->
+                    CopyableField(
+                        kind = ContactCopyValues.Kind.PHONE,
+                        rawValue = number,
+                        tapCopies = !editMode,
+                        onTap = {}
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                localizeDigits(Phones.format(number), arabicDigits),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isBlockedNumber(number)) {
+                                Spacer(Modifier.size(8.dp))
+                                BlockedLabel()
+                            }
                         }
                     }
                 }
@@ -1006,13 +1038,21 @@ private fun ContactDetailContent(
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            CopyableField(
+                                kind = ContactCopyValues.Kind.PHONE,
+                                rawValue = row.number,
+                                tapCopies = true,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                            Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         localizeDigits(
                                             Phones.format(row.number), arabicDigits
                                         ),
-                                        style = MaterialTheme.typography.bodyLarge
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (isBlockedNumber(row.number)) {
                                         Spacer(Modifier.size(8.dp))
@@ -1043,6 +1083,7 @@ private fun ContactDetailContent(
                                         row.number, index == 0
                                     )
                                 )
+                            }
                             }
                             IconButton(onClick = { onCall(row.number) }) {
                                 Icon(
@@ -1079,10 +1120,22 @@ private fun ContactDetailContent(
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            CopyableField(
+                                kind = ContactCopyValues.Kind.EMAIL,
+                                rawValue = row.address,
+                                onTap = {
+                                    if (row.address.contains("@")) {
+                                        sendEmail(context, row.address)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                            Column {
                                 Text(
                                     row.address,
-                                    style = MaterialTheme.typography.bodyLarge
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 val typeLabel = if (
                                     row.type == ContactsContract.CommonDataKinds
@@ -1109,6 +1162,7 @@ private fun ContactDetailContent(
                                     )
                                 )
                             }
+                            }
                             if (row.address.contains("@")) {
                                 IconButton(onClick = {
                                     sendEmail(context, row.address)
@@ -1132,11 +1186,17 @@ private fun ContactDetailContent(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        birthdayLabel(birthday) ?: birthday,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
+                    CopyableField(
+                        kind = ContactCopyValues.Kind.OTHER,
+                        rawValue = birthdayLabel(birthday) ?: birthday,
+                        onTap = {}
+                    ) {
+                        Text(
+                            birthdayLabel(birthday) ?: birthday,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
             }
             val filledLinks = linkRows.filter { it.url.isNotBlank() }
@@ -1148,16 +1208,26 @@ private fun ContactDetailContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     filledLinks.forEach { row ->
-                        Text(
-                            row.url,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable(enabled = Links.isOpenable(row.url)) {
+                        CopyableField(
+                            kind = ContactCopyValues.Kind.LINK,
+                            rawValue = row.url,
+                            onTap = {
+                                if (Links.isOpenable(row.url)) {
                                     openLink(context, row.url)
                                 }
-                                .padding(vertical = 6.dp)
-                        )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                row.url,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1172,11 +1242,19 @@ private fun ContactDetailContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     filledFields.forEach { field ->
+                        CopyableField(
+                            kind = ContactCopyValues.Kind.CUSTOM,
+                            rawValue = field.value,
+                            label = field.label,
+                            onTap = {
+                                if (Links.isOpenable(field.value)) {
+                                    openLink(context, field.value)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .clickable(
-                                    enabled = Links.isOpenable(field.value)
-                                ) { openLink(context, field.value) }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1184,12 +1262,19 @@ private fun ContactDetailContent(
                                 field.label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            Spacer(Modifier.size(12.dp))
                             Text(
                                 field.value,
-                                style = MaterialTheme.typography.bodyLarge
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                        }
                         }
                     }
                 }
@@ -2758,3 +2843,56 @@ private fun QuickAction(
 @Composable
 private fun relationLabel(relation: ContactMeta.Relation): String =
     relationKindLabel(relation.kind, relation.label)
+
+/**
+ * 1.9.18 contact-field copy: long-press opens a Copy menu for every
+ * field; phone numbers also copy on tap ([tapCopies]) while calling
+ * stays on its own separate button. Email/link fields keep their tap
+ * action (open) via [onTap]. Only the field's own value reaches the
+ * clipboard (core.ContactCopyValues strips labels/formatting), via
+ * the Compose clipboard API, with a Toast as feedback. The copied
+ * value is never logged.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CopyableField(
+    kind: ContactCopyValues.Kind,
+    rawValue: String,
+    label: String = "",
+    tapCopies: Boolean = false,
+    onTap: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember(rawValue) { mutableStateOf(false) }
+    fun copy() {
+        val value = ContactCopyValues.value(kind, rawValue, label) ?: return
+        clipboard.setText(AnnotatedString(value))
+        android.widget.Toast.makeText(
+            context, R.string.copied_value, android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+    val copyLabel = stringResource(R.string.copy)
+    val tapCopyLabel = stringResource(R.string.tap_to_copy)
+    Box(
+        modifier.combinedClickable(
+            onClick = { if (tapCopies) copy() else onTap() },
+            onClickLabel = if (tapCopies) tapCopyLabel else null,
+            onLongClick = { menuOpen = true },
+            onLongClickLabel = copyLabel
+        )
+    ) {
+        content()
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.copy)) },
+                onClick = {
+                    menuOpen = false
+                    copy()
+                }
+            )
+        }
+    }
+}

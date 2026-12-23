@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,15 +60,24 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.LoadGeneration
+import com.lephono.bisto.core.MessageSend
+import com.lephono.bisto.core.PendingMessage
+import com.lephono.bisto.core.ProviderMessage
+import com.lephono.bisto.core.SendFailure
+import com.lephono.bisto.core.SendState
 import com.lephono.bisto.core.SmsThread
 import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ConversationMeta
 import com.lephono.bisto.data.GroupImages
+import com.lephono.bisto.data.MessageDrafts
+import com.lephono.bisto.data.OutgoingMessages
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.MessageGroup
 import com.lephono.bisto.data.MessageGroups
 import com.lephono.bisto.data.SmsRepo
+import com.lephono.bisto.platform.SmsSender
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
@@ -221,12 +233,12 @@ fun MessagesScreen(
             FilterChip(
                 selected = !groupsTab && !showArchived,
                 onClick = { onGroupsTab(false); showArchived = false; openGroup = null },
-                label = { Text(stringResource(R.string.all_threads)) }
+                label = { Text(stringResource(R.string.all_threads), maxLines = 1, softWrap = false) }
             )
             FilterChip(
                 selected = groupsTab,
                 onClick = { onGroupsTab(true) },
-                label = { Text(stringResource(R.string.groups)) }
+                label = { Text(stringResource(R.string.groups), maxLines = 1, softWrap = false) }
             )
             FilterChip(
                 selected = !groupsTab && showArchived,
@@ -241,7 +253,7 @@ fun MessagesScreen(
             FilterChip(
                 selected = false,
                 onClick = { showBubbleStyle = true },
-                label = { Text(stringResource(R.string.m18_bubble_style)) }
+                label = { Text(stringResource(R.string.m18_bubble_style), maxLines = 1, softWrap = false) }
             )
         }
 
@@ -370,13 +382,13 @@ fun MessagesScreen(
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(scope == 0, { scope = 0 }, label = { Text(stringResource(R.string.m18_search_all)) })
-                FilterChip(scope == 1, { scope = 1 }, label = { Text(stringResource(R.string.m18_search_content)) })
-                FilterChip(scope == 2, { scope = 2 }, label = { Text(stringResource(R.string.m18_search_number)) })
-                FilterChip(dateRange == 0, { dateRange = 0 }, label = { Text(stringResource(R.string.m18_date_any)) })
-                FilterChip(dateRange == 1, { dateRange = 1 }, label = { Text(stringResource(R.string.m18_date_today)) })
-                FilterChip(dateRange == 2, { dateRange = 2 }, label = { Text(stringResource(R.string.m18_date_week)) })
-                FilterChip(dateRange == 3, { dateRange = 3 }, label = { Text(stringResource(R.string.m18_date_month)) })
+                FilterChip(scope == 0, { scope = 0 }, label = { Text(stringResource(R.string.m18_search_all), maxLines = 1, softWrap = false) })
+                FilterChip(scope == 1, { scope = 1 }, label = { Text(stringResource(R.string.m18_search_content), maxLines = 1, softWrap = false) })
+                FilterChip(scope == 2, { scope = 2 }, label = { Text(stringResource(R.string.m18_search_number), maxLines = 1, softWrap = false) })
+                FilterChip(dateRange == 0, { dateRange = 0 }, label = { Text(stringResource(R.string.m18_date_any), maxLines = 1, softWrap = false) })
+                FilterChip(dateRange == 1, { dateRange = 1 }, label = { Text(stringResource(R.string.m18_date_today), maxLines = 1, softWrap = false) })
+                FilterChip(dateRange == 2, { dateRange = 2 }, label = { Text(stringResource(R.string.m18_date_week), maxLines = 1, softWrap = false) })
+                FilterChip(dateRange == 3, { dateRange = 3 }, label = { Text(stringResource(R.string.m18_date_month), maxLines = 1, softWrap = false) })
             }
 
             when {
@@ -730,7 +742,7 @@ private fun MessageGroupEditorDialog(
                     value = title,
                     onValueChange = { title = it },
                     singleLine = true,
-                    label = { Text(stringResource(R.string.b3_group_name)) },
+                    label = { Text(stringResource(R.string.b3_group_name), maxLines = 1, softWrap = false) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
@@ -784,7 +796,7 @@ private fun MessageGroupEditorDialog(
                     value = memberQuery,
                     onValueChange = { memberQuery = it },
                     singleLine = true,
-                    label = { Text(stringResource(R.string.search_contacts)) },
+                    label = { Text(stringResource(R.string.search_contacts), maxLines = 1, softWrap = false) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (visibleCandidates.isEmpty()) {
@@ -1256,19 +1268,197 @@ fun ThreadScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var messages by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
-    var draft by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf<String?>(null) }
+    // Draft is hoisted, keyed per conversation and persisted on every
+    // keystroke (1.9.18). Before, it was a plain unkeyed remember inside
+    // the non-empty-messages branch: the composer leaving composition
+    // (empty<->non-empty flip on load/refresh, navigation, rotation)
+    // disposed the state and the typed text vanished mid-typing.
+    var draft by rememberSaveable(threadId, address) {
+        mutableStateOf(MessageDrafts.get(context, threadId, address))
+    }
+    var bubbles by remember(threadId, address) {
+        mutableStateOf<List<ThreadBubble>>(emptyList())
+    }
+    var optimistic by remember(threadId, address) {
+        mutableStateOf<List<PendingMessage>>(emptyList())
+    }
+    var status by remember(threadId, address) { mutableStateOf<String?>(null) }
     var metaTick by remember { mutableStateOf(0) }
     var showColourPicker by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val loadGeneration = remember(threadId, address) { LoadGeneration() }
+    // The polling effect below outlives recompositions; read the latest
+    // optimistic/bubble state through these instead of a stale closure.
+    val currentOptimistic by rememberUpdatedState(optimistic)
+    val currentBubbles by rememberUpdatedState(bubbles)
     val meta = remember(metaTick, threadId) { ConversationMeta.get(context, threadId) }
     val shape = remember(metaTick) { ConversationMeta.bubbleShape(context) }
     val defaultColour = remember(metaTick) { ConversationMeta.defaultBubbleColor(context) }
+    val blocked = com.lephono.bisto.data.BlocklistRepo.matches(
+        address, model.blocked.collectAsState().value
+    )
+    val smsRoleHeld = model.smsRoleHeld.collectAsState().value
 
-    LaunchedEffect(threadId) {
-        messages = model.messages(threadId)
+    // Merge provider rows with locally tracked outgoing records. The
+    // generation guard means only the newest load may apply, so a slow
+    // stale query can never overwrite a fresher thread and make a sent
+    // bubble disappear.
+    suspend fun refresh() {
+        val generation = loadGeneration.next()
+        val loaded = withContext(Dispatchers.IO) {
+            val provider = model.messages(threadId)
+            val outgoing = OutgoingMessages.forThread(context, threadId, address)
+            val unmatched = MessageSend.unmatchedPending(
+                provider.map { ProviderMessage(it.id, it.body, it.date, it.type) },
+                outgoing + currentOptimistic
+            )
+            val byProviderId = outgoing
+                .filter { it.providerId > 0 }
+                .associateBy { it.providerId }
+            val rows = provider.map { m ->
+                val record = byProviderId[m.id]
+                ThreadBubble(
+                    key = "p" + m.id,
+                    body = m.body,
+                    date = m.date,
+                    mine = MessageSend.isMineType(m.type),
+                    state = record?.state
+                        ?: MessageSend.stateForProviderType(m.type),
+                    failure = record?.failure,
+                    record = record,
+                    providerId = m.id,
+                    showState = record != null ||
+                        m.type == MessageSend.TYPE_OUTBOX ||
+                        m.type == MessageSend.TYPE_QUEUED ||
+                        m.type == MessageSend.TYPE_FAILED
+                )
+            }
+            val local = unmatched.map { record ->
+                ThreadBubble(
+                    key = "c" + record.clientId,
+                    body = record.body,
+                    date = record.date,
+                    mine = true,
+                    state = record.state,
+                    failure = record.failure,
+                    record = record,
+                    providerId = record.providerId,
+                    showState = true
+                )
+            }
+            (rows + local).sortedWith(
+                compareBy<ThreadBubble> { it.date }.thenBy { it.key }
+            )
+        }
+        if (loadGeneration.isCurrent(generation)) bubbles = loaded
+    }
+
+    LaunchedEffect(threadId, address) {
         model.markThreadRead(threadId)
+        // Poll while the thread is open: picks up sentIntent results and
+        // incoming messages; faster while something is still sending.
+        while (true) {
+            refresh()
+            delay(
+                if (currentBubbles.any { it.state == SendState.SENDING }) 1500 else 4000
+            )
+        }
+    }
+    LaunchedEffect(refreshTick) {
+        if (refreshTick > 0) refresh()
+    }
+
+    fun sendDraft() {
+        val text = draft.trim()
+        if (text.isEmpty() || sending) return
+        sending = true
+        val clientId = SmsSender.newClientId()
+        optimistic = optimistic + PendingMessage(
+            clientId = clientId,
+            threadId = threadId,
+            address = address,
+            body = text,
+            date = System.currentTimeMillis()
+        )
+        refreshTick++
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                SmsSender.sendTracked(context, threadId, address, text, clientId)
+            }
+            optimistic = optimistic.filter { it.clientId != clientId }
+            when (result) {
+                is SmsSender.Result.Accepted -> {
+                    status = null
+                    // Clear only after the send was accepted, and only if
+                    // the user has not typed something new meanwhile.
+                    if (MessageSend.shouldClearDraft(true) &&
+                        draft.trim() == text
+                    ) {
+                        draft = ""
+                        MessageDrafts.clear(context, threadId, address)
+                    }
+                    ActivityLogStore.record(
+                        context, ActivityLog.MESSAGE, title,
+                        subtitle = text.take(80),
+                        route = ActivityLog.ROUTE_THREAD,
+                        arg = threadId.toString(), number = address,
+                        threadId = threadId
+                    )
+                }
+                is SmsSender.Result.Rejected -> {
+                    // Draft stays exactly as typed; the failed bubble and
+                    // this banner both say why.
+                    status = context.getString(failureTextRes(result.failure))
+                }
+            }
+            sending = false
+            refreshTick++
+        }
+    }
+
+    fun retryBubble(bubble: ThreadBubble) {
+        if (sending) return
+        val record = bubble.record ?: PendingMessage(
+            clientId = "p" + bubble.providerId,
+            threadId = threadId,
+            address = address,
+            body = bubble.body,
+            date = bubble.date,
+            state = SendState.FAILED,
+            providerId = bubble.providerId
+        )
+        sending = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                SmsSender.retry(context, record)
+            }
+            status = when (result) {
+                is SmsSender.Result.Accepted -> null
+                is SmsSender.Result.Rejected ->
+                    context.getString(failureTextRes(result.failure))
+            }
+            sending = false
+            refreshTick++
+        }
+    }
+
+    fun editBubble(bubble: ThreadBubble) {
+        // Failed text goes back into the composer (and the persisted
+        // draft); the failed bubble/record is removed so it cannot be
+        // sent twice by accident.
+        draft = bubble.body
+        MessageDrafts.put(context, threadId, address, bubble.body)
+        status = null
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                bubble.record?.let { OutgoingMessages.remove(context, it.clientId) }
+                SmsRepo(context).deleteMessage(bubble.providerId)
+            }
+            refreshTick++
+        }
     }
 
     if (showColourPicker) {
@@ -1294,6 +1484,9 @@ fun ThreadScreen(
             .fillMaxSize()
             .imePadding()
     ) {
+        // Header: back + name only. Colour/Pin/Archive live in the
+        // overflow menu — as chips beside the title they were squeezed
+        // until "Archive" wrapped letter by letter.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1301,7 +1494,10 @@ fun ThreadScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
+                Icon(
+                    lephonoActionIcon("back"),
+                    contentDescription = stringResource(R.string.back)
+                )
             }
             if (meta.colorArgb != 0) {
                 Box(
@@ -1313,145 +1509,295 @@ fun ThreadScreen(
             }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                    if (com.lephono.bisto.data.BlocklistRepo.matches(
-                            address, model.blocked.collectAsState().value
-                        )
-                    ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (blocked) {
                         Spacer(Modifier.size(8.dp))
                         BlockedLabel()
                     }
                 }
                 Text(
-                    text = if (model.smsRoleHeld.collectAsState().value) {
-                        stringResource(R.string.sms_role_held)
-                    } else {
-                        stringResource(R.string.message_read_only)
-                    },
+                    text = stringResource(
+                        if (smsRoleHeld) R.string.sms_role_held
+                        else R.string.message_read_only
+                    ),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            FilterChip(
-                selected = meta.colorArgb != 0,
-                onClick = { showColourPicker = true },
-                label = { Text(stringResource(R.string.m18_conversation_colour)) }
-            )
-            Spacer(Modifier.size(6.dp))
-            FilterChip(
-                selected = meta.pinned,
-                onClick = {
-                    ConversationMeta.setPinned(context, threadId, !meta.pinned, address)
-                    metaTick++
-                },
-                label = { Text(stringResource(R.string.m18_pinned)) }
-            )
-            Spacer(Modifier.size(6.dp))
-            FilterChip(
-                selected = meta.archived,
-                onClick = {
-                    ConversationMeta.setArchived(context, threadId, !meta.archived, address)
-                    metaTick++
-                },
-                label = { Text(stringResource(R.string.m18_archive)) }
+            Box {
+                IconButton(onClick = { showOptions = true }) {
+                    Icon(
+                        lephonoActionIcon("more"),
+                        contentDescription = stringResource(
+                            R.string.msg_conversation_options
+                        )
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOptions,
+                    onDismissRequest = { showOptions = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (meta.colorArgb != 0) "✓ " else "") +
+                                    stringResource(R.string.m18_conversation_colour),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        onClick = {
+                            showOptions = false
+                            showColourPicker = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (meta.pinned) R.string.m18_unpin
+                                    else R.string.m18_pin
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        onClick = {
+                            ConversationMeta.setPinned(
+                                context, threadId, !meta.pinned, address
+                            )
+                            metaTick++
+                            showOptions = false
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (meta.archived) R.string.m18_unarchive
+                                    else R.string.m18_archive
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        onClick = {
+                            ConversationMeta.setArchived(
+                                context, threadId, !meta.archived, address
+                            )
+                            metaTick++
+                            showOptions = false
+                        }
+                    )
+                }
+            }
+        }
+
+        // Thread fills the space between header and composer; reverse
+        // layout anchors the newest message at the bottom instead of
+        // leaving a huge empty area under a top-aligned list.
+        if (bubbles.isEmpty()) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyState(
+                    title = stringResource(R.string.no_messages),
+                    body = stringResource(R.string.message_read_only)
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                reverseLayout = true,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 14.dp, vertical = 8.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(bubbles.asReversed(), key = { it.key }) { bubble ->
+                    MessageBubble(
+                        bubble = bubble,
+                        shape = shape,
+                        conversationColour = meta.colorArgb,
+                        defaultColour = defaultColour,
+                        actionsEnabled = !sending,
+                        onRetry = { retryBubble(bubble) },
+                        onEdit = { editBubble(bubble) }
+                    )
+                }
+            }
+        }
+
+        if (status != null) {
+            Text(
+                text = status ?: "",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
             )
         }
 
-        if (messages.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.no_messages),
-                body = stringResource(R.string.message_read_only)
+        // Composer is always composed and pinned below the thread (above
+        // the keyboard via imePadding and above the nav bar via the
+        // scaffold padding), including for an empty conversation.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    MessageDrafts.put(context, threadId, address, it)
+                },
+                modifier = Modifier.weight(1f),
+                placeholder = {
+                    Text(
+                        stringResource(R.string.write_message),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
+                maxLines = 4
             )
-        } else {
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            IconButton(
+                onClick = { sendDraft() },
+                enabled = draft.isNotBlank() && !sending
             ) {
-                for (m in messages) {
-                    val mine = m.type == 2
-                    val bg = when {
-                        mine && meta.colorArgb != 0 -> Color(meta.colorArgb)
-                        mine && defaultColour != 0 -> Color(defaultColour)
-                        mine -> MaterialTheme.colorScheme.primary
-                        meta.colorArgb != 0 -> Color(meta.colorArgb).copy(alpha = 0.18f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    val fg = if (mine) readableOn(bg)
-                    else MaterialTheme.colorScheme.onSurface
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .widthIn(max = 300.dp)
-                                .background(bg, bubbleShape(shape, mine))
-                                .padding(horizontal = 14.dp, vertical = 9.dp)
-                        ) {
-                            LinkifiedText(
-                                text = m.body,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = fg,
-                                linkColor = if (mine) fg
-                                else MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = Format.time(m.date),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fg.copy(alpha = 0.75f)
-                            )
-                        }
-                    }
-                }
+                Icon(
+                    lephonoActionIcon("send"),
+                    contentDescription = stringResource(R.string.send)
+                )
             }
+        }
+    }
+}
 
-            Row(
+/** One rendered bubble: a provider row and/or a tracked outgoing record. */
+private data class ThreadBubble(
+    val key: String,
+    val body: String,
+    val date: Long,
+    val mine: Boolean,
+    val state: SendState?,
+    val failure: SendFailure?,
+    val record: PendingMessage?,
+    val providerId: Long,
+    val showState: Boolean
+)
+
+private fun failureTextRes(failure: SendFailure?): Int = when (failure) {
+    SendFailure.NO_SERVICE -> R.string.msg_fail_no_service
+    SendFailure.RADIO_OFF -> R.string.msg_fail_radio_off
+    SendFailure.LIMIT_EXCEEDED -> R.string.msg_fail_limit
+    SendFailure.INVALID_DESTINATION -> R.string.msg_fail_invalid
+    SendFailure.PERMISSION -> R.string.msg_fail_permission
+    SendFailure.GENERIC, null -> R.string.msg_fail_generic
+}
+
+@Composable
+private fun MessageBubble(
+    bubble: ThreadBubble,
+    shape: ConversationMeta.BubbleShape,
+    conversationColour: Int,
+    defaultColour: Int,
+    actionsEnabled: Boolean,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val mine = bubble.mine
+    val failed = mine && bubble.state == SendState.FAILED
+    val bg = when {
+        failed -> MaterialTheme.colorScheme.errorContainer
+        mine && conversationColour != 0 -> Color(conversationColour)
+        mine && defaultColour != 0 -> Color(defaultColour)
+        mine -> MaterialTheme.colorScheme.primary
+        conversationColour != 0 -> Color(conversationColour).copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val fg = when {
+        failed -> MaterialTheme.colorScheme.onErrorContainer
+        mine -> readableOn(bg)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
+    ) {
+        Column(
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .widthIn(max = 300.dp)
+                    .background(bg, bubbleShape(shape, mine))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
-                androidx.compose.material3.OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.write_message)) },
-                    maxLines = 4
+                LinkifiedText(
+                    text = bubble.body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fg,
+                    linkColor = if (mine) fg else MaterialTheme.colorScheme.primary
                 )
-                IconButton(
-                    onClick = {
-                        val text = draft.trim()
-                        if (text.isNotEmpty()) {
-                            val ok = com.lephono.bisto.platform.SmsSender.send(context, address, text)
-                            status = if (ok) null else context.getString(R.string.send_failed)
-                            if (ok) {
-                                draft = ""
-                                ActivityLogStore.record(
-                                    context, ActivityLog.MESSAGE, title,
-                                    subtitle = text.take(80),
-                                    route = ActivityLog.ROUTE_THREAD,
-                                    arg = threadId.toString(), number = address,
-                                    threadId = threadId
-                                )
-                                scope.launch { messages = model.messages(threadId) }
-                            }
+                Text(
+                    text = Format.time(bubble.date),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (mine && bubble.showState && bubble.state != null) {
+                val stateText = when (bubble.state) {
+                    SendState.SENDING -> stringResource(R.string.msg_sending)
+                    SendState.SENT -> stringResource(R.string.msg_sent)
+                    SendState.FAILED -> stringResource(R.string.msg_not_sent) +
+                        " · " + stringResource(failureTextRes(bubble.failure))
+                }
+                Text(
+                    text = stateText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (failed) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                )
+                if (failed) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onRetry, enabled = actionsEnabled) {
+                            Text(
+                                stringResource(R.string.msg_retry),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        TextButton(onClick = onEdit, enabled = actionsEnabled) {
+                            Text(
+                                stringResource(R.string.msg_edit_failed),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
-                ) {
-                    Icon(lephonoActionIcon("send"), contentDescription = stringResource(R.string.send))
                 }
-            }
-            if (status != null) {
-                Text(
-                    text = status ?: "",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
             }
         }
     }

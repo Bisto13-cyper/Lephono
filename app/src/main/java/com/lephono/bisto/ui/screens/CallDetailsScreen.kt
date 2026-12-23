@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.CallRow
+import com.lephono.bisto.core.CallSim
 import com.lephono.bisto.core.NumberKnowledge
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.CallExtras
@@ -54,6 +55,8 @@ import com.lephono.bisto.data.RecentActivityLog
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.CallSimBadge
+import com.lephono.bisto.ui.rememberCallSimCandidates
 import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
@@ -135,9 +138,16 @@ fun CallDetailsScreen(
     val lastCall = remember(call.number) {
         runCatching { PostCall.lastCall(context) }.getOrNull()
     }
-    // SIM is only known for the most recent handled call, and only shown
-    // when that summary is this very call (same number, same session) —
-    // never borrowed from a later call to the same number.
+    // SIM from the call log itself (1.9.18): phone-account/subscription
+    // recorded for THIS call, mapped to the SIM identity (live or
+    // removed). Unresolved stays unavailable — never guessed.
+    val simCandidates = rememberCallSimCandidates()
+    val simResult = remember(call, simCandidates) {
+        CallSim.resolve(call.simRef, simCandidates)
+    }
+    // Fallback only: the post-call summary label, and only when that
+    // summary is this very call (same number, same session) — never
+    // borrowed from a later call to the same number.
     val simLabel = lastCall
         ?.takeIf {
             (Phones.normalize(it.number) == call.normalized ||
@@ -256,7 +266,14 @@ fun CallDetailsScreen(
                     size = 72
                 )
             } else {
-                Avatar(initials = displayName.take(2), colour = colour, size = 72)
+                Avatar(
+                    initials = name?.trim()?.split(Regex("\\s+"))
+                        ?.filter { it.isNotEmpty() }?.take(2)
+                        ?.joinToString("") { it.take(1) }
+                        ?.takeIf { it.isNotBlank() } ?: "#",
+                    colour = colour,
+                    size = 72
+                )
             }
             Spacer(Modifier.size(10.dp))
             Text(
@@ -292,8 +309,12 @@ fun CallDetailsScreen(
                     arabic
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.size(6.dp))
+            CallSimBadge(result = simResult)
         }
 
         // Actions: call / message / remind / block.
@@ -480,11 +501,38 @@ fun CallDetailsScreen(
                 arabic
             )
             DetailRow(stringResource(R.string.call_type), typeLabel, arabic)
-            DetailRow(
-                stringResource(R.string.sim_used),
-                simLabel ?: stringResource(R.string.call_unknown),
-                arabic
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.sim_used),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                CallSimBadge(result = simResult)
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = localizeDigits(
+                        when {
+                            simResult != null && !simResult.current ->
+                                simResult.label + " · " +
+                                    stringResource(R.string.sim_not_inserted)
+                            simResult != null -> simResult.label
+                            simLabel != null -> simLabel
+                            else -> stringResource(R.string.sim_unavailable)
+                        },
+                        arabic
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
             DetailRow(
                 stringResource(R.string.carrier),
                 knowledge.carrier.takeIf { it.isNotBlank() }

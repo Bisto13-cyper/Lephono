@@ -1297,4 +1297,21 @@
     <string name="settings_ussd_summary">أكواد USSD والسجل</string>
     <string name="settings_notif_summary">القنوات والفقاعات وشكل التنبيهات</string>
     <string name="settings_memory_summary">الملاحظات والتسجيلات والمظاهر والتخزين</string>
+    <string name="msg_sending">بيتبعت…</string>
+    <string name="msg_sent">اتّبعت</string>
+    <string name="msg_not_sent">ماتبعتش</string>
+    <string name="msg_retry">حاول تاني</string>
+    <string name="msg_edit_failed">عدّل</string>
+    <string name="msg_fail_no_service">مافيش خدمة. شوف الشبكة أو الشريحة وحاول تاني.</string>
+    <string name="msg_fail_radio_off">الشبكة مقفولة (وضع الطيارة؟). شغّلها وحاول تاني.</string>
+    <string name="msg_fail_limit">وصلت لحد الإرسال. استنى شوية وحاول تاني.</string>
+    <string name="msg_fail_invalid">الرقم أو الرسالة مش صح. عدّلها وحاول تاني.</string>
+    <string name="msg_fail_permission">مش مسموح. Lephono محتاج إذن الرسايل / دور تطبيق الرسايل.</string>
+    <string name="msg_fail_generic">الشبكة مارضيتش تبعتها. حاول تاني.</string>
+    <string name="msg_conversation_options">خيارات المحادثة</string>
+    <string name="sim_unknown_short">شريحة ؟</string>
+    <string name="sim_unavailable">غير مسجلة للمكالمة دي</string>
+    <string name="sim_not_inserted">غير مركبة حاليًا</string>
+    <string name="copied_value">تم النسخ</string>
+    <string name="tap_to_copy">اضغط للنسخ</string>
 </resources>

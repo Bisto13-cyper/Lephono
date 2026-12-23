@@ -32,11 +32,27 @@ data class Contact(
     val primary: PhoneRow? get() = numbers.firstOrNull()
     val initials: String
         get() {
-            val parts = name.trim().split(" ").filter { it.isNotEmpty() }
+            // First code point per part, never half a surrogate pair or
+            // a lone combining mark split from its base letter.
+            fun firstGlyph(part: String): String {
+                val trimmed = part.trimStart { !it.isLetterOrDigit() }
+                if (trimmed.isEmpty()) return ""
+                val end = Character.offsetByCodePoints(trimmed, 0, 1)
+                var stop = end
+                while (stop < trimmed.length &&
+                    Character.getType(trimmed.codePointAt(stop)) ==
+                    Character.NON_SPACING_MARK.toInt()
+                ) {
+                    stop = Character.offsetByCodePoints(trimmed, stop, 1)
+                }
+                return trimmed.substring(0, stop)
+            }
+            val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val glyphs = parts.map(::firstGlyph).filter { it.isNotEmpty() }
             return when {
-                parts.isEmpty() -> "#"
-                parts.size == 1 -> parts[0].take(1)
-                else -> parts[0].take(1) + parts[1].take(1)
+                glyphs.isEmpty() -> "#"
+                glyphs.size == 1 -> glyphs[0]
+                else -> glyphs[0] + glyphs[1]
             }
         }
 }
@@ -114,7 +130,14 @@ data class CallRow(
     val duration: Long,
     val type: Int,
     val isNew: Boolean,
-    val normalized: String
+    val normalized: String,
+    /**
+     * Which SIM the call log recorded for this call (1.9.18): phone
+     * account id/component, subscription/slot when the provider exposes
+     * them. Empty when the log recorded nothing — the UI then says the
+     * SIM is unavailable instead of guessing. See core.CallSim.
+     */
+    val simRef: CallSimRef = CallSimRef()
 )
 
 data class SmsThread(

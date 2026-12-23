@@ -1,5 +1,6 @@
 package com.lephono.bisto.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.provider.Telephony
 import com.lephono.bisto.core.SmsMessage
@@ -77,6 +78,77 @@ class SmsRepo(private val context: Context) {
             return emptyList()
         }
         return if (out.size > limit) out.subList(out.size - limit, out.size) else out
+    }
+
+    /**
+     * Write an outgoing message into the Telephony provider (1.9.18).
+     * SmsManager alone never stores anything: while Lephono holds the SMS
+     * role the platform does not write sent messages either, so without
+     * this insert a sent text vanished on the next thread refresh.
+     * Returns the provider row id, or -1 when the write was refused
+     * (not the default SMS app) — callers keep a local record then.
+     * [type] is a Telephony.Sms.MESSAGE_TYPE_* (OUTBOX while sending).
+     */
+    fun insertOutgoing(address: String, body: String, date: Long, type: Int): Long {
+        val values = ContentValues().apply {
+            put(Telephony.Sms.ADDRESS, address)
+            put(Telephony.Sms.BODY, body)
+            put(Telephony.Sms.DATE, date)
+            put(Telephony.Sms.READ, 1)
+            put(Telephony.Sms.SEEN, 1)
+            put(Telephony.Sms.TYPE, type)
+            put(
+                Telephony.Sms.STATUS,
+                if (type == Telephony.Sms.MESSAGE_TYPE_FAILED) {
+                    Telephony.Sms.STATUS_FAILED
+                } else {
+                    Telephony.Sms.STATUS_PENDING
+                }
+            )
+        }
+        return try {
+            val uri = context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+            uri?.lastPathSegment?.toLongOrNull() ?: -1L
+        } catch (t: Throwable) {
+            -1L
+        }
+    }
+
+    /** Move an outgoing row between OUTBOX / SENT / FAILED. Best effort. */
+    fun updateOutgoingType(providerId: Long, type: Int, date: Long? = null) {
+        if (providerId <= 0) return
+        val values = ContentValues().apply {
+            put(Telephony.Sms.TYPE, type)
+            put(
+                Telephony.Sms.STATUS,
+                when (type) {
+                    Telephony.Sms.MESSAGE_TYPE_SENT -> Telephony.Sms.STATUS_COMPLETE
+                    Telephony.Sms.MESSAGE_TYPE_FAILED -> Telephony.Sms.STATUS_FAILED
+                    else -> Telephony.Sms.STATUS_PENDING
+                }
+            )
+            if (date != null) put(Telephony.Sms.DATE, date)
+        }
+        try {
+            context.contentResolver.update(
+                Telephony.Sms.CONTENT_URI, values,
+                "${Telephony.Sms._ID} = ?", arrayOf(providerId.toString())
+            )
+        } catch (t: Throwable) {
+            // Not the default SMS app: the local record still carries state.
+        }
+    }
+
+    /** Remove an outgoing row (failed bubble edited back into the composer). */
+    fun deleteMessage(providerId: Long) {
+        if (providerId <= 0) return
+        try {
+            context.contentResolver.delete(
+                Telephony.Sms.CONTENT_URI,
+                "${Telephony.Sms._ID} = ?", arrayOf(providerId.toString())
+            )
+        } catch (t: Throwable) {
+        }
     }
 
     /** Which field a smart search looks at. ALL = body or address. */
