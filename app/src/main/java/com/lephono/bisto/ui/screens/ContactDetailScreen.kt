@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,6 +87,7 @@ import com.lephono.bisto.ui.ContactQrDialog
 import com.lephono.bisto.ui.DiscardChangesDialog
 import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
 import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.LinkifiedText
 import com.lephono.bisto.ui.ReminderPickerDialog
 import com.lephono.bisto.ui.groupSourceLabel
@@ -202,6 +204,7 @@ private fun ContactDetailContent(
     var extras by remember(contact.id) {
         mutableStateOf(ContactExtras.Extras(null, emptyList()))
     }
+    var historyExpanded by rememberSaveable { mutableStateOf(true) }
     var history by remember(contact.id) {
         mutableStateOf<List<ContactExtras.HistoryItem>>(emptyList())
     }
@@ -1328,12 +1331,12 @@ private fun ContactDetailContent(
             }
             if (history.isNotEmpty()) {
                 SectionCard {
-                    Text(
-                        stringResource(R.string.c18_history),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    HistoryToggleHeader(
+                        title = stringResource(R.string.c18_history),
+                        expanded = historyExpanded,
+                        onToggle = { historyExpanded = !historyExpanded }
                     )
-                    history.take(60).forEach { item ->
+                    if (historyExpanded) history.take(60).forEach { item ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -2104,12 +2107,14 @@ private fun ContactDetailContent(
         }
 
         SectionCard {
-            Text(
-                stringResource(R.string.c18_history),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            HistoryToggleHeader(
+                title = stringResource(R.string.c18_history),
+                expanded = historyExpanded,
+                onToggle = { historyExpanded = !historyExpanded }
             )
-            if (history.isEmpty()) {
+            if (!historyExpanded) {
+                // Closed by one click.
+            } else if (history.isEmpty()) {
                 Text(
                     stringResource(R.string.c18_no_history),
                     style = MaterialTheme.typography.bodySmall,
@@ -2117,7 +2122,7 @@ private fun ContactDetailContent(
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
             }
-            history.take(60).forEach { item ->
+            if (historyExpanded) history.take(60).forEach { item ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

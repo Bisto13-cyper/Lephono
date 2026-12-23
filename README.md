@@ -7,6 +7,20 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.18-debug
+
+Hidden groups no longer appear in Contacts > Groups at all (manage
+them only in Settings > Show or hide groups). Every history list
+(Phone History, Recent calls, Recent Activities, USSD history in
+Settings/Diagnostics, contact interaction history) has a one-click
+toggle header to close/open the list. The Phone number entry stays
+focused so its blinking cursor is visible while writing. Settings >
+Reminders can now add a reminder (title, day/time, quick minutes),
+not just list them. A USSD code that fails inside Lephono goes
+straight to the system dialer silently, with no explanatory note.
+Settings scroll is per-screen: each category/item keeps its own
+position, Back still returns exactly where you were.
+
 ## 1.9.17-debug
 
 Settings is now tap rows only, at every level: main Settings shows

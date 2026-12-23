@@ -110,6 +110,8 @@ import com.lephono.bisto.ui.CallScreenBackground
 import com.lephono.bisto.ui.IncomingStylePreview
 import com.lephono.bisto.ui.Accents
 import com.lephono.bisto.ui.GroupSourceBadge
+import com.lephono.bisto.ui.HistoryToggleHeader
+import com.lephono.bisto.ui.ReminderPickerDialog
 import com.lephono.bisto.ui.RemindersListDialog
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.core.TagDefs
@@ -142,8 +144,10 @@ fun SettingsScreen(
     onCategoryChange: (String?) -> Unit = {},
     onManagerChange: (String?) -> Unit = {},
     mainScroll: ScrollState = rememberScrollState(),
-    categoryScroll: ScrollState = rememberScrollState(),
-    managerScroll: ScrollState = rememberScrollState()
+    // 1.9.18: per-screen scroll - each category/item keeps its own
+    // position; opening a different one starts at its own place.
+    categoryScrolls: MutableMap<String, ScrollState> = remember { mutableMapOf() },
+    managerScrolls: MutableMap<String, ScrollState> = remember { mutableMapOf() }
 ) {
     val settings = model.settings.collectAsState().value
 
@@ -170,7 +174,7 @@ fun SettingsScreen(
             onRequestScreeningRole = onRequestScreeningRole,
             onOpenBlocked = onOpenBlocked,
             onOpenManager = { setManager(it) },
-            scrollState = managerScroll,
+            scrollState = managerScrolls.getOrPut(manager ?: "") { ScrollState(0) },
             onBack = { setManager(null) }
         )
         return
@@ -180,7 +184,7 @@ fun SettingsScreen(
             category = category ?: "",
             model = model,
             onOpenManager = { setManager(it) },
-            scrollState = categoryScroll,
+            scrollState = categoryScrolls.getOrPut(category ?: "") { ScrollState(0) },
             onBack = { setCategory(null) }
         )
         return
@@ -1545,6 +1549,8 @@ SectionCard {
 private fun RemindersManager(model: AppModel) {
     val context = LocalContext.current
     var showReminders by remember { mutableStateOf(false) }
+    var addingReminder by remember { mutableStateOf(false) }
+    var reminderStatus by remember { mutableStateOf<String?>(null) }
 SectionCard {
     Text(
         stringResource(R.string.l19_reminders),
@@ -1557,9 +1563,48 @@ SectionCard {
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(Modifier.size(8.dp))
+    Button(onClick = { addingReminder = true }) {
+        Text(stringResource(R.string.c18_add_reminder))
+    }
+    Spacer(Modifier.size(8.dp))
     Button(onClick = { showReminders = true }) {
         Text(stringResource(R.string.l19_reminders))
     }
+    if (reminderStatus != null) {
+        Spacer(Modifier.size(8.dp))
+        Text(
+            reminderStatus ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+if (addingReminder) {
+    ReminderPickerDialog(
+        title = stringResource(R.string.c18_add_reminder),
+        initialTitle = "",
+        quickMinutes = listOf(5, 15, 30, 60, 120),
+        onDismiss = { addingReminder = false },
+        onConfirm = { title, triggerAt ->
+            val name = title.ifBlank {
+                context.getString(R.string.l19_reminders)
+            }
+            val code = ("settings-reminder" + triggerAt + name).hashCode()
+            val ok = com.lephono.bisto.data.CallReminders.schedule(
+                context, "", name, name, triggerAt, code
+            )
+            if (ok) {
+                com.lephono.bisto.data.RecentActivityLog.recordReminder(
+                    context, "", name, triggerAt,
+                    requestCode = code, body = name
+                )
+            }
+            reminderStatus = context.getString(
+                if (ok) R.string.reminder_set else R.string.reminder_failed
+            )
+            addingReminder = false
+        }
+    )
 }
 if (showReminders) {
     val contactsNow = model.contacts.collectAsState().value
@@ -2976,6 +3021,7 @@ private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
 private fun UssdManager() {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
+    var historyExpanded by remember { mutableStateOf(true) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { tick++ }
@@ -3013,11 +3059,14 @@ private fun UssdManager() {
         ManagerBody(R.string.b6_ussd_limit_dual_sim)
         ManagerBody(R.string.b6_ussd_failure_meanings)
         Spacer(Modifier.size(6.dp))
-        Text(
-            stringResource(R.string.ussd_history),
-            style = MaterialTheme.typography.bodyMedium
+        HistoryToggleHeader(
+            title = stringResource(R.string.ussd_history),
+            expanded = historyExpanded,
+            onToggle = { historyExpanded = !historyExpanded }
         )
-        if (history.isEmpty()) {
+        if (!historyExpanded) {
+            // Closed by one click.
+        } else if (history.isEmpty()) {
             ManagerBody(R.string.ussd_history_empty)
         } else {
             history.take(20).forEach { entry ->
@@ -4440,6 +4489,7 @@ private fun DiagnosticsManager() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tick by remember { mutableStateOf(0) }
+    var historyExpanded by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf<String?>(null) }
     val role = remember(tick) { Role.diagnose(context) }
     val screeningLog = remember(tick) { ScreeningPrefs.log(context) }
@@ -4512,11 +4562,14 @@ private fun DiagnosticsManager() {
             }
         }
         Spacer(Modifier.size(12.dp))
-        Text(
-            stringResource(R.string.ussd_history),
-            style = MaterialTheme.typography.bodyMedium
+        HistoryToggleHeader(
+            title = stringResource(R.string.ussd_history),
+            expanded = historyExpanded,
+            onToggle = { historyExpanded = !historyExpanded }
         )
-        if (ussdHistory.isEmpty()) {
+        if (!historyExpanded) {
+            // Closed by one click.
+        } else if (ussdHistory.isEmpty()) {
             ManagerBody(R.string.ussd_history_empty)
         } else {
             ussdHistory.take(20).forEach { entry ->

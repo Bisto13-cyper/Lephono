@@ -676,56 +676,6 @@ fun ContactsScreen(
                         )
                     }
                 }
-                // Hidden groups stay reachable here so they can be shown
-                // again from their group settings.
-                val hiddenGroups = (myGroups + systemGroups)
-                    .filter { it.hideKey in hiddenGroupKeys }
-                if (hiddenGroups.isNotEmpty()) {
-                    Text(
-                        stringResource(R.string.v1914_hidden_groups),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(
-                            start = 20.dp, top = 8.dp, bottom = 4.dp
-                        )
-                    )
-                    Column(
-                        Modifier.heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                    hiddenGroups.forEach { g ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable { startEditingGroup(g) }
-                                .padding(horizontal = 20.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    g.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    stringResource(R.string.b3_group_hidden),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { startEditingGroup(g) }) {
-                                Icon(
-                                    lephonoActionIcon("edit"),
-                                    contentDescription = stringResource(
-                                        R.string.v1914_group_settings
-                                    )
-                                )
-                            }
-                        }
-                    }
-                    }
-                }
                 }
             } else {
                 OutlinedTextField(

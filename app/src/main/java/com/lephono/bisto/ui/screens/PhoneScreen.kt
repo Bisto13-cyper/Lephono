@@ -80,6 +80,7 @@ import com.lephono.bisto.data.UssdHistoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.toArabicDigits
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Ussd
@@ -177,14 +178,13 @@ fun PhoneScreen(
                 // (invalid / permission / no telephony / SIM inactive / no
                 // service / carrier rejection / platform restriction / …).
                 val diagnosis = Ussd.diagnosisOf(result)
+                // 1.9.18: any in-Lephono failure goes straight to the
+                // system dialer, silently - no explanatory note/dialog.
                 ussdDialog = when {
                     result is Ussd.Result.Response && diagnosis == null ->
                         UssdDialog.Response(originalCode, result.text)
-                    result is Ussd.Result.HandedOff -> UssdDialog.Failed(
-                        originalCode,
-                        context.getString(R.string.ussd_opened_system),
-                        handedOff = true
-                    )
+                    result is Ussd.Result.HandedOff -> null
+                    Ussd.openInSystemDialer(context, originalCode, subId) -> null
                     diagnosis != null -> UssdDialog.Failed(
                         originalCode,
                         ussdProblemMessage(context, diagnosis),
@@ -214,6 +214,8 @@ fun PhoneScreen(
         if (code != null) {
             if (granted) {
                 runUssd(code, code, isReply = false)
+            } else if (Ussd.openInSystemDialer(context, code, effectiveSubId)) {
+                ussdDialog = null
             } else {
                 ussdDialog = UssdDialog.Failed(
                     code,
@@ -633,6 +635,11 @@ fun PhoneScreen(
         val entryFocus = remember {
             androidx.compose.ui.focus.FocusRequester()
         }
+        // 1.9.18: keep the entry focused so the blinking cursor is
+        // always visible while writing (read-only, so no IME opens).
+        LaunchedEffect(Unit) {
+            try { entryFocus.requestFocus() } catch (t: Throwable) { }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -974,6 +981,9 @@ private fun PhoneHistoryDialog(
 ) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
+    var historyExpanded by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
     val calls = model.calls.collectAsState().value
     val blocked = model.blocked.collectAsState().value
     val ussd = remember(tick) { UssdHistoryStore.all(context) }
@@ -987,7 +997,15 @@ private fun PhoneHistoryDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.phone_history)) },
         text = {
-            if (entries.isEmpty()) {
+            Column {
+            HistoryToggleHeader(
+                title = stringResource(R.string.phone_history),
+                expanded = historyExpanded,
+                onToggle = { historyExpanded = !historyExpanded }
+            )
+            if (!historyExpanded) {
+                // Closed by one click on the header.
+            } else if (entries.isEmpty()) {
                 Text(stringResource(R.string.phone_history_empty))
             } else {
                 Column(
@@ -1052,6 +1070,7 @@ private fun PhoneHistoryDialog(
                         }
                     }
                 }
+            }
             }
         },
         confirmButton = {

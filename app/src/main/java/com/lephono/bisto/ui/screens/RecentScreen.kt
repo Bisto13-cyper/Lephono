@@ -72,6 +72,7 @@ import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.LinkifiedText
@@ -105,6 +106,8 @@ fun RecentScreen(
     var filter by rememberSaveable { mutableStateOf(0) }
     // Recent has two tabs: Calls (the call log) and Activities (app-wide).
     var activitiesTab by rememberSaveable { mutableStateOf(false) }
+    var callsHistoryExpanded by rememberSaveable { mutableStateOf(true) }
+    var activitiesHistoryExpanded by rememberSaveable { mutableStateOf(true) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var message by remember { mutableStateOf<String?>(null) }
     var showActions by remember { mutableStateOf(false) }
@@ -357,7 +360,19 @@ fun RecentScreen(
                     onSelect = { activitiesTab = it }
                 )
             }
-            if (activities.isEmpty()) {
+            item {
+                HistoryToggleHeader(
+                    title = stringResource(R.string.activities_tab),
+                    expanded = activitiesHistoryExpanded,
+                    onToggle = {
+                        activitiesHistoryExpanded = !activitiesHistoryExpanded
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            if (!activitiesHistoryExpanded) {
+                // Closed by one click.
+            } else if (activities.isEmpty()) {
                 item {
                     Text(
                         stringResource(R.string.activities_empty),
@@ -367,7 +382,7 @@ fun RecentScreen(
                     )
                 }
             }
-            items(activities, key = { it.id + "|" + it.timeMillis }) { entry ->
+            if (activitiesHistoryExpanded) items(activities, key = { it.id + "|" + it.timeMillis }) { entry ->
                 ActivityRow(
                     entry = entry,
                     arabic = arabic,
@@ -563,7 +578,17 @@ fun RecentScreen(
             }
         }
 
-        if (filtered.isEmpty()) {
+        item {
+            HistoryToggleHeader(
+                title = stringResource(R.string.phone_history),
+                expanded = callsHistoryExpanded,
+                onToggle = { callsHistoryExpanded = !callsHistoryExpanded },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+        if (!callsHistoryExpanded) {
+            // Closed by one click.
+        } else if (filtered.isEmpty()) {
             item {
                 Text(
                     stringResource(R.string.no_calls_body),
@@ -574,7 +599,7 @@ fun RecentScreen(
             }
         }
 
-        itemsIndexed(withDays, key = { _, item -> item.first.key }) { index, item ->
+        if (callsHistoryExpanded) itemsIndexed(withDays, key = { _, item -> item.first.key }) { index, item ->
             val group = item.first
             val call = group.latest
             val day = item.second

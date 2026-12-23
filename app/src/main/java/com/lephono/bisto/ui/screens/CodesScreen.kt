@@ -159,8 +159,12 @@ private fun CodesList(model: AppModel) {
             when {
                 result is Ussd.Result.Response && diagnosis == null ->
                     status = result.text
-                result is Ussd.Result.HandedOff ->
-                    status = context.getString(R.string.ussd_opened_system)
+                // 1.9.18: failure -> system dialer silently, no note.
+                result is Ussd.Result.HandedOff -> status = null
+                Ussd.openInSystemDialer(context, normalized, subId) -> {
+                    status = null
+                    failedCode = null
+                }
                 diagnosis != null -> {
                     status = ussdProblemMessage(context, diagnosis)
                     failedCode = if (diagnosis.canOpenSystemDialer) {

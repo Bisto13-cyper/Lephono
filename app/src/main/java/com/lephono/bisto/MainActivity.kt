@@ -216,12 +216,13 @@ private fun AppRoot(
     val settingsMainScroll = rememberSaveable(
         saver = androidx.compose.foundation.ScrollState.Saver
     ) { androidx.compose.foundation.ScrollState(0) }
-    val settingsCategoryScroll = rememberSaveable(
-        saver = androidx.compose.foundation.ScrollState.Saver
-    ) { androidx.compose.foundation.ScrollState(0) }
-    val settingsManagerScroll = rememberSaveable(
-        saver = androidx.compose.foundation.ScrollState.Saver
-    ) { androidx.compose.foundation.ScrollState(0) }
+    // 1.9.18: one scroll position per Settings category/item screen.
+    val settingsCategoryScrolls = remember {
+        mutableMapOf<String, androidx.compose.foundation.ScrollState>()
+    }
+    val settingsManagerScrolls = remember {
+        mutableMapOf<String, androidx.compose.foundation.ScrollState>()
+    }
     var contactsGroups by rememberSaveable { mutableStateOf(false) }
     var messagesGroups by rememberSaveable { mutableStateOf(false) }
     var permsTick by remember { mutableStateOf(0) }
@@ -614,8 +615,8 @@ private fun AppRoot(
                     onCategoryChange = { settingsCategory = it },
                     onManagerChange = { settingsManager = it },
                     mainScroll = settingsMainScroll,
-                    categoryScroll = settingsCategoryScroll,
-                    managerScroll = settingsManagerScroll,
+                    categoryScrolls = settingsCategoryScrolls,
+                    managerScrolls = settingsManagerScrolls,
                     onBack = {
                         // Header back mirrors system Back: walk the stack.
                         when {
