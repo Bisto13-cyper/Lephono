@@ -7,6 +7,29 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.17-debug
+
+Settings is now tap rows only, at every level: main Settings shows
+category rows (App / Contacts / Phone / Messages / Recent / Notes)
+plus About as a distinct final row; tapping a category shows its item
+rows (title + summary + chevron); tapping an item opens that item's
+own sub-screen with its controls. Nothing expands inline in Settings
+any more — no toggles, sliders, buttons, lists or long text outside a
+sub-screen. This includes "Show or hide groups" (full group list,
+per-group switches, Select all / Hide Selected / Show Selected) and
+Import/Export (VCF actions, Drive picker notes, duplicate dialog),
+plus language/digits, contacts display, reminders, phone/SMS roles,
+gestures, recording, post-call, call screen, screening, message
+groups, blocked, recent and notes options, each in its own screen.
+Back walks item -> category -> main Settings and never exits the app
+from a sub-screen; the navigation stack and scroll positions are
+hoisted in MainActivity (rememberSaveable), so returning from a
+sub-screen lands exactly where you left, even if Settings was
+disposed meanwhile. Opening Settings from a tab starts in that
+tab's category. Behaviour and stored data are
+unchanged. (1.9.16-debug was the compile fix for the 1.9.15 change
+request.)
+
 ## 1.9.15-debug
 
 Post-delivery change request (18 items): Blocked label + Blocked tab in

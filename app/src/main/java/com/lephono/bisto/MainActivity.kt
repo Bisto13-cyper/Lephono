@@ -208,6 +208,20 @@ private fun AppRoot(
     // on the settings screen instead of dropping to the Phone tab.
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
+    // 1.9.17: Settings navigation stack + scroll live here, not in the
+    // Settings composable, so entering a sub-screen and coming Back
+    // returns to Settings exactly as left and never exits the app.
+    var settingsCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsManager by rememberSaveable { mutableStateOf<String?>(null) }
+    val settingsMainScroll = rememberSaveable(
+        saver = androidx.compose.foundation.ScrollState.Saver
+    ) { androidx.compose.foundation.ScrollState(0) }
+    val settingsCategoryScroll = rememberSaveable(
+        saver = androidx.compose.foundation.ScrollState.Saver
+    ) { androidx.compose.foundation.ScrollState(0) }
+    val settingsManagerScroll = rememberSaveable(
+        saver = androidx.compose.foundation.ScrollState.Saver
+    ) { androidx.compose.foundation.ScrollState(0) }
     var contactsGroups by rememberSaveable { mutableStateOf(false) }
     var messagesGroups by rememberSaveable { mutableStateOf(false) }
     var permsTick by remember { mutableStateOf(0) }
@@ -412,7 +426,22 @@ private fun AppRoot(
             openContact != null -> openContact = null
             openThread != null -> openThread = null
             showCodes -> showCodes = false
-            showSettings -> showSettings = false
+            // Back inside Settings walks its stack first; only the main
+            // Settings list closes Settings. Never exits the app.
+            showSettings -> {
+                val (stack, result) = com.lephono.bisto.core.SettingsNav.back(
+                    com.lephono.bisto.core.SettingsNav.Stack(
+                        settingsCategory, settingsManager
+                    )
+                )
+                settingsCategory = stack.category
+                settingsManager = stack.manager
+                if (result ==
+                    com.lephono.bisto.core.SettingsNav.BackResult.CLOSE_SETTINGS
+                ) {
+                    showSettings = false
+                }
+            }
         }
     }
 
@@ -546,10 +575,20 @@ private fun AppRoot(
                 showSettings -> Box(
                     Modifier.fillMaxSize().settingsEdgeSwipe(
                         onSwipe = { delta ->
-                            val next = Tab.values().getOrNull(tab.ordinal + delta)
-                            if (next != null) {
-                                showSettings = false
-                                goToTab(next, animate = false)
+                            // Inside a sub-screen/category, edge swipe
+                            // walks the Settings stack back instead of
+                            // leaving Settings entirely.
+                            when {
+                                settingsManager != null -> settingsManager = null
+                                settingsCategory != null -> settingsCategory = null
+                                else -> {
+                                    val next = Tab.values()
+                                        .getOrNull(tab.ordinal + delta)
+                                    if (next != null) {
+                                        showSettings = false
+                                        goToTab(next, animate = false)
+                                    }
+                                }
                             }
                         }
                     )
@@ -570,7 +609,21 @@ private fun AppRoot(
                         else Role.openDefaultApps(context)
                     },
                     onOpenBlocked = { showBlocked = true },
-                    onBack = { showSettings = false }
+                    category = settingsCategory,
+                    manager = settingsManager,
+                    onCategoryChange = { settingsCategory = it },
+                    onManagerChange = { settingsManager = it },
+                    mainScroll = settingsMainScroll,
+                    categoryScroll = settingsCategoryScroll,
+                    managerScroll = settingsManagerScroll,
+                    onBack = {
+                        // Header back mirrors system Back: walk the stack.
+                        when {
+                            settingsManager != null -> settingsManager = null
+                            settingsCategory != null -> settingsCategory = null
+                            else -> showSettings = false
+                        }
+                    }
                 ) }
 
                 else -> Column(Modifier.fillMaxSize()) {
@@ -599,6 +652,10 @@ private fun AppRoot(
                                 tab == Tab.Messages && messagesGroups -> "messages_groups"
                                 else -> tab.key
                             }
+                            settingsCategory =
+                                com.lephono.bisto.core.SettingsNav
+                                    .initialCategory(settingsSection)
+                            settingsManager = null
                             showSettings = true
                         }) {
                             Icon(

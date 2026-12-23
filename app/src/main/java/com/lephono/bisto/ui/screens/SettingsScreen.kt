@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -132,89 +133,33 @@ fun SettingsScreen(
     onRequestSmsRole: () -> Unit,
     onBack: () -> Unit,
     onRequestScreeningRole: () -> Unit = {},
-    onOpenBlocked: () -> Unit = {}
+    onOpenBlocked: () -> Unit = {},
+    // 1.9.17: navigation stack + scroll hoisted to MainActivity so Back
+    // from a sub-screen returns to Settings exactly as left (category,
+    // item, scroll), even if this composable was disposed meanwhile.
+    category: String? = null,
+    manager: String? = null,
+    onCategoryChange: (String?) -> Unit = {},
+    onManagerChange: (String?) -> Unit = {},
+    mainScroll: ScrollState = rememberScrollState(),
+    categoryScroll: ScrollState = rememberScrollState(),
+    managerScroll: ScrollState = rememberScrollState()
 ) {
     val settings = model.settings.collectAsState().value
-    val roleHeld = model.roleHeld.collectAsState().value
-    val roleAvailable = model.roleAvailable.collectAsState().value
-    val smsHeld = model.smsRoleHeld.collectAsState().value
-    val smsAvailable = model.smsRoleAvailable.collectAsState().value
 
     fun set(block: (Settings) -> Settings) = model.updateSettings(block)
 
-    val context = LocalContext.current
-    var showDiag by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf<String?>(null) }
-
-    // Batch 3 (spec §5): picking a file never writes anything. The file is
-    // parsed first; invalid/unsupported files fail with a clear message,
-    // valid ones wait in [pendingImport] for the confirmation dialog where
-    // the user chooses how duplicates are handled.
-    var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val parsed = withContext(Dispatchers.IO) {
-                        val text = context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader()?.use { it.readText() } ?: ""
-                        VCard.parse(text)
-                    }
-                    if (parsed.isEmpty()) {
-                        status = context.getString(R.string.b3_import_invalid)
-                        pendingImport = null
-                    } else {
-                        status = null
-                        pendingImport = parsed
-                    }
-                } catch (t: Throwable) {
-                    status = context.getString(R.string.b3_import_invalid)
-                    pendingImport = null
-                }
-            }
-        }
-    }
-
-    // 1.9 Settings > Contacts data: export every contact to one .vcf.
-    // (The import entry in the Backup card and in Contacts stays as it was.)
-    val vcfExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/x-vcard")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val count = withContext(Dispatchers.IO) {
-                        val (text, total) = model.exportAllContactsText()
-                        if (total > 0) {
-                            context.contentResolver.openOutputStream(uri)?.use { out ->
-                                out.write(text.toByteArray(Charsets.UTF_8))
-                            } ?: throw IllegalStateException("no output stream")
-                        }
-                        total
-                    }
-                    status = if (count > 0) {
-                        context.getString(R.string.l19_export_vcf_done, count)
-                    } else {
-                        context.getString(R.string.l19_export_vcf_none)
-                    }
-                } catch (t: Throwable) {
-                    status = context.getString(R.string.backup_failed)
-                }
-            }
-        }
-    }
-    var showReminders by remember { mutableStateOf(false) }
-    var hiddenGroupsTick by remember { mutableStateOf(0) }
-    // Batch 3: multi-selected contact groups (hideKeys, comma-joined).
-    var selectedGroupKeysCsv by rememberSaveable { mutableStateOf("") }
-
-    // 1.8 managers: each opens as its own sub-screen inside Settings.
-    var manager by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = manager != null) { manager = null }
+    // 1.9.17 navigation: main Settings (category rows) -> category
+    // (item rows) -> item sub-screen (controls). The stack itself is
+    // hoisted (see parameters); Back is handled in MainActivity, which
+    // walks manager -> category -> close, so Back can never exit the
+    // app from a sub-screen. These handlers are a second line only.
+    fun setCategory(v: String?) = onCategoryChange(v)
+    fun setManager(v: String?) = onManagerChange(v)
+    BackHandler(enabled = manager != null) { setManager(null) }
+    BackHandler(enabled = manager == null && category != null) { setCategory(null) }
     if (manager != null) {
+
         ManagerScreen(
             manager = manager ?: "",
             model = model,
@@ -223,7 +168,20 @@ fun SettingsScreen(
             onRequestRole = onRequestRole,
             onRequestSmsRole = onRequestSmsRole,
             onRequestScreeningRole = onRequestScreeningRole,
-            onBack = { manager = null }
+            onOpenBlocked = onOpenBlocked,
+            onOpenManager = { setManager(it) },
+            scrollState = managerScroll,
+            onBack = { setManager(null) }
+        )
+        return
+    }
+    if (category != null) {
+        SettingsCategoryScreen(
+            category = category ?: "",
+            model = model,
+            onOpenManager = { setManager(it) },
+            scrollState = categoryScroll,
+            onBack = { setCategory(null) }
         )
         return
     }
@@ -231,7 +189,7 @@ fun SettingsScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(mainScroll)
     ) {
         Row(
             modifier = Modifier
@@ -245,1070 +203,195 @@ fun SettingsScreen(
             Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleMedium)
         }
 
-        // Batch 2: six expandable Settings groups (App/Contacts/Phone/
-        // Messages/Recent/Notes). Headers expand inline; several groups can
-        // stay open at once. The section Settings was opened from starts
-        // expanded; App is always reachable as its own group.
-        val initialGroup = when (section) {
-            "groups" -> "contacts"
-            "messages_groups" -> "messages"
-            "contacts", "phone", "messages", "recent", "notes" -> section
-            else -> "app"
-        }
-        var expandedCsv by rememberSaveable { mutableStateOf(initialGroup) }
-        val expanded = expandedCsv.split(",").filter { it.isNotEmpty() }.toSet()
-        fun toggleGroup(key: String) {
-            expandedCsv = if (key in expanded) {
-                (expanded - key).joinToString(",")
-            } else {
-                (expanded + key).joinToString(",")
-            }
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.settings_app,
-            expanded = "app" in expanded,
-            onToggle = { toggleGroup("app") }
-        )
-        if ("app" in expanded) {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_app),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.language), style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Language names are autonyms: each is written in its own language
-                    // in every locale, so they are deliberately not string resources.
-                    listOf(
-                        Settings.LANG_SYSTEM to stringResource(R.string.language_system),
-                        Settings.LANG_EN to "English",
-                        Settings.LANG_AR to "العربية",
-                        Settings.LANG_DE to "Deutsch"
-                    ).forEach { (key, label) ->
-                        FilterChip(
-                            selected = settings.language == key,
-                            onClick = {
-                                if (settings.language != key) {
-                                    set { it.copy(language = key) }
-                                    // Locale is applied in attachBaseContext, so the
-                                    // activity has to restart to pick the new one up.
-                                    (context as? android.app.Activity)?.recreate()
-                                }
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-                // Items 14/15: theme editing and backup options live only
-                // in their managers; these rows only navigate there.
-                ManagerNavRow(
-                    titleRes = R.string.s18_theme_title,
-                    subtitleRes = R.string.s18_theme_body
-                ) { manager = "theme" }
-                HorizontalDivider()
-                ManagerNavRow(
-                    titleRes = R.string.s18_backup_title,
-                    subtitleRes = R.string.s18_backup_body
-                ) { manager = "backup" }
-                Spacer(Modifier.size(10.dp))
-                Text(stringResource(R.string.digits), style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !settings.arabicDigits,
-                        onClick = { set { it.copy(arabicDigits = false) } },
-                        label = { Text(stringResource(R.string.digits_latin)) }
-                    )
-                    FilterChip(
-                        selected = settings.arabicDigits,
-                        onClick = { set { it.copy(arabicDigits = true) } },
-                        label = { Text(stringResource(R.string.digits_arabic)) }
-                    )
-                }
-            }
-
-            ManagerEntries(listOf("permissions", "defaults", "notifications", "storage", "memory", "icons", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
-
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.settings_contacts,
-            expanded = "contacts" in expanded,
-            onToggle = { toggleGroup("contacts") }
-        )
-        if ("contacts" in expanded) {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_contacts),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                SettingsRow(
-                    title = stringResource(R.string.show_groups),
-                    trailing = {
-                        Switch(
-                            checked = settings.showGroups,
-                            onCheckedChange = { v -> set { it.copy(showGroups = v) } }
-                        )
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.show_favourites),
-                    trailing = {
-                        Switch(
-                            checked = settings.favouritesFirst,
-                            onCheckedChange = { v -> set { it.copy(favouritesFirst = v) } }
-                        )
-                    }
-                )
-            }
-
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.settings_groups_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // Batch 3 (spec §4.1): contact-group visibility management.
-            // Per-group show/hide switch plus multi-select with
-            // Hide Selected / Show Selected. This affects contact-group
-            // presentation only; message groups are separate (Messages).
-            SectionCard {
-                Text(
-                    stringResource(R.string.l19_hide_groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.l19_hide_groups_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                val allGroups = model.myGroups.collectAsState().value +
-                    model.systemGroups.collectAsState().value
-                val hiddenKeys = remember(hiddenGroupsTick) {
-                    GroupPrefs.hiddenKeys(context)
-                }
-                val selectedGroupKeys = selectedGroupKeysCsv
-                    .split(",").filter { it.isNotEmpty() }.toSet()
-                    .intersect(allGroups.map { it.hideKey }.toSet())
-                if (allGroups.isEmpty()) {
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        stringResource(R.string.l19_no_groups),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        stringResource(
-                            R.string.b3_groups_visibility_summary,
-                            GroupVisibility.shownCount(
-                                allGroups.map { it.hideKey }, hiddenKeys
-                            ),
-                            GroupVisibility.hiddenCount(
-                                allGroups.map { it.hideKey }, hiddenKeys
-                            )
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TextButton(onClick = {
-                            selectedGroupKeysCsv =
-                                allGroups.joinToString(",") { it.hideKey }
-                        }) { Text(stringResource(R.string.b3_select_all)) }
-                        TextButton(
-                            enabled = selectedGroupKeys.isNotEmpty(),
-                            onClick = { selectedGroupKeysCsv = "" }
-                        ) { Text(stringResource(R.string.b3_clear_selection)) }
-                        if (selectedGroupKeys.isNotEmpty()) {
-                            Text(
-                                stringResource(
-                                    R.string.b3_selected_count,
-                                    selectedGroupKeys.size
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            enabled = GroupVisibility.selectedShown(
-                                selectedGroupKeys, hiddenKeys
-                            ) > 0,
-                            onClick = {
-                                GroupPrefs.setHiddenKeys(
-                                    context, selectedGroupKeys, true
-                                )
-                                hiddenGroupsTick++
-                            }
-                        ) { Text(stringResource(R.string.b3_hide_selected)) }
-                        Button(
-                            enabled = GroupVisibility.selectedHidden(
-                                selectedGroupKeys, hiddenKeys
-                            ) > 0,
-                            onClick = {
-                                GroupPrefs.setHiddenKeys(
-                                    context, selectedGroupKeys, false
-                                )
-                                hiddenGroupsTick++
-                            }
-                        ) { Text(stringResource(R.string.b3_show_selected)) }
-                    }
-                }
-                allGroups.forEach { group ->
-                    val shown = group.hideKey !in hiddenKeys
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = group.hideKey in selectedGroupKeys,
-                            onCheckedChange = {
-                                selectedGroupKeysCsv = GroupVisibility
-                                    .toggleSelection(selectedGroupKeys, group.hideKey)
-                                    .joinToString(",")
-                            }
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    group.title + " (" + group.count + ")",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                GroupSourceBadge(group)
-                            }
-                            Text(
-                                groupSavedWhere(group),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                stringResource(
-                                    if (shown) R.string.b3_group_shown
-                                    else R.string.b3_group_hidden
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (shown) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                }
-                            )
-                        }
-                        Switch(
-                            checked = shown,
-                            onCheckedChange = { show ->
-                                GroupPrefs.setHidden(context, group, !show)
-                                hiddenGroupsTick++
-                            }
-                        )
-                    }
-                }
-            }
-
-            // 1.9: reminders list (edit / snooze / delete).
-            SectionCard {
-                Text(
-                    stringResource(R.string.l19_reminders),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.l19_reminders_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = { showReminders = true }) {
-                    Text(stringResource(R.string.l19_reminders))
-                }
-            }
-            if (showReminders) {
-                val contactsNow = model.contacts.collectAsState().value
-                RemindersListDialog(
-                    nameForLookup = { key ->
-                        contactsNow.firstOrNull { it.lookupKey == key }?.name
-                    },
-                    onDismiss = { showReminders = false }
-                )
-            }
-
-            ManagerEntries(listOf("tags"), showHeader = false) { manager = it }
-
-            // Batch 3 (spec §5): Import/Export is the last area in Contacts
-            // settings. VCF/vCard via the system picker; Google Drive is
-            // chosen inside that same picker (Lephono has no INTERNET
-            // permission and no direct Drive access — the picker text below
-            // says so). Import parses first and asks before writing.
-            SectionCard {
-                Text(
-                    stringResource(R.string.b3_import_export),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.b3_import_export_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
-                    Text(stringResource(R.string.b3_export_contacts))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = {
-                    importLauncher.launch(
-                        arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
-                    )
-                }) {
-                    Text(stringResource(R.string.b3_import_contacts))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
-                    Text(stringResource(R.string.b3_export_drive))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = {
-                    importLauncher.launch(
-                        arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
-                    )
-                }) {
-                    Text(stringResource(R.string.b3_import_drive))
-                }
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    stringResource(R.string.b3_drive_picker_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    stringResource(R.string.b3_import_duplicates_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (status != null) {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = status ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.settings_phone,
-            expanded = "phone" in expanded,
-            onToggle = { toggleGroup("phone") }
-        )
-        if ("phone" in expanded) {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_phone),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    text = if (roleHeld) stringResource(R.string.role_held)
-                    else stringResource(R.string.role_not_held),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    stringResource(R.string.role_explain),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(10.dp))
-                if (!roleHeld) {
-                    if (roleAvailable) {
-                        Button(onClick = onRequestRole) {
-                            Text(stringResource(R.string.role_request))
-                        }
-                    } else {
-                        Text(
-                            stringResource(R.string.role_not_available),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    stringResource(R.string.diag_check),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { showDiag = !showDiag }
-                )
-                if (showDiag) {
-                    val report = com.lephono.bisto.platform.Role.diagnose(context)
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        stringResource(R.string.diag_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    DiagLine(R.string.diag_available, report.available)
-                    DiagLine(R.string.diag_held, report.held)
-                    DiagLine(R.string.diag_handles_dial, report.handlesDial)
-                    DiagLine(R.string.diag_incall, report.hasInCallService)
-                    DiagLine(R.string.diag_call_perm, report.callPermission)
-                    DiagLine(R.string.diag_phone_state, report.phoneStatePermission)
-                    DiagLine(R.string.diag_call_log, report.callLogPermission)
-                }
-                Spacer(Modifier.size(4.dp))
-                SettingsRow(
-                    title = stringResource(R.string.keep_screen_awake),
-                    trailing = {
-                        Switch(
-                            checked = settings.keepAwake,
-                            onCheckedChange = { v -> set { it.copy(keepAwake = v) } }
-                        )
-                    }
-                )
-                // Item 17: speed-dial numbers are edited only on their
-                // dedicated screen; this row only navigates there.
-                ManagerNavRow(
-                    titleRes = R.string.speed_dial,
-                    subtitleRes = R.string.speed_dial_body
-                ) { manager = "speeddial" }
-            }
-
-            SectionCard {
-                Text(
-                    stringResource(R.string.sms_role),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    text = if (smsHeld) stringResource(R.string.sms_role_held)
-                    else stringResource(R.string.sms_role_not_held),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    stringResource(R.string.sms_role_explain),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(10.dp))
-                if (!smsHeld) {
-                    if (smsAvailable) {
-                        Button(onClick = onRequestSmsRole) {
-                            Text(stringResource(R.string.sms_role_request))
-                        }
-                    } else {
-                        Text(
-                            stringResource(R.string.sms_role_not_available),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
-            SectionCard {
-                Text(
-                    stringResource(R.string.gestures_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.gestures_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                SettingsRow(
-                    title = stringResource(R.string.flash_on_incoming),
-                    trailing = {
-                        Switch(
-                            checked = settings.flashOnIncoming,
-                            onCheckedChange = { v -> set { it.copy(flashOnIncoming = v) } }
-                        )
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.flip_to_silence),
-                    trailing = {
-                        Switch(
-                            checked = settings.flipToSilence,
-                            onCheckedChange = { v -> set { it.copy(flipToSilence = v) } }
-                        )
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.shake_to_answer),
-                    trailing = {
-                        Switch(
-                            checked = settings.shakeToAnswer,
-                            onCheckedChange = { v -> set { it.copy(shakeToAnswer = v) } }
-                        )
-                    }
-                )
-            }
-
-            // Mic-side recording only, confirmed + bannered. See the body text.
-            SectionCard {
-                Text(
-                    stringResource(R.string.recording_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    stringResource(R.string.recording_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            // 1.9: post-call bar + fast reconnect (see data/PostCall, ui/PostCallBar).
-            SectionCard {
-                Text(
-                    stringResource(R.string.post_call_bar_setting),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                SettingsRow(
-                    title = stringResource(R.string.post_call_bar_setting),
-                    trailing = {
-                        Switch(
-                            checked = settings.postCallBar,
-                            onCheckedChange = { v -> set { it.copy(postCallBar = v) } }
-                        )
-                    }
-                )
-                if (settings.postCallBar) {
-                    Text(
-                        stringResource(R.string.post_call_dismiss),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5, 12, 20, 30, 0).forEach { seconds ->
-                            FilterChip(
-                                selected = settings.postCallDismissSec == seconds,
-                                onClick = { set { it.copy(postCallDismissSec = seconds) } },
-                                label = {
-                                    Text(
-                                        if (seconds == 0) {
-                                            stringResource(R.string.post_call_never)
-                                        } else {
-                                            seconds.toString() + "s"
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                    SettingsRow(
-                        title = stringResource(R.string.skip_short_calls),
-                        trailing = {
-                            Switch(
-                                checked = settings.postCallSkipShort,
-                                onCheckedChange = { v -> set { it.copy(postCallSkipShort = v) } }
-                            )
-                        }
-                    )
-                    SettingsRow(
-                        title = stringResource(R.string.skip_blocked_calls),
-                        trailing = {
-                            Switch(
-                                checked = settings.postCallSkipBlocked,
-                                onCheckedChange = { v -> set { it.copy(postCallSkipBlocked = v) } }
-                            )
-                        }
-                    )
-                }
-                SettingsRow(
-                    title = stringResource(R.string.reconnect_prompt_setting),
-                    trailing = {
-                        Switch(
-                            checked = settings.reconnectPrompt,
-                            onCheckedChange = { v -> set { it.copy(reconnectPrompt = v) } }
-                        )
-                    }
-                )
-                if (settings.reconnectPrompt) {
-                    Text(
-                        stringResource(R.string.reconnect_countdown),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5, 10, 15, 30, 0).forEach { seconds ->
-                            FilterChip(
-                                selected = settings.reconnectCountdownSec == seconds,
-                                onClick = { set { it.copy(reconnectCountdownSec = seconds) } },
-                                label = {
-                                    Text(
-                                        if (seconds == 0) {
-                                            stringResource(
-                                                R.string.reconnect_manual_only
-                                            )
-                                        } else {
-                                            seconds.toString() + "s"
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-            CallScreenSection(onOpenBlocked = onOpenBlocked)
-
-            SectionCard {
-                Text(stringResource(R.string.screening_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.size(6.dp))
-                val screeningActive = com.lephono.bisto.platform.Role.isCallScreeningActive(context)
-                Text(
-                    stringResource(
-                        if (screeningActive) R.string.screening_active
-                        else R.string.screening_inactive
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!screeningActive) {
-                    Spacer(Modifier.size(8.dp))
-                    Button(onClick = onRequestScreeningRole) { Text(stringResource(R.string.screening_request)) }
-                }
-                var screening by remember { mutableStateOf(com.lephono.bisto.platform.ScreeningPrefs.load(context)) }
-                fun saveScreening(cfg: com.lephono.bisto.platform.ScreeningConfig) {
-                    screening = cfg
-                    com.lephono.bisto.platform.ScreeningPrefs.save(context, cfg)
-                }
-                fun cycle(a: com.lephono.bisto.platform.ScreeningAction) = when (a) {
-                    com.lephono.bisto.platform.ScreeningAction.ALLOW -> com.lephono.bisto.platform.ScreeningAction.SILENCE
-                    com.lephono.bisto.platform.ScreeningAction.SILENCE -> com.lephono.bisto.platform.ScreeningAction.REJECT
-                    com.lephono.bisto.platform.ScreeningAction.REJECT -> com.lephono.bisto.platform.ScreeningAction.ALLOW
-                }
-                SettingsRow(title = stringResource(R.string.screening_enabled), trailing = {
-                    Switch(checked = screening.enabled, onCheckedChange = { saveScreening(screening.copy(enabled = it)) })
-                })
-                listOf(
-                    R.string.screening_blocked to screening.blocklistAction,
-                    R.string.screening_private to screening.privateAction,
-                    R.string.screening_unknown to screening.unknownAction,
-                    R.string.screening_spam_prefixes to screening.spamAction,
-                    R.string.screening_international to screening.internationalAction
-                ).forEach { (label, action) ->
-                    SettingsRow(title = stringResource(label), trailing = {
-                        TextButton(onClick = {
-                            val next = cycle(action)
-                            saveScreening(when (label) {
-                                R.string.screening_blocked ->
-                                    screening.copy(blocklistAction = next)
-                                R.string.screening_private ->
-                                    screening.copy(privateAction = next)
-                                R.string.screening_unknown ->
-                                    screening.copy(unknownAction = next)
-                                R.string.screening_spam_prefixes ->
-                                    screening.copy(spamAction = next)
-                                else -> screening.copy(internationalAction = next)
-                            })
-                        }) {
-                            Text(
-                                stringResource(
-                                    when (action) {
-                                        com.lephono.bisto.platform.ScreeningAction.ALLOW ->
-                                            R.string.screening_action_allow
-                                        com.lephono.bisto.platform.ScreeningAction.SILENCE ->
-                                            R.string.screening_action_silence
-                                        com.lephono.bisto.platform.ScreeningAction.REJECT ->
-                                            R.string.screening_action_reject
-                                    }
-                                )
-                            )
-                        }
-                    })
-                }
-                var prefixes by remember { mutableStateOf(screening.spamPrefixes.joinToString(", ")) }
-                androidx.compose.material3.OutlinedTextField(
-                    value = prefixes,
-                    onValueChange = { prefixes = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.screening_prefixes_label)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                TextButton(onClick = {
-                    saveScreening(screening.copy(spamPrefixes = prefixes.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()))
-                }) { Text(stringResource(R.string.screening_save_prefixes)) }
-                val log = com.lephono.bisto.platform.ScreeningPrefs.log(context)
-                if (log.isNotEmpty()) {
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.screening_recent), style = MaterialTheme.typography.bodyMedium)
-                    log.take(10).forEach { e ->
-                        Text("${e.number.ifBlank { stringResource(R.string.screening_private_short) }} · ${e.action} · ${e.reason}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text(stringResource(R.string.screening_clear_log)) }
-                }
-            }
-
-            ManagerEntries(listOf("sim", "ussd"), showHeader = false) { manager = it }
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.settings_messages,
-            expanded = "messages" in expanded,
-            onToggle = { toggleGroup("messages") }
-        )
-        if ("messages" in expanded) {
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_messages),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.sms_role_explain),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_messages_groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.messages_groups_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                // Batch 3: message groups live in their own store, managed
-                // in Messages; listed here read-only so the separation from
-                // Contact Groups is visible in Settings too.
-                val messageGroupsNow = remember(hiddenGroupsTick) {
-                    MessageGroups.all(context)
-                }
-                Spacer(Modifier.size(6.dp))
-                if (messageGroupsNow.isEmpty()) {
-                    Text(
-                        stringResource(R.string.b3_no_message_groups),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    messageGroupsNow.forEach { mg ->
-                        Text(
-                            mg.title + " (" + mg.addresses.size + ")",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-
-            ManagerEntries(listOf("notifications"), showHeader = false) { manager = it }
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.settings_recent,
-            expanded = "recent" in expanded,
-            onToggle = { toggleGroup("recent") }
-        )
-        if ("recent" in expanded) {
-            val blockedNow = model.blocked.collectAsState().value
-            SectionCard {
-                Text(
-                    stringResource(R.string.blocked_list),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.blocked_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (blockedNow.isEmpty()) {
-                    Text(
-                        stringResource(R.string.no_blocked),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    blockedNow.sorted().forEach { n ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                com.lephono.bisto.core.Phones.format(n),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = { model.unblock(n) }) {
-                                Text(stringResource(R.string.unblock_number))
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = onOpenBlocked) {
-                    Text(stringResource(R.string.blocked_open))
-                }
-            }
-            SectionCard {
-                Text(
-                    stringResource(R.string.settings_recent),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.codes_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = model.codes.collectAsState().value.size.toString(),
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Spacer(Modifier.size(8.dp))
-                SettingsRow(
-                    title = stringResource(R.string.group_recents),
-                    subtitle = stringResource(R.string.group_recents_body),
-                    trailing = {
-                        Switch(
-                            checked = settings.groupRecents,
-                            onCheckedChange = { v -> set { it.copy(groupRecents = v) } }
-                        )
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.missed_reminder),
-                    subtitle = stringResource(R.string.missed_reminder_body),
-                    trailing = {
-                        Switch(
-                            checked = settings.missedCallReminder,
-                            onCheckedChange = { v -> set { it.copy(missedCallReminder = v) } }
-                        )
-                    }
-                )
-                if (settings.missedCallReminder) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5, 15, 30, 60).forEach { minutes ->
-                            FilterChip(
-                                selected = settings.missedReminderMinutes == minutes,
-                                onClick = { set { it.copy(missedReminderMinutes = minutes) } },
-                                label = { Text(minutes.toString() + "m") }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        SettingsGroupHeader(
-            titleRes = R.string.tab_notes,
-            expanded = "notes" in expanded,
-            onToggle = { toggleGroup("notes") }
-        )
-        if ("notes" in expanded) {
-            SectionCard {
-                var notesTick by remember { mutableStateOf(0) }
-                var confirmClearNotes by remember { mutableStateOf(false) }
-                val notesNow = remember(notesTick) { NotesStore.all(context) }
-                Text(
-                    stringResource(R.string.notes_count, notesNow.size),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    stringResource(
-                        R.string.notes_pinned_count,
-                        notesNow.count { it.pinned }
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                OutlinedButton(onClick = { manager = "memory" }) {
-                    Text(stringResource(R.string.b7_memory_title))
-                }
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = { confirmClearNotes = true },
-                    enabled = notesNow.isNotEmpty()
-                ) {
-                    Text(stringResource(R.string.notes_clear_all))
-                }
-                if (confirmClearNotes) {
-                    AlertDialog(
-                        onDismissRequest = { confirmClearNotes = false },
-                        title = { Text(stringResource(R.string.notes_clear_all)) },
-                        text = { Text(stringResource(R.string.notes_clear_all_body)) },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                NotesStore.all(context).forEach { NotesStore.delete(context, it.id) }
-                                confirmClearNotes = false
-                                notesTick++
-                            }) { Text(stringResource(R.string.notes_clear_all)) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { confirmClearNotes = false }) {
-                                Text(stringResource(R.string.cancel))
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        // Item 16: About sits at the bottom of Settings, outside every
-        // expandable group, so it is always reachable.
+        // 1.9.17: main Settings shows ONLY category tap rows (plus About
+        // at the bottom). No toggles, sliders, buttons, lists or long text
+        // live here: tapping a category opens its item rows, and tapping
+        // an item opens that item's own sub-screen with its controls.
         SectionCard {
-            Text(
-                stringResource(R.string.about),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.size(6.dp))
-            Text(
-                text = stringResource(R.string.version) + " " + remember {
-                    try {
-                        context.packageManager
-                            .getPackageInfo(context.packageName, 0).versionName ?: ""
-                    } catch (t: Throwable) {
-                        ""
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            ManagerNavRow(
+                titleRes = R.string.settings_app,
+                subtitleRes = R.string.settings_cat_app_summary
+            ) { setCategory("app") }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.settings_contacts,
+                subtitleRes = R.string.settings_cat_contacts_summary
+            ) { setCategory("contacts") }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.settings_phone,
+                subtitleRes = R.string.settings_cat_phone_summary
+            ) { setCategory("phone") }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.settings_messages,
+                subtitleRes = R.string.settings_cat_messages_summary
+            ) { setCategory("messages") }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.settings_recent,
+                subtitleRes = R.string.settings_cat_recent_summary
+            ) { setCategory("recent") }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.tab_notes,
+                subtitleRes = R.string.settings_cat_notes_summary
+            ) { setCategory("notes") }
+        }
+
+        // About: distinct final tap row at the bottom, outside categories.
+        SectionCard {
+            ManagerNavRow(
+                titleRes = R.string.about,
+                subtitleRes = R.string.settings_about_summary
+            ) { setManager("about") }
         }
 
         Spacer(Modifier.size(30.dp))
     }
 
-    // Batch 3 import confirmation: nothing is written until the user picks
-    // how duplicates are handled. Skip is the safe choice; merge only adds
-    // missing fields; nothing is overwritten or deleted in any mode.
-    val pending = pendingImport
-    if (pending != null) {
-        val duplicateCount = model.duplicateCount(pending)
-        AlertDialog(
-            onDismissRequest = { pendingImport = null },
-            title = { Text(stringResource(R.string.c18_import_title)) },
-            text = {
-                Column {
-                    Text(
-                        stringResource(
-                            R.string.c18_import_body, pending.size, duplicateCount
-                        )
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        stringResource(R.string.b3_import_duplicates_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    pending.take(8).forEach { card ->
-                        Text(
-                            card.name +
-                                (card.numbers.firstOrNull()?.let { " \u00b7 $it" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Column {
-                    listOf(
-                        "skip" to R.string.c18_skip_duplicates,
-                        "merge" to R.string.c18_merge_duplicates,
-                        "new" to R.string.c18_import_all_new
-                    ).forEach { (mode, labelRes) ->
-                        TextButton(onClick = {
-                            pendingImport = null
-                            scope.launch {
-                                try {
-                                    val (added, merged, skipped) =
-                                        withContext(Dispatchers.IO) {
-                                            model.importParsed(pending, mode)
-                                        }
-                                    status = context.getString(
-                                        R.string.c18_import_done,
-                                        added, merged, skipped
-                                    )
-                                } catch (t: Throwable) {
-                                    status = context.getString(
-                                        R.string.b3_import_invalid
-                                    )
-                                }
-                            }
-                        }) { Text(stringResource(labelRes)) }
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImport = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
+
 }
 
 
 /**
- * Batch 2 top-level Settings group header: tapping expands/collapses the
- * group inline on the same screen (no navigation, no Open button). A divider
- * separates groups; several groups may stay expanded at the same time.
+ * 1.9.17: one Settings category = a list of item tap rows only
+ * (title + summary + chevron). Every control lives in the item's own
+ * sub-screen (see [ManagerScreen]); nothing is edited on this list.
  */
 @Composable
-private fun SettingsGroupHeader(titleRes: Int, expanded: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onToggle() }
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            stringResource(titleRes),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.weight(1f)
-        )
-        Icon(
-            lephonoActionIcon("dropdown"),
-            contentDescription = stringResource(
-                if (expanded) R.string.settings_collapse else R.string.settings_expand
-            ),
-            modifier = Modifier.rotate(if (expanded) 180f else 0f)
-        )
+private fun SettingsCategoryScreen(
+    category: String,
+    model: AppModel,
+    onOpenManager: (String) -> Unit,
+    scrollState: ScrollState = rememberScrollState(),
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val titleRes = when (category) {
+        "contacts" -> R.string.settings_contacts
+        "phone" -> R.string.settings_phone
+        "messages" -> R.string.settings_messages
+        "recent" -> R.string.settings_recent
+        "notes" -> R.string.tab_notes
+        else -> R.string.settings_app
     }
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(lephonoActionIcon("back"), contentDescription = stringResource(R.string.back))
+            }
+            Text(stringResource(titleRes), style = MaterialTheme.typography.titleMedium)
+        }
+        SectionCard {
+            when (category) {
+                "contacts" -> {
+                    ManagerNavRow(R.string.settings_contacts_general, R.string.settings_contacts_general_summary) { onOpenManager("contactsgeneral") }
+                    HorizontalDivider()
+                    val navGroups = model.myGroups.collectAsState().value +
+                        model.systemGroups.collectAsState().value
+                    val navHiddenKeys = GroupPrefs.hiddenKeys(context)
+                    ManagerNavRow(
+                        titleRes = R.string.l19_hide_groups,
+                        subtitleText = if (navGroups.isEmpty()) {
+                            stringResource(R.string.l19_no_groups)
+                        } else {
+                            stringResource(
+                                R.string.b3_groups_visibility_summary,
+                                GroupVisibility.shownCount(navGroups.map { it.hideKey }, navHiddenKeys),
+                                GroupVisibility.hiddenCount(navGroups.map { it.hideKey }, navHiddenKeys)
+                            )
+                        }
+                    ) { onOpenManager("groupvisibility") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.l19_reminders, R.string.l19_reminders_body) { onOpenManager("reminders") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.c19_tags, R.string.settings_tags_summary) { onOpenManager("tags") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.b3_import_export, R.string.import_export_summary) { onOpenManager("importexport") }
+                }
+                "phone" -> {
+                    ManagerNavRow(R.string.settings_phone_general, R.string.settings_phone_general_summary) { onOpenManager("phonegeneral") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.speed_dial, R.string.speed_dial_body) { onOpenManager("speeddial") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.sms_role, R.string.settings_sms_role_summary) { onOpenManager("smsrole") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.gestures_title, R.string.gestures_body) { onOpenManager("gestures") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.recording_title, R.string.settings_recording_summary) { onOpenManager("recording") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.post_call_bar_setting, R.string.settings_post_call_summary) { onOpenManager("postcall") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.call_screen, R.string.call_screen_body) { onOpenManager("callscreen") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.screening_title, R.string.settings_screening_summary) { onOpenManager("screening") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_sim_title, R.string.settings_sim_summary) { onOpenManager("sim") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.b6_ussd_settings_title, R.string.settings_ussd_summary) { onOpenManager("ussd") }
+                }
+                "messages" -> {
+                    ManagerNavRow(R.string.settings_messages, R.string.settings_messages_general_summary) { onOpenManager("messagesgeneral") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.settings_messages_groups, R.string.settings_message_groups_summary) { onOpenManager("messagegroups") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_notif_title, R.string.settings_notif_summary) { onOpenManager("notifications") }
+                }
+                "recent" -> {
+                    ManagerNavRow(R.string.blocked_list, R.string.settings_blocked_summary) { onOpenManager("blockedsettings") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.settings_recent_general, R.string.settings_recent_general_summary) { onOpenManager("recentgeneral") }
+                }
+                "notes" -> {
+                    ManagerNavRow(R.string.settings_notes_general, R.string.settings_cat_notes_summary) { onOpenManager("notesgeneral") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.b7_memory_title, R.string.settings_memory_summary) { onOpenManager("memory") }
+                }
+                else -> {
+                    ManagerNavRow(R.string.settings_app_general, R.string.settings_app_general_summary) { onOpenManager("appgeneral") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.s18_theme_body) { onOpenManager("theme") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_backup_title, R.string.s18_backup_body) { onOpenManager("backup") }
+                    listOf(
+                        "permissions", "defaults", "notifications", "storage",
+                        "memory", "icons", "diagnostics", "features",
+                        "experimental", "applock"
+                    ).forEach { key ->
+                        HorizontalDivider()
+                        ManagerNavRow(
+                            titleRes = MANAGERS.firstOrNull { it.first == key }?.second
+                                ?: R.string.s18_managers,
+                            subtitleRes = when (key) {
+                                "permissions" -> R.string.s18_perm_body
+                                "defaults" -> R.string.s18_defaults_body
+                                "notifications" -> R.string.settings_notif_summary
+                                "storage" -> R.string.s18_storage_body
+                                "memory" -> R.string.settings_memory_summary
+                                "icons" -> R.string.s18_icons_body
+                                "diagnostics" -> R.string.s18_diag_body
+                                "features" -> R.string.s18_features_body
+                                "experimental" -> R.string.s18_exp_body
+                                "applock" -> R.string.s18_lock_body
+                                else -> null
+                            }
+                        ) { onOpenManager(key) }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.size(30.dp))
+    }
 }
 
 /**
@@ -1320,6 +403,7 @@ private fun SettingsGroupHeader(titleRes: Int, expanded: Boolean, onToggle: () -
 private fun ManagerNavRow(
     titleRes: Int,
     subtitleRes: Int? = null,
+    subtitleText: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
@@ -1338,9 +422,10 @@ private fun ManagerNavRow(
                 color = if (enabled) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (subtitleRes != null) {
+            val subtitle = subtitleText ?: subtitleRes?.let { stringResource(it) }
+            if (subtitle != null) {
                 Text(
-                    stringResource(subtitleRes),
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1351,57 +436,6 @@ private fun ManagerNavRow(
             contentDescription = null,
             modifier = Modifier.rotate(if (rtl) 90f else -90f)
         )
-    }
-}
-
-/**
- * Level-2 manager entries inside an expanded group: tapping a row opens that
- * manager's existing dedicated screen (see [ManagerScreen]).
- */
-@Composable
-private fun ManagerEntries(
-    keys: List<String>,
-    showHeader: Boolean = false,
-    onOpen: (String) -> Unit
-) {
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    SectionCard {
-        if (showHeader) {
-            Text(
-                stringResource(R.string.s18_managers),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                stringResource(R.string.s18_managers_body),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.size(6.dp))
-        }
-        keys.forEach { key ->
-            val titleRes = MANAGERS.firstOrNull { it.first == key }?.second
-            if (titleRes != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpen(key) }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(titleRes),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        lephonoActionIcon("dropdown"),
-                        contentDescription = null,
-                        modifier = Modifier.rotate(if (rtl) 90f else -90f)
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -1903,7 +937,25 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "features" to R.string.s18_features_title,
     "experimental" to R.string.s18_exp_title,
     "applock" to R.string.s18_lock_title,
-    "tags" to R.string.c19_tags
+    "tags" to R.string.c19_tags,
+    "groupvisibility" to R.string.l19_hide_groups,
+    "importexport" to R.string.b3_import_export,
+    "appgeneral" to R.string.settings_app_general,
+    "contactsgeneral" to R.string.settings_contacts_general,
+    "reminders" to R.string.l19_reminders,
+    "phonegeneral" to R.string.settings_phone_general,
+    "smsrole" to R.string.sms_role,
+    "gestures" to R.string.gestures_title,
+    "recording" to R.string.recording_title,
+    "postcall" to R.string.post_call_bar_setting,
+    "callscreen" to R.string.call_screen,
+    "screening" to R.string.screening_title,
+    "messagesgeneral" to R.string.settings_messages,
+    "messagegroups" to R.string.settings_messages_groups,
+    "blockedsettings" to R.string.blocked_list,
+    "recentgeneral" to R.string.settings_recent_general,
+    "notesgeneral" to R.string.settings_notes_general,
+    "about" to R.string.about
 )
 
 @Composable
@@ -1915,6 +967,9 @@ private fun ManagerScreen(
     onRequestRole: () -> Unit,
     onRequestSmsRole: () -> Unit,
     onRequestScreeningRole: () -> Unit,
+    onOpenBlocked: () -> Unit = {},
+    onOpenManager: (String) -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
     onBack: () -> Unit
 ) {
     val titleRes = MANAGERS.firstOrNull { it.first == manager }?.second
@@ -1922,7 +977,7 @@ private fun ManagerScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
     ) {
         Row(
             modifier = Modifier
@@ -1952,6 +1007,24 @@ private fun ManagerScreen(
             "experimental" -> ExperimentalManager(settings, set)
             "applock" -> AppLockManager(settings, set)
             "tags" -> TagsManager()
+            "groupvisibility" -> GroupVisibilityManager(model)
+            "importexport" -> ImportExportManager(model)
+            "appgeneral" -> AppGeneralManager(settings, set)
+            "contactsgeneral" -> ContactsGeneralManager(settings, set)
+            "reminders" -> RemindersManager(model)
+            "phonegeneral" -> PhoneGeneralManager(model, settings, set, onRequestRole)
+            "smsrole" -> SmsRoleManager(model, onRequestSmsRole)
+            "gestures" -> GesturesManager(settings, set)
+            "recording" -> RecordingManager()
+            "postcall" -> PostCallManager(settings, set)
+            "callscreen" -> CallScreenSection(onOpenBlocked = onOpenBlocked)
+            "screening" -> ScreeningManager(onRequestScreeningRole)
+            "messagesgeneral" -> MessagesGeneralManager()
+            "messagegroups" -> MessageGroupsSettingsManager()
+            "blockedsettings" -> BlockedSettingsManager(model, onOpenBlocked)
+            "recentgeneral" -> RecentGeneralManager(model, settings, set)
+            "notesgeneral" -> NotesGeneralManager(onOpenManager)
+            "about" -> AboutManager()
         }
         Spacer(Modifier.size(30.dp))
     }
@@ -2008,6 +1081,1091 @@ private fun AccentSwatch(color: Color, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+
+/**
+ * Show or hide groups (1.9.17): dedicated sub-screen inside Settings.
+ * The Contacts settings group holds only a tappable row (title + shown/
+ * hidden summary + chevron); the full per-group switches and multi-select
+ * controls live here, so the long group list never expands inline in
+ * Settings. Back returns to Settings (ManagerScreen / BackHandler).
+ */
+@Composable
+private fun GroupVisibilityManager(model: AppModel) {
+    val context = LocalContext.current
+    var hiddenGroupsTick by remember { mutableStateOf(0) }
+    var selectedGroupKeysCsv by rememberSaveable { mutableStateOf("") }
+SectionCard {
+    Text(
+        stringResource(R.string.settings_groups),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.settings_groups_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+    SectionCard {
+        Text(
+            stringResource(R.string.l19_hide_groups),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            stringResource(R.string.l19_hide_groups_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        val allGroups = model.myGroups.collectAsState().value +
+            model.systemGroups.collectAsState().value
+        val hiddenKeys = remember(hiddenGroupsTick) {
+            GroupPrefs.hiddenKeys(context)
+        }
+        val selectedGroupKeys = selectedGroupKeysCsv
+            .split(",").filter { it.isNotEmpty() }.toSet()
+            .intersect(allGroups.map { it.hideKey }.toSet())
+        if (allGroups.isEmpty()) {
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(R.string.l19_no_groups),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(
+                    R.string.b3_groups_visibility_summary,
+                    GroupVisibility.shownCount(
+                        allGroups.map { it.hideKey }, hiddenKeys
+                    ),
+                    GroupVisibility.hiddenCount(
+                        allGroups.map { it.hideKey }, hiddenKeys
+                    )
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(onClick = {
+                    selectedGroupKeysCsv =
+                        allGroups.joinToString(",") { it.hideKey }
+                }) { Text(stringResource(R.string.b3_select_all)) }
+                TextButton(
+                    enabled = selectedGroupKeys.isNotEmpty(),
+                    onClick = { selectedGroupKeysCsv = "" }
+                ) { Text(stringResource(R.string.b3_clear_selection)) }
+                if (selectedGroupKeys.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            R.string.b3_selected_count,
+                            selectedGroupKeys.size
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = GroupVisibility.selectedShown(
+                        selectedGroupKeys, hiddenKeys
+                    ) > 0,
+                    onClick = {
+                        GroupPrefs.setHiddenKeys(
+                            context, selectedGroupKeys, true
+                        )
+                        hiddenGroupsTick++
+                    }
+                ) { Text(stringResource(R.string.b3_hide_selected)) }
+                Button(
+                    enabled = GroupVisibility.selectedHidden(
+                        selectedGroupKeys, hiddenKeys
+                    ) > 0,
+                    onClick = {
+                        GroupPrefs.setHiddenKeys(
+                            context, selectedGroupKeys, false
+                        )
+                        hiddenGroupsTick++
+                    }
+                ) { Text(stringResource(R.string.b3_show_selected)) }
+            }
+        }
+        allGroups.forEach { group ->
+            val shown = group.hideKey !in hiddenKeys
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = group.hideKey in selectedGroupKeys,
+                    onCheckedChange = {
+                        selectedGroupKeysCsv = GroupVisibility
+                            .toggleSelection(selectedGroupKeys, group.hideKey)
+                            .joinToString(",")
+                    }
+                )
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            group.title + " (" + group.count + ")",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        GroupSourceBadge(group)
+                    }
+                    Text(
+                        groupSavedWhere(group),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        stringResource(
+                            if (shown) R.string.b3_group_shown
+                            else R.string.b3_group_hidden
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (shown) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                }
+                Switch(
+                    checked = shown,
+                    onCheckedChange = { show ->
+                        GroupPrefs.setHidden(context, group, !show)
+                        hiddenGroupsTick++
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Import/Export (1.9.17): dedicated sub-screen inside Settings.
+ * The Contacts settings group holds only a tappable row; the VCF export/
+ * import actions (system picker; Google Drive is chosen inside that same
+ * picker — Lephono has no INTERNET permission), the explanatory notes,
+ * status and the duplicate-confirmation dialog all live here. Import
+ * parses first and asks before writing; nothing is overwritten.
+ * Back returns to Settings (ManagerScreen / BackHandler).
+ */
+@Composable
+private fun ImportExportManager(model: AppModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+
+    // Batch 3 (spec §5): picking a file never writes anything. The file is
+    // parsed first; invalid/unsupported files fail with a clear message,
+    // valid ones wait in [pendingImport] for the confirmation dialog where
+    // the user chooses how duplicates are handled.
+    var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val parsed = withContext(Dispatchers.IO) {
+                        val text = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.use { it.readText() } ?: ""
+                        VCard.parse(text)
+                    }
+                    if (parsed.isEmpty()) {
+                        status = context.getString(R.string.b3_import_invalid)
+                        pendingImport = null
+                    } else {
+                        status = null
+                        pendingImport = parsed
+                    }
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.b3_import_invalid)
+                    pendingImport = null
+                }
+            }
+        }
+    }
+
+    // 1.9 Settings > Contacts data: export every contact to one .vcf.
+    // (The import entry in the Backup card and in Contacts stays as it was.)
+    val vcfExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/x-vcard")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) {
+                        val (text, total) = model.exportAllContactsText()
+                        if (total > 0) {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(text.toByteArray(Charsets.UTF_8))
+                            } ?: throw IllegalStateException("no output stream")
+                        }
+                        total
+                    }
+                    status = if (count > 0) {
+                        context.getString(R.string.l19_export_vcf_done, count)
+                    } else {
+                        context.getString(R.string.l19_export_vcf_none)
+                    }
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+    // Batch 3 (spec §5): Import/Export is the last area in Contacts
+    // settings. VCF/vCard via the system picker; Google Drive is
+    // chosen inside that same picker (Lephono has no INTERNET
+    // permission and no direct Drive access — the picker text below
+    // says so). Import parses first and asks before writing.
+    SectionCard {
+        Text(
+            stringResource(R.string.b3_import_export),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            stringResource(R.string.b3_import_export_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+            Text(stringResource(R.string.b3_export_contacts))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = {
+                importLauncher.launch(
+                    arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                )
+            }) {
+            Text(stringResource(R.string.b3_import_contacts))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
+            Text(stringResource(R.string.b3_export_drive))
+        }
+        Spacer(Modifier.size(6.dp))
+        Button(onClick = {
+                importLauncher.launch(
+                    arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                )
+            }) {
+            Text(stringResource(R.string.b3_import_drive))
+        }
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.b3_drive_picker_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            stringResource(R.string.b3_import_duplicates_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+    // Batch 3 import confirmation: nothing is written until the user picks
+    // how duplicates are handled. Skip is the safe choice; merge only adds
+    // missing fields; nothing is overwritten or deleted in any mode.
+    val pending = pendingImport
+    if (pending != null) {
+        val duplicateCount = model.duplicateCount(pending)
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(R.string.c18_import_title)) },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            R.string.c18_import_body, pending.size, duplicateCount
+                        )
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.b3_import_duplicates_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    pending.take(8).forEach { card ->
+                        Text(
+                            card.name +
+                            (card.numbers.firstOrNull()?.let { " \u00b7 $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Column {
+                    listOf(
+                        "skip" to R.string.c18_skip_duplicates,
+                        "merge" to R.string.c18_merge_duplicates,
+                        "new" to R.string.c18_import_all_new
+                    ).forEach { (mode, labelRes) ->
+                        TextButton(onClick = {
+                                pendingImport = null
+                                scope.launch {
+                                    try {
+                                        val (added, merged, skipped) =
+                                        withContext(Dispatchers.IO) {
+                                            model.importParsed(pending, mode)
+                                        }
+                                        status = context.getString(
+                                            R.string.c18_import_done,
+                                            added, merged, skipped
+                                        )
+                                    } catch (t: Throwable) {
+                                        status = context.getString(
+                                            R.string.b3_import_invalid
+                                        )
+                                    }
+                                }
+                            }) { Text(stringResource(labelRes)) }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }}
+
+@Composable
+private fun AppGeneralManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.settings_app),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(8.dp))
+    Text(stringResource(R.string.language), style = MaterialTheme.typography.bodyMedium)
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Language names are autonyms: each is written in its own language
+        // in every locale, so they are deliberately not string resources.
+        listOf(
+            Settings.LANG_SYSTEM to stringResource(R.string.language_system),
+            Settings.LANG_EN to "English",
+            Settings.LANG_AR to "العربية",
+            Settings.LANG_DE to "Deutsch"
+        ).forEach { (key, label) ->
+            FilterChip(
+                selected = settings.language == key,
+                onClick = {
+                    if (settings.language != key) {
+                        set { it.copy(language = key) }
+                        // Locale is applied in attachBaseContext, so the
+                        // activity has to restart to pick the new one up.
+                        (context as? android.app.Activity)?.recreate()
+                    }
+                },
+                label = { Text(label) }
+            )
+        }
+    }
+    Spacer(Modifier.size(10.dp))
+    Text(stringResource(R.string.digits), style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !settings.arabicDigits,
+            onClick = { set { it.copy(arabicDigits = false) } },
+            label = { Text(stringResource(R.string.digits_latin)) }
+        )
+        FilterChip(
+            selected = settings.arabicDigits,
+            onClick = { set { it.copy(arabicDigits = true) } },
+            label = { Text(stringResource(R.string.digits_arabic)) }
+        )
+    }
+}
+}
+
+@Composable
+private fun ContactsGeneralManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.settings_contacts),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    SettingsRow(
+        title = stringResource(R.string.show_groups),
+        trailing = {
+            Switch(
+                checked = settings.showGroups,
+                onCheckedChange = { v -> set { it.copy(showGroups = v) } }
+            )
+        }
+    )
+    SettingsRow(
+        title = stringResource(R.string.show_favourites),
+        trailing = {
+            Switch(
+                checked = settings.favouritesFirst,
+                onCheckedChange = { v -> set { it.copy(favouritesFirst = v) } }
+            )
+        }
+    )
+}
+}
+
+@Composable
+private fun RemindersManager(model: AppModel) {
+    val context = LocalContext.current
+    var showReminders by remember { mutableStateOf(false) }
+SectionCard {
+    Text(
+        stringResource(R.string.l19_reminders),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.l19_reminders_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(8.dp))
+    Button(onClick = { showReminders = true }) {
+        Text(stringResource(R.string.l19_reminders))
+    }
+}
+if (showReminders) {
+    val contactsNow = model.contacts.collectAsState().value
+    RemindersListDialog(
+        nameForLookup = { key ->
+            contactsNow.firstOrNull { it.lookupKey == key }?.name
+        },
+        onDismiss = { showReminders = false }
+    )
+}
+}
+
+@Composable
+private fun PhoneGeneralManager(model: AppModel, settings: Settings, set: ((Settings) -> Settings) -> Unit, onRequestRole: () -> Unit) {
+    val context = LocalContext.current
+    val roleHeld = model.roleHeld.collectAsState().value
+    val roleAvailable = model.roleAvailable.collectAsState().value
+    var showDiag by remember { mutableStateOf(false) }
+SectionCard {
+    Text(
+        stringResource(R.string.settings_phone),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        text = if (roleHeld) stringResource(R.string.role_held)
+        else stringResource(R.string.role_not_held),
+        style = MaterialTheme.typography.bodyLarge
+    )
+    Text(
+        stringResource(R.string.role_explain),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(10.dp))
+    if (!roleHeld) {
+        if (roleAvailable) {
+            Button(onClick = onRequestRole) {
+                Text(stringResource(R.string.role_request))
+            }
+        } else {
+            Text(
+                stringResource(R.string.role_not_available),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+    Spacer(Modifier.size(6.dp))
+    Text(
+        stringResource(R.string.diag_check),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.clickable { showDiag = !showDiag }
+    )
+    if (showDiag) {
+        val report = com.lephono.bisto.platform.Role.diagnose(context)
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.diag_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        DiagLine(R.string.diag_available, report.available)
+        DiagLine(R.string.diag_held, report.held)
+        DiagLine(R.string.diag_handles_dial, report.handlesDial)
+        DiagLine(R.string.diag_incall, report.hasInCallService)
+        DiagLine(R.string.diag_call_perm, report.callPermission)
+        DiagLine(R.string.diag_phone_state, report.phoneStatePermission)
+        DiagLine(R.string.diag_call_log, report.callLogPermission)
+    }
+    Spacer(Modifier.size(4.dp))
+    SettingsRow(
+        title = stringResource(R.string.keep_screen_awake),
+        trailing = {
+            Switch(
+                checked = settings.keepAwake,
+                onCheckedChange = { v -> set { it.copy(keepAwake = v) } }
+            )
+        }
+    )
+}
+}
+
+@Composable
+private fun SmsRoleManager(model: AppModel, onRequestSmsRole: () -> Unit) {
+    val context = LocalContext.current
+    val smsHeld = model.smsRoleHeld.collectAsState().value
+    val smsAvailable = model.smsRoleAvailable.collectAsState().value
+SectionCard {
+    Text(
+        stringResource(R.string.sms_role),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        text = if (smsHeld) stringResource(R.string.sms_role_held)
+        else stringResource(R.string.sms_role_not_held),
+        style = MaterialTheme.typography.bodyLarge
+    )
+    Text(
+        stringResource(R.string.sms_role_explain),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(10.dp))
+    if (!smsHeld) {
+        if (smsAvailable) {
+            Button(onClick = onRequestSmsRole) {
+                Text(stringResource(R.string.sms_role_request))
+            }
+        } else {
+            Text(
+                stringResource(R.string.sms_role_not_available),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+}
+
+@Composable
+private fun GesturesManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.gestures_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.gestures_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    SettingsRow(
+        title = stringResource(R.string.flash_on_incoming),
+        trailing = {
+            Switch(
+                checked = settings.flashOnIncoming,
+                onCheckedChange = { v -> set { it.copy(flashOnIncoming = v) } }
+            )
+        }
+    )
+    SettingsRow(
+        title = stringResource(R.string.flip_to_silence),
+        trailing = {
+            Switch(
+                checked = settings.flipToSilence,
+                onCheckedChange = { v -> set { it.copy(flipToSilence = v) } }
+            )
+        }
+    )
+    SettingsRow(
+        title = stringResource(R.string.shake_to_answer),
+        trailing = {
+            Switch(
+                checked = settings.shakeToAnswer,
+                onCheckedChange = { v -> set { it.copy(shakeToAnswer = v) } }
+            )
+        }
+    )
+}
+}
+
+@Composable
+private fun RecordingManager() {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.recording_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        stringResource(R.string.recording_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+}
+
+@Composable
+private fun PostCallManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.post_call_bar_setting),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    SettingsRow(
+        title = stringResource(R.string.post_call_bar_setting),
+        trailing = {
+            Switch(
+                checked = settings.postCallBar,
+                onCheckedChange = { v -> set { it.copy(postCallBar = v) } }
+            )
+        }
+    )
+    if (settings.postCallBar) {
+        Text(
+            stringResource(R.string.post_call_dismiss),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5, 12, 20, 30, 0).forEach { seconds ->
+                FilterChip(
+                    selected = settings.postCallDismissSec == seconds,
+                    onClick = { set { it.copy(postCallDismissSec = seconds) } },
+                    label = {
+                        Text(
+                            if (seconds == 0) {
+                                stringResource(R.string.post_call_never)
+                            } else {
+                                seconds.toString() + "s"
+                            }
+                        )
+                    }
+                )
+            }
+        }
+        SettingsRow(
+            title = stringResource(R.string.skip_short_calls),
+            trailing = {
+                Switch(
+                    checked = settings.postCallSkipShort,
+                    onCheckedChange = { v -> set { it.copy(postCallSkipShort = v) } }
+                )
+            }
+        )
+        SettingsRow(
+            title = stringResource(R.string.skip_blocked_calls),
+            trailing = {
+                Switch(
+                    checked = settings.postCallSkipBlocked,
+                    onCheckedChange = { v -> set { it.copy(postCallSkipBlocked = v) } }
+                )
+            }
+        )
+    }
+    SettingsRow(
+        title = stringResource(R.string.reconnect_prompt_setting),
+        trailing = {
+            Switch(
+                checked = settings.reconnectPrompt,
+                onCheckedChange = { v -> set { it.copy(reconnectPrompt = v) } }
+            )
+        }
+    )
+    if (settings.reconnectPrompt) {
+        Text(
+            stringResource(R.string.reconnect_countdown),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5, 10, 15, 30, 0).forEach { seconds ->
+                FilterChip(
+                    selected = settings.reconnectCountdownSec == seconds,
+                    onClick = { set { it.copy(reconnectCountdownSec = seconds) } },
+                    label = {
+                        Text(
+                            if (seconds == 0) {
+                                stringResource(
+                                    R.string.reconnect_manual_only
+                                )
+                            } else {
+                                seconds.toString() + "s"
+                            }
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+}
+
+@Composable
+private fun ScreeningManager(onRequestScreeningRole: () -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(stringResource(R.string.screening_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Spacer(Modifier.size(6.dp))
+    val screeningActive = com.lephono.bisto.platform.Role.isCallScreeningActive(context)
+    Text(
+        stringResource(
+            if (screeningActive) R.string.screening_active
+            else R.string.screening_inactive
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (!screeningActive) {
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = onRequestScreeningRole) { Text(stringResource(R.string.screening_request)) }
+    }
+    var screening by remember { mutableStateOf(com.lephono.bisto.platform.ScreeningPrefs.load(context)) }
+    fun saveScreening(cfg: com.lephono.bisto.platform.ScreeningConfig) {
+        screening = cfg
+        com.lephono.bisto.platform.ScreeningPrefs.save(context, cfg)
+    }
+    fun cycle(a: com.lephono.bisto.platform.ScreeningAction) = when (a) {
+        com.lephono.bisto.platform.ScreeningAction.ALLOW -> com.lephono.bisto.platform.ScreeningAction.SILENCE
+        com.lephono.bisto.platform.ScreeningAction.SILENCE -> com.lephono.bisto.platform.ScreeningAction.REJECT
+        com.lephono.bisto.platform.ScreeningAction.REJECT -> com.lephono.bisto.platform.ScreeningAction.ALLOW
+    }
+    SettingsRow(title = stringResource(R.string.screening_enabled), trailing = {
+        Switch(checked = screening.enabled, onCheckedChange = { saveScreening(screening.copy(enabled = it)) })
+    })
+    listOf(
+        R.string.screening_blocked to screening.blocklistAction,
+        R.string.screening_private to screening.privateAction,
+        R.string.screening_unknown to screening.unknownAction,
+        R.string.screening_spam_prefixes to screening.spamAction,
+        R.string.screening_international to screening.internationalAction
+    ).forEach { (label, action) ->
+        SettingsRow(title = stringResource(label), trailing = {
+            TextButton(onClick = {
+                val next = cycle(action)
+                saveScreening(when (label) {
+                    R.string.screening_blocked ->
+                        screening.copy(blocklistAction = next)
+                    R.string.screening_private ->
+                        screening.copy(privateAction = next)
+                    R.string.screening_unknown ->
+                        screening.copy(unknownAction = next)
+                    R.string.screening_spam_prefixes ->
+                        screening.copy(spamAction = next)
+                    else -> screening.copy(internationalAction = next)
+                })
+            }) {
+                Text(
+                    stringResource(
+                        when (action) {
+                            com.lephono.bisto.platform.ScreeningAction.ALLOW ->
+                                R.string.screening_action_allow
+                            com.lephono.bisto.platform.ScreeningAction.SILENCE ->
+                                R.string.screening_action_silence
+                            com.lephono.bisto.platform.ScreeningAction.REJECT ->
+                                R.string.screening_action_reject
+                        }
+                    )
+                )
+            }
+        })
+    }
+    var prefixes by remember { mutableStateOf(screening.spamPrefixes.joinToString(", ")) }
+    androidx.compose.material3.OutlinedTextField(
+        value = prefixes,
+        onValueChange = { prefixes = it },
+        singleLine = true,
+        label = { Text(stringResource(R.string.screening_prefixes_label)) },
+        modifier = Modifier.fillMaxWidth()
+    )
+    TextButton(onClick = {
+        saveScreening(screening.copy(spamPrefixes = prefixes.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()))
+    }) { Text(stringResource(R.string.screening_save_prefixes)) }
+    val log = com.lephono.bisto.platform.ScreeningPrefs.log(context)
+    if (log.isNotEmpty()) {
+        Spacer(Modifier.size(6.dp))
+        Text(stringResource(R.string.screening_recent), style = MaterialTheme.typography.bodyMedium)
+        log.take(10).forEach { e ->
+            Text("${e.number.ifBlank { stringResource(R.string.screening_private_short) }} · ${e.action} · ${e.reason}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = { com.lephono.bisto.platform.ScreeningPrefs.clearLog(context) }) { Text(stringResource(R.string.screening_clear_log)) }
+    }
+}
+}
+
+@Composable
+private fun MessagesGeneralManager() {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.settings_messages),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.sms_role_explain),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+}
+
+@Composable
+private fun MessageGroupsSettingsManager() {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.settings_messages_groups),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.messages_groups_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    // Batch 3: message groups live in their own store, managed
+    // in Messages; listed here read-only so the separation from
+    // Contact Groups is visible in Settings too.
+    val messageGroupsNow = MessageGroups.all(context)
+    Spacer(Modifier.size(6.dp))
+    if (messageGroupsNow.isEmpty()) {
+        Text(
+            stringResource(R.string.b3_no_message_groups),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        messageGroupsNow.forEach { mg ->
+            Text(
+                mg.title + " (" + mg.addresses.size + ")",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+}
+
+@Composable
+private fun BlockedSettingsManager(model: AppModel, onOpenBlocked: () -> Unit) {
+    val context = LocalContext.current
+    val blockedNow = model.blocked.collectAsState().value
+SectionCard {
+    Text(
+        stringResource(R.string.blocked_list),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.blocked_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (blockedNow.isEmpty()) {
+        Text(
+            stringResource(R.string.no_blocked),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        blockedNow.sorted().forEach { n ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    com.lephono.bisto.core.Phones.format(n),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { model.unblock(n) }) {
+                    Text(stringResource(R.string.unblock_number))
+                }
+            }
+        }
+    }
+    Spacer(Modifier.size(8.dp))
+    Button(onClick = onOpenBlocked) {
+        Text(stringResource(R.string.blocked_open))
+    }
+}
+}
+
+@Composable
+private fun RecentGeneralManager(model: AppModel, settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.settings_recent),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Text(
+        stringResource(R.string.codes_subtitle),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(8.dp))
+    Text(
+        text = model.codes.collectAsState().value.size.toString(),
+        style = MaterialTheme.typography.headlineSmall
+    )
+    Spacer(Modifier.size(8.dp))
+    SettingsRow(
+        title = stringResource(R.string.group_recents),
+        subtitle = stringResource(R.string.group_recents_body),
+        trailing = {
+            Switch(
+                checked = settings.groupRecents,
+                onCheckedChange = { v -> set { it.copy(groupRecents = v) } }
+            )
+        }
+    )
+    SettingsRow(
+        title = stringResource(R.string.missed_reminder),
+        subtitle = stringResource(R.string.missed_reminder_body),
+        trailing = {
+            Switch(
+                checked = settings.missedCallReminder,
+                onCheckedChange = { v -> set { it.copy(missedCallReminder = v) } }
+            )
+        }
+    )
+    if (settings.missedCallReminder) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5, 15, 30, 60).forEach { minutes ->
+                FilterChip(
+                    selected = settings.missedReminderMinutes == minutes,
+                    onClick = { set { it.copy(missedReminderMinutes = minutes) } },
+                    label = { Text(minutes.toString() + "m") }
+                )
+            }
+        }
+    }
+}
+}
+
+@Composable
+private fun NotesGeneralManager(onOpenManager: (String) -> Unit) {
+    val context = LocalContext.current
+SectionCard {
+    var notesTick by remember { mutableStateOf(0) }
+    var confirmClearNotes by remember { mutableStateOf(false) }
+    val notesNow = remember(notesTick) { NotesStore.all(context) }
+    Text(
+        stringResource(R.string.notes_count, notesNow.size),
+        style = MaterialTheme.typography.bodyLarge
+    )
+    Text(
+        stringResource(
+            R.string.notes_pinned_count,
+            notesNow.count { it.pinned }
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(8.dp))
+    OutlinedButton(onClick = { onOpenManager("memory") }) {
+        Text(stringResource(R.string.b7_memory_title))
+    }
+    Spacer(Modifier.size(8.dp))
+    Button(
+        onClick = { confirmClearNotes = true },
+        enabled = notesNow.isNotEmpty()
+    ) {
+        Text(stringResource(R.string.notes_clear_all))
+    }
+    if (confirmClearNotes) {
+        AlertDialog(
+            onDismissRequest = { confirmClearNotes = false },
+            title = { Text(stringResource(R.string.notes_clear_all)) },
+            text = { Text(stringResource(R.string.notes_clear_all_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    NotesStore.all(context).forEach { NotesStore.delete(context, it.id) }
+                    confirmClearNotes = false
+                    notesTick++
+                }) { Text(stringResource(R.string.notes_clear_all)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearNotes = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+}
+
+@Composable
+private fun AboutManager() {
+    val context = LocalContext.current
+SectionCard {
+    Text(
+        stringResource(R.string.about),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary
+    )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        text = stringResource(R.string.version) + " " + remember {
+            try {
+                context.packageManager
+                    .getPackageInfo(context.packageName, 0).versionName ?: ""
+            } catch (t: Throwable) {
+                ""
+            }
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+}
 
 // ---- Tags Manager (1.9) -------------------------------------------------------
 // Global tag definitions (Batch 10, spec §13): create / rename / recolour /
