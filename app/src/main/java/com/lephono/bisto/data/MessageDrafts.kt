@@ -31,6 +31,25 @@ object MessageDrafts {
             .remove(MessageSend.draftKey(threadId, address))
             .apply()
     }
+
+    fun hasDraft(context: Context, threadId: Long, address: String): Boolean =
+        get(context, threadId, address).isNotEmpty()
+
+    /** Thread ids with a saved draft, for a draft badge in the list. */
+    fun draftThreadIds(context: Context): Set<Long> =
+        prefs(context).all.entries
+            .filter { (it.value as? String)?.isNotEmpty() == true }
+            .mapNotNull { it.key.removePrefix("t:").toLongOrNull() }
+            .toSet()
+
+    /** Normalised addresses with a draft but no provider thread yet. */
+    fun draftAddresses(context: Context): Set<String> =
+        prefs(context).all.entries
+            .filter { (it.value as? String)?.isNotEmpty() == true }
+            .mapNotNull {
+                if (it.key.startsWith("a:")) it.key.drop(2) else null
+            }
+            .toSet()
 }
 
 /**
@@ -109,6 +128,27 @@ object OutgoingMessages {
         return updated
     }
 
+    /**
+     * Apply a delivery-report result. Returns the updated record, or null
+     * when unknown/stale/not-yet-sent/already-delivered — so the receiver
+     * only stamps the provider row on a real confirmation.
+     */
+    @Synchronized
+    fun applyDeliveryResult(
+        context: Context,
+        clientId: String,
+        attempt: Int,
+        resultCode: Int
+    ): PendingMessage? {
+        val current = get(context, clientId) ?: return null
+        val updated = MessageSend.applyDeliveryResult(
+            current, attempt, resultCode, System.currentTimeMillis()
+        )
+        if (updated == current) return null
+        put(context, updated)
+        return updated
+    }
+
     private fun save(context: Context, records: List<PendingMessage>) {
         prefs(context).edit()
             .putStringSet("records", records.map { encode(it) }.toSet())
@@ -136,7 +176,11 @@ object OutgoingMessages {
         r.providerId.toString(),
         r.attempt.toString(),
         r.partsTotal.toString(),
-        r.partsOk.toString()
+        r.partsOk.toString(),
+        // Appended 1.9.19; older records decode with defaults below.
+        r.subscriptionId.toString(),
+        r.partsDelivered.toString(),
+        r.deliveredAt.toString()
     ).joinToString("\t")
 
     private fun decode(line: String): PendingMessage? {
@@ -154,7 +198,10 @@ object OutgoingMessages {
             providerId = p[7].toLongOrNull() ?: -1L,
             attempt = p[8].toIntOrNull() ?: 1,
             partsTotal = p[9].toIntOrNull() ?: 1,
-            partsOk = p[10].toIntOrNull() ?: 0
+            partsOk = p[10].toIntOrNull() ?: 0,
+            subscriptionId = p.getOrNull(11)?.toIntOrNull() ?: -1,
+            partsDelivered = p.getOrNull(12)?.toIntOrNull() ?: 0,
+            deliveredAt = p.getOrNull(13)?.toLongOrNull() ?: 0L
         )
     }
 }

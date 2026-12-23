@@ -17,7 +17,10 @@ import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Group
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.NotificationPrivacy
+import com.lephono.bisto.core.SavedText
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.SmartKind
 import com.lephono.bisto.core.SimIdentitiesCodec
 import com.lephono.bisto.core.SimIdentity
 import com.lephono.bisto.platform.Lines
@@ -40,7 +43,12 @@ import java.util.Locale
  * call notes, timed in-call notes, callmarks) and SIM identities
  * (labels/colours/default, per-contact line prefs) — everything the
  * Memory Management wipe clears, so wipe -> restore loses none of it.
- * v1/v2 files still restore; absent sections simply stay untouched.
+ * v4 (1.9.20-debug): the messages section also carries message meta
+ * (starred/pinned/muted/saved texts/SIM capture + Messages preferences
+ * from lephono_message_meta), conversation meta (pin/archive/colour,
+ * bubble shape/default colour) and message groups. Group background
+ * image files are not included, so restored groups keep colour only.
+ * v1/v2/v3 files still restore; absent sections simply stay untouched.
  *
  * Deliberately never included: the codes vault (its key lives in the
  * Keystore and cannot leave the device), the app-lock PIN hash, call
@@ -54,8 +62,9 @@ import java.util.Locale
 object Backup {
 
     const val HEADER =
-        "Lephono backup v3. May contain: settings, per-contact colours and ring modes, " +
-            "groups and their members, contacts, messages, blocklist, tags, notes, " +
+        "Lephono backup v4. May contain: settings, per-contact colours and ring modes, " +
+            "groups and their members, contacts, messages, message/conversation " +
+            "meta and message groups, blocklist, tags, notes, " +
             "call notes and callmarks, SIM identities. " +
             "Does not contain: call history, contact photos, the codes vault, or the app-lock PIN."
 
@@ -121,6 +130,46 @@ object Backup {
         val isEmpty: Boolean get() = identities.isEmpty() && contactLines.isEmpty()
     }
 
+    /** Message meta (lephono_message_meta) carried with the messages section. */
+    data class BackupMessageMeta(
+        val starredKeys: Set<String> = emptySet(),
+        val pinnedKeys: Set<String> = emptySet(),
+        val mutedThreadIds: Set<Long> = emptySet(),
+        val savedTexts: List<SavedText> = emptyList(),
+        val simMap: Map<Long, Int> = emptyMap(),
+        val notificationPrivacy: String = "",
+        val notificationSound: Boolean? = null,
+        val deliveryReports: Boolean? = null,
+        val smartRecognition: Boolean? = null,
+        val smartDisabledKinds: Set<String> = emptySet(),
+        val textSizePercent: Int = 0,
+        val saveDrafts: Boolean? = null,
+        val partialSelection: Boolean? = null,
+        val copyIncludesSender: Boolean? = null,
+        val incomingBubbleColor: Int = 0
+    ) {
+        val isEmpty: Boolean
+            get() = starredKeys.isEmpty() && pinnedKeys.isEmpty() &&
+                mutedThreadIds.isEmpty() && savedTexts.isEmpty() &&
+                simMap.isEmpty() && notificationPrivacy.isEmpty() &&
+                notificationSound == null && deliveryReports == null &&
+                smartRecognition == null && textSizePercent == 0
+        val count: Int
+            get() = starredKeys.size + pinnedKeys.size + mutedThreadIds.size +
+                savedTexts.size + simMap.size
+    }
+
+    /** Conversation meta (pin/archive/colour + global bubble style). */
+    data class BackupConversationMeta(
+        val entries: Map<Long, ConversationMeta.Meta> = emptyMap(),
+        val bubbleShape: String = "",
+        val defaultBubbleColor: Int = 0
+    ) {
+        val isEmpty: Boolean
+            get() = entries.isEmpty() && bubbleShape.isEmpty() &&
+                defaultBubbleColor == 0
+    }
+
     /** Which sections a restore applies (Backup Manager checkboxes). */
     data class RestoreSelection(
         val contacts: Boolean = true,
@@ -153,13 +202,18 @@ object Backup {
         val tags: BackupTags = BackupTags(),
         val notes: BackupNotes = BackupNotes(),
         val sims: BackupSims = BackupSims(),
+        val messageMeta: BackupMessageMeta = BackupMessageMeta(),
+        val conversationMeta: BackupConversationMeta = BackupConversationMeta(),
+        val messageGroups: List<MessageGroup> = emptyList(),
         /** Sections actually present in the file (v1 files: settings only). */
         val sectionsPresent: Set<String> = emptySet()
     ) {
         val isEmpty: Boolean
             get() = settings == null && styles.isEmpty() && groups.isEmpty() &&
                 contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty() &&
-                tags.isEmpty && notes.isEmpty && sims.isEmpty
+                tags.isEmpty && notes.isEmpty && sims.isEmpty &&
+                messageMeta.isEmpty && conversationMeta.isEmpty &&
+                messageGroups.isEmpty()
     }
 
     data class Applied(
@@ -172,12 +226,13 @@ object Backup {
         val tagsAdded: Int = 0,
         val notesAdded: Int = 0,
         val simsApplied: Int = 0,
+        val messageMetaApplied: Int = 0,
         /** Restored identities no inserted SIM matched (kept, unmatched). */
         val simsUnmatched: List<String> = emptyList()
     ) {
         val anyApplied: Boolean
             get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
-                blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0
+                blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0
     }
 
     // ---- Export -------------------------------------------------------------
@@ -210,11 +265,14 @@ object Backup {
         sections: Set<String> = ALL_SECTIONS,
         tags: BackupTags = BackupTags(),
         notes: BackupNotes = BackupNotes(),
-        sims: BackupSims = BackupSims()
+        sims: BackupSims = BackupSims(),
+        messageMeta: BackupMessageMeta = BackupMessageMeta(),
+        conversationMeta: BackupConversationMeta = BackupConversationMeta(),
+        messageGroups: List<MessageGroup> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("note", HEADER)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("sections", JSONArray(sections.sorted()))
@@ -278,6 +336,18 @@ object Backup {
                 )
             }
             root.put("messages", arr)
+            if (!messageMeta.isEmpty) {
+                root.put("messageMeta", messageMetaToJson(messageMeta))
+            }
+            if (!conversationMeta.isEmpty) {
+                root.put(
+                    "conversationMeta",
+                    conversationMetaToJson(conversationMeta)
+                )
+            }
+            if (messageGroups.isNotEmpty()) {
+                root.put("messageGroups", messageGroupsToJson(messageGroups))
+            }
         }
 
         if (SECTION_BLOCKLIST in sections) {
@@ -288,6 +358,73 @@ object Backup {
         if (SECTION_NOTES in sections) root.put("notes", notesToJson(notes))
         if (SECTION_SIMS in sections) root.put("sims", simsToJson(sims))
         return root.toString(2)
+    }
+
+    private fun messageMetaToJson(meta: BackupMessageMeta): JSONObject {
+        val o = JSONObject()
+        o.put("starred", JSONArray(meta.starredKeys.sorted()))
+        o.put("pinned", JSONArray(meta.pinnedKeys.sorted()))
+        o.put("mutedThreads", JSONArray(meta.mutedThreadIds.sorted()))
+        o.put(
+            "savedTexts",
+            JSONArray(meta.savedTexts.map {
+                com.lephono.bisto.core.SavedTextCodec.encode(it)
+            })
+        )
+        val sims = JSONObject()
+        meta.simMap.forEach { (k, v) -> sims.put(k.toString(), v) }
+        o.put("simByMessage", sims)
+        if (meta.notificationPrivacy.isNotEmpty()) {
+            o.put("notifPrivacy", meta.notificationPrivacy)
+        }
+        meta.notificationSound?.let { o.put("notifSound", it) }
+        meta.deliveryReports?.let { o.put("deliveryReports", it) }
+        meta.smartRecognition?.let { o.put("smartRecognition", it) }
+        o.put("smartDisabledKinds", JSONArray(meta.smartDisabledKinds.sorted()))
+        if (meta.textSizePercent > 0) o.put("textSizePercent", meta.textSizePercent)
+        meta.saveDrafts?.let { o.put("saveDrafts", it) }
+        meta.partialSelection?.let { o.put("partialSelection", it) }
+        meta.copyIncludesSender?.let { o.put("copyIncludesSender", it) }
+        if (meta.incomingBubbleColor != 0) {
+            o.put("incomingBubbleColor", meta.incomingBubbleColor)
+        }
+        return o
+    }
+
+    private fun conversationMetaToJson(
+        meta: BackupConversationMeta
+    ): JSONObject {
+        val o = JSONObject()
+        val entries = JSONObject()
+        meta.entries.forEach { (threadId, entry) ->
+            entries.put(
+                threadId.toString(),
+                JSONObject()
+                    .put("pinned", entry.pinned)
+                    .put("archived", entry.archived)
+                    .put("color", entry.colorArgb)
+            )
+        }
+        o.put("entries", entries)
+        if (meta.bubbleShape.isNotEmpty()) o.put("bubbleShape", meta.bubbleShape)
+        if (meta.defaultBubbleColor != 0) {
+            o.put("defaultBubbleColor", meta.defaultBubbleColor)
+        }
+        return o
+    }
+
+    private fun messageGroupsToJson(groups: List<MessageGroup>): JSONArray {
+        val arr = JSONArray()
+        groups.forEach { g ->
+            arr.put(
+                JSONObject()
+                    .put("title", g.title)
+                    .put("addresses", JSONArray(g.addresses.sorted()))
+                    .put("backgroundColor", g.backgroundColorArgb)
+                // Background image files stay on the device; not exported.
+            )
+        }
+        return arr
     }
 
     private fun tagToJson(tag: ContactTags.Tag): JSONObject = JSONObject().apply {
@@ -449,6 +586,46 @@ object Backup {
         } catch (t: Throwable) {
             BackupSims()
         }
+        val messageMeta = try {
+            BackupMessageMeta(
+                starredKeys = MessageMetaStore.starredKeys(context),
+                pinnedKeys = MessageMetaStore.pinnedKeys(context),
+                mutedThreadIds = MessageMetaStore.mutedThreadIds(context),
+                savedTexts = MessageMetaStore.savedTexts(context),
+                simMap = MessageMetaStore.simMap(context),
+                notificationPrivacy =
+                    MessageMetaStore.notificationPrivacy(context).name,
+                notificationSound = MessageMetaStore.notificationSound(context),
+                deliveryReports = MessageMetaStore.deliveryReports(context),
+                smartRecognition = MessageMetaStore.smartRecognition(context),
+                smartDisabledKinds = MessageMetaStore.smartDisabledKinds(context)
+                    .map { it.name }.toSet(),
+                textSizePercent = MessageMetaStore.messageTextSizePercent(context),
+                saveDrafts = MessageMetaStore.saveDrafts(context),
+                partialSelection = MessageMetaStore.partialSelection(context),
+                copyIncludesSender =
+                    MessageMetaStore.copyIncludesSender(context),
+                incomingBubbleColor =
+                    MessageMetaStore.incomingBubbleColor(context)
+            )
+        } catch (t: Throwable) {
+            BackupMessageMeta()
+        }
+        val conversationMeta = try {
+            BackupConversationMeta(
+                entries = ConversationMeta.all(context),
+                bubbleShape = ConversationMeta.bubbleShape(context).name,
+                defaultBubbleColor =
+                    ConversationMeta.defaultBubbleColor(context)
+            )
+        } catch (t: Throwable) {
+            BackupConversationMeta()
+        }
+        val messageGroups = try {
+            MessageGroups.all(context)
+        } catch (t: Throwable) {
+            emptyList()
+        }
         return exportFull(
             settings = settings,
             styles = styles,
@@ -459,7 +636,10 @@ object Backup {
             blocklist = blocklist,
             tags = tags,
             notes = notes,
-            sims = sims
+            sims = sims,
+            messageMeta = messageMeta,
+            conversationMeta = conversationMeta,
+            messageGroups = messageGroups
         )
     }
 
@@ -518,6 +698,11 @@ object Backup {
                 if (root.has("tags")) present.add(SECTION_TAGS)
                 if (root.has("notes")) present.add(SECTION_NOTES)
                 if (root.has("sims")) present.add(SECTION_SIMS)
+                if (root.has("messageMeta") || root.has("conversationMeta") ||
+                    root.has("messageGroups")
+                ) {
+                    present.add(SECTION_MESSAGES)
+                }
 
                 val settings = root.optJSONObject("settings")?.let { settingsFromJson(it) }
 
@@ -595,12 +780,111 @@ object Backup {
                         ?: BackupNotes(),
                     sims = root.optJSONObject("sims")?.let { simsFromJson(it) }
                         ?: BackupSims(),
+                    messageMeta = root.optJSONObject("messageMeta")
+                        ?.let { messageMetaFromJson(it) } ?: BackupMessageMeta(),
+                    conversationMeta = root.optJSONObject("conversationMeta")
+                        ?.let { conversationMetaFromJson(it) }
+                        ?: BackupConversationMeta(),
+                    messageGroups = root.optJSONArray("messageGroups")
+                        ?.let { messageGroupsFromJson(it) } ?: emptyList(),
                     sectionsPresent = present
                 )
             }
         } catch (t: Throwable) {
             Restored(null, emptyList(), emptyList())
         }
+    }
+
+    private fun stringSet(arr: JSONArray?): Set<String> {
+        val out = LinkedHashSet<String>()
+        arr?.let {
+            for (i in 0 until it.length()) {
+                it.optString(i).takeIf { v -> v.isNotBlank() }?.let { v ->
+                    out.add(v)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun messageMetaFromJson(o: JSONObject): BackupMessageMeta {
+        val muted = LinkedHashSet<Long>()
+        o.optJSONArray("mutedThreads")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optLong(i, -1L).takeIf { it > 0 }?.let { muted.add(it) }
+            }
+        }
+        val sims = HashMap<Long, Int>()
+        o.optJSONObject("simByMessage")?.let { m ->
+            for (k in m.keys()) {
+                val id = k.toLongOrNull() ?: continue
+                val sub = m.optInt(k, -1)
+                if (id > 0 && sub >= 0) sims[id] = sub
+            }
+        }
+        fun optBool(key: String): Boolean? =
+            if (o.has(key)) o.optBoolean(key) else null
+        return BackupMessageMeta(
+            starredKeys = stringSet(o.optJSONArray("starred")),
+            pinnedKeys = stringSet(o.optJSONArray("pinned")),
+            mutedThreadIds = muted,
+            savedTexts = stringSet(o.optJSONArray("savedTexts"))
+                .mapNotNull { com.lephono.bisto.core.SavedTextCodec.decode(it) },
+            simMap = sims,
+            notificationPrivacy = o.optString("notifPrivacy", ""),
+            notificationSound = optBool("notifSound"),
+            deliveryReports = optBool("deliveryReports"),
+            smartRecognition = optBool("smartRecognition"),
+            smartDisabledKinds = stringSet(o.optJSONArray("smartDisabledKinds")),
+            textSizePercent = o.optInt("textSizePercent", 0),
+            saveDrafts = optBool("saveDrafts"),
+            partialSelection = optBool("partialSelection"),
+            copyIncludesSender = optBool("copyIncludesSender"),
+            incomingBubbleColor = o.optInt("incomingBubbleColor", 0)
+        )
+    }
+
+    private fun conversationMetaFromJson(
+        o: JSONObject
+    ): BackupConversationMeta {
+        val entries = HashMap<Long, ConversationMeta.Meta>()
+        o.optJSONObject("entries")?.let { m ->
+            for (k in m.keys()) {
+                val id = k.toLongOrNull() ?: continue
+                val e = m.optJSONObject(k) ?: continue
+                if (id > 0) {
+                    entries[id] = ConversationMeta.Meta(
+                        pinned = e.optBoolean("pinned", false),
+                        archived = e.optBoolean("archived", false),
+                        colorArgb = e.optInt("color", 0)
+                    )
+                }
+            }
+        }
+        return BackupConversationMeta(
+            entries = entries,
+            bubbleShape = o.optString("bubbleShape", ""),
+            defaultBubbleColor = o.optInt("defaultBubbleColor", 0)
+        )
+    }
+
+    private fun messageGroupsFromJson(arr: JSONArray): List<MessageGroup> {
+        val out = ArrayList<MessageGroup>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val title = o.optString("title").trim()
+            if (title.isBlank()) continue
+            out.add(
+                MessageGroup(
+                    id = 0,
+                    title = title,
+                    addresses = stringSet(o.optJSONArray("addresses")),
+                    backgroundColorArgb = o.optInt("backgroundColor", 0),
+                    backgroundImage = ""
+                )
+            )
+        }
+        return out
     }
 
     private fun tagFromJson(o: JSONObject): ContactTags.Tag? {
@@ -797,6 +1081,7 @@ object Backup {
         var tagsAdded = 0
         var notesAdded = 0
         var simsApplied = 0
+        var messageMetaApplied = 0
         val simsUnmatched = ArrayList<String>()
         val db = Db(context.applicationContext)
 
@@ -879,6 +1164,98 @@ object Backup {
                     // Not the default SMS app: provider refuses the write.
                     messagesFailed++
                 }
+            }
+        }
+
+        if (selection.messages &&
+            (!restored.messageMeta.isEmpty ||
+                !restored.conversationMeta.isEmpty ||
+                restored.messageGroups.isNotEmpty())
+        ) {
+            try {
+                val meta = restored.messageMeta
+                MessageMetaStore.restoreStarredKeys(context, meta.starredKeys)
+                MessageMetaStore.restorePinnedKeys(context, meta.pinnedKeys)
+                MessageMetaStore.restoreMutedThreadIds(
+                    context, meta.mutedThreadIds
+                )
+                MessageMetaStore.restoreSavedTexts(context, meta.savedTexts)
+                MessageMetaStore.restoreSimMap(context, meta.simMap)
+                if (meta.notificationPrivacy.isNotEmpty()) {
+                    MessageMetaStore.setNotificationPrivacy(
+                        context,
+                        NotificationPrivacy.fromName(meta.notificationPrivacy)
+                    )
+                }
+                meta.notificationSound?.let {
+                    MessageMetaStore.setNotificationSound(context, it)
+                }
+                meta.deliveryReports?.let {
+                    MessageMetaStore.setDeliveryReports(context, it)
+                }
+                meta.smartRecognition?.let {
+                    MessageMetaStore.setSmartRecognition(context, it)
+                }
+                meta.smartDisabledKinds.forEach { name ->
+                    SmartKind.entries.firstOrNull { it.name == name }?.let {
+                        MessageMetaStore.setSmartKindEnabled(context, it, false)
+                    }
+                }
+                if (meta.textSizePercent > 0) {
+                    MessageMetaStore.setMessageTextSizePercent(
+                        context, meta.textSizePercent
+                    )
+                }
+                meta.saveDrafts?.let {
+                    MessageMetaStore.setSaveDrafts(context, it)
+                }
+                meta.partialSelection?.let {
+                    MessageMetaStore.setPartialSelection(context, it)
+                }
+                meta.copyIncludesSender?.let {
+                    MessageMetaStore.setCopyIncludesSender(context, it)
+                }
+                if (meta.incomingBubbleColor != 0) {
+                    MessageMetaStore.setIncomingBubbleColor(
+                        context, meta.incomingBubbleColor
+                    )
+                }
+                messageMetaApplied += meta.count
+
+                val conv = restored.conversationMeta
+                for ((threadId, entry) in conv.entries) {
+                    if (entry.pinned) {
+                        ConversationMeta.setPinned(context, threadId, true)
+                    }
+                    if (entry.archived) {
+                        ConversationMeta.setArchived(context, threadId, true)
+                    }
+                    if (entry.colorArgb != 0) {
+                        ConversationMeta.setColor(
+                            context, threadId, entry.colorArgb
+                        )
+                    }
+                    messageMetaApplied++
+                }
+                ConversationMeta.BubbleShape.entries
+                    .firstOrNull { it.name == conv.bubbleShape }?.let {
+                        ConversationMeta.setBubbleShape(context, it)
+                    }
+                if (conv.defaultBubbleColor != 0) {
+                    ConversationMeta.setDefaultBubbleColor(
+                        context, conv.defaultBubbleColor
+                    )
+                }
+
+                val existingTitles = MessageGroups.all(context)
+                    .map { it.title.lowercase() }.toSet()
+                for (group in restored.messageGroups) {
+                    if (group.title.lowercase() in existingTitles) continue
+                    if (MessageGroups.saveGroup(context, group) != null) {
+                        messageMetaApplied++
+                    }
+                }
+            } catch (t: Throwable) {
             }
         }
 
@@ -1000,6 +1377,7 @@ object Backup {
             tagsAdded = tagsAdded,
             notesAdded = notesAdded,
             simsApplied = simsApplied,
+            messageMetaApplied = messageMetaApplied,
             simsUnmatched = simsUnmatched
         )
     }

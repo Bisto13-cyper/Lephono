@@ -17,7 +17,14 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import android.content.Intent
+import android.net.Uri
+import android.telephony.SmsMessage as AndroidSmsMessage
+import android.widget.Toast
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,11 +58,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
+import com.lephono.bisto.core.MessageKeys
+import com.lephono.bisto.core.SmartKind
+import com.lephono.bisto.core.SmartSpan
+import com.lephono.bisto.core.SmartTextRecognizer
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
@@ -76,7 +93,12 @@ import com.lephono.bisto.data.OutgoingMessages
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.MessageGroup
 import com.lephono.bisto.data.MessageGroups
+import com.lephono.bisto.data.MessageMetaStore
+import com.lephono.bisto.data.SmsEvents
 import com.lephono.bisto.data.SmsRepo
+import com.lephono.bisto.platform.Lines
+import com.lephono.bisto.platform.Share
+import com.lephono.bisto.platform.SmsBubbles
 import com.lephono.bisto.platform.SmsSender
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.BlockedLabel
@@ -84,6 +106,7 @@ import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.LinkifiedText
+import com.lephono.bisto.ui.openLink
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -97,11 +120,14 @@ fun MessagesScreen(
     model: AppModel,
     groupsTab: Boolean,
     onGroupsTab: (Boolean) -> Unit,
-    onOpenThread: (Long, String, String) -> Unit
+    // threadId, title, address, highlightMessageId (-1 = none; set when a
+    // search hit is tapped so the thread jumps to that message).
+    onOpenThread: (Long, String, String, Long) -> Unit
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    // Smart-search filters: scope 0=all 1=content 2=number;
+    // Smart-search filters: scope 0=all 1=content 2=number 3=OTP 4=links
+    // 5=starred;
     // dateRange 0=any 1=today 2=this week 3=this month.
     var scope by rememberSaveable { mutableStateOf(0) }
     var dateRange by rememberSaveable { mutableStateOf(0) }
@@ -114,6 +140,12 @@ fun MessagesScreen(
     var grouping by remember { mutableStateOf<SmsThread?>(null) }
     var metaTick by remember { mutableStateOf(0) }
     var hits by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
+    // 1.9.20: multi-select conversations, new-message compose, bulk delete.
+    var selectedThreads by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showCompose by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    var listStatus by remember { mutableStateOf<String?>(null) }
+    val listScope = rememberCoroutineScope()
     val blockedNow = model.blocked.collectAsState().value
     val threads = model.threads.collectAsState().value
     val contacts = model.contacts.collectAsState().value
@@ -145,7 +177,26 @@ fun MessagesScreen(
     }
     val messageGroups = remember(metaTick) { MessageGroups.all(context) }
     val meta = remember(metaTick, threads) { ConversationMeta.all(context) }
-    fun metaOf(t: SmsThread) = meta[t.threadId] ?: ConversationMeta.Meta()
+    val mutedIds = remember(metaTick, threads) {
+        MessageMetaStore.mutedThreadIds(context)
+    }
+    fun metaOf(t: SmsThread): ConversationMeta.Meta {
+        val base = meta[t.threadId] ?: ConversationMeta.Meta()
+        return if (base.muted == (t.threadId in mutedIds)) base
+        else base.copy(muted = t.threadId in mutedIds)
+    }
+
+    // Live list refresh: Lephono's own writes emit on SmsEvents; the
+    // provider observer catches writes by other apps. Debounced by the
+    // refresh itself being a single re-query in AppModel.
+    LaunchedEffect(Unit) {
+        SmsEvents.changes.collect { model.refreshSms() }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val repo = SmsRepo(context)
+        val observer = repo.observeProvider { model.refreshSms() }
+        onDispose { repo.stopObservingProvider(observer) }
+    }
     val archivedCount = threads.count { metaOf(it).archived }
 
     val sinceMillis = remember(dateRange) { startOfRange(dateRange) }
@@ -153,7 +204,8 @@ fun MessagesScreen(
     // Full-store search (body/number/date) behind the thread list; the list
     // itself only holds the newest snippet per thread.
     LaunchedEffect(query, scope, dateRange) {
-        if (query.isBlank()) {
+        // OTP/Links/Starred list matching messages even with no query text.
+        if (query.isBlank() && scope < 3) {
             hits = emptyList()
             return@LaunchedEffect
         }
@@ -161,6 +213,9 @@ fun MessagesScreen(
         val repoScope = when (scope) {
             1 -> SmsRepo.SearchScope.CONTENT
             2 -> SmsRepo.SearchScope.NUMBER
+            3 -> SmsRepo.SearchScope.OTP
+            4 -> SmsRepo.SearchScope.LINK
+            5 -> SmsRepo.SearchScope.STARRED
             else -> SmsRepo.SearchScope.ALL
         }
         hits = withContext(Dispatchers.IO) {
@@ -171,6 +226,7 @@ fun MessagesScreen(
     val visibleThreads = remember(threads, meta, showArchived, query, scope, sinceMillis) {
         val base = threads.filter { metaOf(it).archived == showArchived }
         val matched = when {
+            scope >= 3 && query.isBlank() -> emptyList()
             query.isBlank() -> base
             scope == 2 -> base.filter {
                 Phones.digits(it.address).contains(Phones.digits(query)) ||
@@ -205,7 +261,7 @@ fun MessagesScreen(
         return contacts.firstOrNull { c -> c.numbers.any { it.normalized.endsWith(tail) } }
     }
 
-    fun open(t: SmsThread) {
+    fun open(t: SmsThread, highlightId: Long = -1L) {
         ActivityLogStore.record(
             context, ActivityLog.MESSAGE,
             model.nameFor(t.address) ?: Phones.format(t.address),
@@ -217,8 +273,52 @@ fun MessagesScreen(
         onOpenThread(
             t.threadId,
             model.nameFor(t.address) ?: Phones.format(t.address),
-            t.address
+            t.address,
+            highlightId
         )
+    }
+
+    // ---- 1.9.20 multi-select conversations --------------------------------
+    fun toggleThreadSelected(t: SmsThread) {
+        selectedThreads = if (t.threadId in selectedThreads) {
+            selectedThreads - t.threadId
+        } else {
+            selectedThreads + t.threadId
+        }
+    }
+
+    fun bulkApply(action: (SmsThread) -> Unit) {
+        val targets = threads.filter { it.threadId in selectedThreads }
+        targets.forEach(action)
+        listStatus = context.getString(R.string.mm_bulk_done, targets.size)
+        selectedThreads = emptySet()
+        metaTick++
+        model.refreshSms()
+    }
+
+    fun bulkDelete() {
+        val targets = threads.filter { it.threadId in selectedThreads }
+        listScope.launch {
+            var deleted = 0
+            var refused = false
+            withContext(Dispatchers.IO) {
+                val repo = SmsRepo(context)
+                for (t in targets) {
+                    val rows = repo.deleteConversation(t.threadId)
+                    if (rows > 0) deleted++ else if (rows < 0) refused = true
+                }
+            }
+            listStatus = when {
+                refused && deleted == 0 ->
+                    context.getString(R.string.mm_delete_refused)
+                else -> context.getString(
+                    R.string.mm_deleted_conversations, deleted
+                )
+            }
+            selectedThreads = emptySet()
+            metaTick++
+            model.refreshSms()
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -254,6 +354,91 @@ fun MessagesScreen(
                 selected = false,
                 onClick = { showBubbleStyle = true },
                 label = { Text(stringResource(R.string.m18_bubble_style), maxLines = 1, softWrap = false) }
+            )
+        }
+
+        // Multi-select bar: visible in every tab once a long-press starts
+        // a selection (bulk archive/pin/mute/delete, honest delete below).
+        if (selectedThreads.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    stringResource(R.string.mm_selected_count, selectedThreads.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, softWrap = false
+                )
+                TextButton(onClick = {
+                    bulkApply { t ->
+                        ConversationMeta.setArchived(
+                            context, t.threadId, !showArchived, t.address
+                        )
+                    }
+                }) {
+                    Text(
+                        stringResource(
+                            if (showArchived) R.string.m18_unarchive
+                            else R.string.m18_archive
+                        ), maxLines = 1, softWrap = false
+                    )
+                }
+                TextButton(onClick = {
+                    bulkApply { t ->
+                        ConversationMeta.setPinned(
+                            context, t.threadId, true, t.address
+                        )
+                    }
+                }) { Text(stringResource(R.string.m18_pin), maxLines = 1, softWrap = false) }
+                TextButton(onClick = {
+                    bulkApply { t ->
+                        ConversationMeta.setMuted(
+                            context, t.threadId, true, t.address
+                        )
+                    }
+                }) { Text(stringResource(R.string.mm_mute), maxLines = 1, softWrap = false) }
+                TextButton(onClick = {
+                    bulkApply { t ->
+                        ConversationMeta.setMuted(
+                            context, t.threadId, false, t.address
+                        )
+                    }
+                }) { Text(stringResource(R.string.mm_unmute), maxLines = 1, softWrap = false) }
+                if (selectedThreads.size == 1) {
+                    TextButton(onClick = {
+                        grouping = threads.firstOrNull {
+                            it.threadId in selectedThreads
+                        }
+                    }) {
+                        Text(
+                            stringResource(R.string.mm_more_actions),
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+                TextButton(onClick = { confirmBulkDelete = true }) {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+                TextButton(onClick = { selectedThreads = emptySet() }) {
+                    Text(stringResource(R.string.cancel), maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        if (listStatus != null) {
+            Text(
+                listStatus ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
             )
         }
 
@@ -360,8 +545,15 @@ fun MessagesScreen(
                         blocked = com.lephono.bisto.data.BlocklistRepo
                             .matches(t.address, blockedNow),
                         meta = metaOf(t),
-                        onClick = { open(t) },
-                        onLongClick = { grouping = t }
+                        selected = t.threadId in selectedThreads,
+                        onClick = {
+                            if (selectedThreads.isNotEmpty()) {
+                                toggleThreadSelected(t)
+                            } else {
+                                open(t)
+                            }
+                        },
+                        onLongClick = { toggleThreadSelected(t) }
                     )
                 }
             }
@@ -385,6 +577,9 @@ fun MessagesScreen(
                 FilterChip(scope == 0, { scope = 0 }, label = { Text(stringResource(R.string.m18_search_all), maxLines = 1, softWrap = false) })
                 FilterChip(scope == 1, { scope = 1 }, label = { Text(stringResource(R.string.m18_search_content), maxLines = 1, softWrap = false) })
                 FilterChip(scope == 2, { scope = 2 }, label = { Text(stringResource(R.string.m18_search_number), maxLines = 1, softWrap = false) })
+                FilterChip(scope == 3, { scope = 3 }, label = { Text(stringResource(R.string.mm_search_otp), maxLines = 1, softWrap = false) })
+                FilterChip(scope == 4, { scope = 4 }, label = { Text(stringResource(R.string.mm_search_links), maxLines = 1, softWrap = false) })
+                FilterChip(scope == 5, { scope = 5 }, label = { Text(stringResource(R.string.mm_search_starred), maxLines = 1, softWrap = false) })
                 FilterChip(dateRange == 0, { dateRange = 0 }, label = { Text(stringResource(R.string.m18_date_any), maxLines = 1, softWrap = false) })
                 FilterChip(dateRange == 1, { dateRange = 1 }, label = { Text(stringResource(R.string.m18_date_today), maxLines = 1, softWrap = false) })
                 FilterChip(dateRange == 2, { dateRange = 2 }, label = { Text(stringResource(R.string.m18_date_week), maxLines = 1, softWrap = false) })
@@ -396,17 +591,17 @@ fun MessagesScreen(
                     title = stringResource(R.string.no_threads),
                     body = stringResource(R.string.no_threads_body)
                 )
-                showArchived && query.isBlank() && visibleThreads.isEmpty() -> EmptyState(
+                showArchived && query.isBlank() && scope < 3 && visibleThreads.isEmpty() -> EmptyState(
                     title = stringResource(R.string.m18_archived),
                     body = stringResource(R.string.m18_no_archived)
                 )
-                query.isNotBlank() && visibleThreads.isEmpty() && visibleHits.isEmpty() ->
+                (query.isNotBlank() || scope >= 3) && visibleThreads.isEmpty() && visibleHits.isEmpty() ->
                     EmptyState(
                         title = stringResource(R.string.search_messages),
                         body = stringResource(R.string.m18_search_no_results)
                     )
                 else -> LazyColumn(Modifier.fillMaxSize()) {
-                    if (query.isNotBlank() && visibleThreads.isNotEmpty()) {
+                    if ((query.isNotBlank() || scope >= 3) && visibleThreads.isNotEmpty()) {
                         item { SectionLabel(stringResource(R.string.m18_search_conversations)) }
                     }
                     items(visibleThreads, key = { "t" + it.threadId }) { t ->
@@ -416,11 +611,18 @@ fun MessagesScreen(
                             blocked = com.lephono.bisto.data.BlocklistRepo
                                 .matches(t.address, blockedNow),
                             meta = metaOf(t),
-                            onClick = { open(t) },
-                            onLongClick = { grouping = t }
+                            selected = t.threadId in selectedThreads,
+                            onClick = {
+                                if (selectedThreads.isNotEmpty()) {
+                                    toggleThreadSelected(t)
+                                } else {
+                                    open(t)
+                                }
+                            },
+                            onLongClick = { toggleThreadSelected(t) }
                         )
                     }
-                    if (query.isNotBlank() && visibleHits.isNotEmpty()) {
+                    if ((query.isNotBlank() || scope >= 3) && visibleHits.isNotEmpty()) {
                         item { SectionLabel(stringResource(R.string.m18_search_messages_section)) }
                         items(visibleHits, key = { "m" + it.id }) { m ->
                             SearchHitRow(
@@ -432,7 +634,8 @@ fun MessagesScreen(
                                     onOpenThread(
                                         m.threadId,
                                         model.nameFor(m.address) ?: Phones.format(m.address),
-                                        m.address
+                                        m.address,
+                                        m.id
                                     )
                                 }
                             )
@@ -440,6 +643,19 @@ fun MessagesScreen(
                     }
                 }
             }
+        }
+    }
+    if (!groupsTab) {
+        FloatingActionButton(
+            onClick = { showCompose = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp)
+        ) {
+            Icon(
+                lephonoActionIcon("edit"),
+                contentDescription = stringResource(R.string.mm_new_message)
+            )
         }
     }
     if (groupsTab) {
@@ -468,6 +684,58 @@ fun MessagesScreen(
 
     if (showBubbleStyle) {
         BubbleStyleDialog(onDismiss = { showBubbleStyle = false; metaTick++ })
+    }
+
+    if (showCompose) {
+        ComposeDialog(
+            model = model,
+            onDismiss = { showCompose = false },
+            onSent = { status ->
+                showCompose = false
+                listStatus = status
+                metaTick++
+                model.refreshSms()
+            },
+            onOpenSingle = { address, name ->
+                showCompose = false
+                listScope.launch {
+                    val threadId = withContext(Dispatchers.IO) {
+                        SmsRepo(context).threadIdForAddress(address)
+                    }
+                    onOpenThread(threadId, name, address, -1L)
+                }
+            }
+        )
+    }
+
+    if (confirmBulkDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = {
+                Text(
+                    stringResource(
+                        R.string.mm_delete_conversations, selectedThreads.size
+                    )
+                )
+            },
+            text = { Text(stringResource(R.string.mm_delete_conversation_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBulkDelete = false
+                    bulkDelete()
+                }) {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulkDelete = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     val target = grouping
@@ -505,6 +773,31 @@ fun MessagesScreen(
                                 if (targetMeta.archived) R.string.m18_unarchive
                                 else R.string.m18_archive
                             )
+                        )
+                    }
+                    TextButton(onClick = {
+                        ConversationMeta.setMuted(
+                            context, target.threadId, !targetMeta.muted,
+                            target.address
+                        )
+                        metaTick++; grouping = null
+                        selectedThreads = emptySet()
+                    }) {
+                        Text(
+                            stringResource(
+                                if (targetMeta.muted) R.string.mm_unmute
+                                else R.string.mm_mute
+                            )
+                        )
+                    }
+                    TextButton(onClick = {
+                        grouping = null
+                        selectedThreads = setOf(target.threadId)
+                        confirmBulkDelete = true
+                    }) {
+                        Text(
+                            stringResource(R.string.mm_delete_conversation),
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                     Spacer(Modifier.size(6.dp))
@@ -1193,13 +1486,22 @@ private fun ThreadRow(
     name: String?,
     blocked: Boolean = false,
     meta: ConversationMeta.Meta = ConversationMeta.Meta(),
+    selected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
 ) {
     val display = name ?: Phones.format(thread.address)
+    val unread = thread.unreadCount > 0
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(
+                when {
+                    selected -> MaterialTheme.colorScheme.primaryContainer
+                    unread -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    else -> Color.Transparent
+                }
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1220,29 +1522,64 @@ private fun ThreadRow(
                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                 )
             }
+            if (selected) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        lephonoActionIcon("check"),
+                        contentDescription = stringResource(R.string.selected),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
         }
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    display, style = MaterialTheme.typography.bodyLarge,
+                    display,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal
+                    ),
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 if (blocked) {
                     Spacer(Modifier.size(8.dp))
                     BlockedLabel()
                 }
+                if (meta.muted) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.mm_muted),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, softWrap = false
+                    )
+                }
             }
             Text(
                 thread.snippet,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = if (unread) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (meta.pinned || meta.archived) {
+            if (meta.pinned || meta.archived || unread) {
                 Text(
                     text = listOfNotNull(
+                        if (unread) stringResource(
+                            R.string.mm_unread_count, thread.unreadCount
+                        ) else null,
                         if (meta.pinned) stringResource(R.string.m18_pinned) else null,
                         if (meta.archived) stringResource(R.string.m18_archived) else null
                     ).joinToString(" · "),
@@ -1251,11 +1588,34 @@ private fun ThreadRow(
                 )
             }
         }
-        Text(
-            localizeDigits(Format.time(thread.date), com.lephono.bisto.ui.LocalDigits.current),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                localizeDigits(Format.time(thread.date), com.lephono.bisto.ui.LocalDigits.current),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal
+                ),
+                color = if (unread) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (unread) {
+                Spacer(Modifier.size(4.dp))
+                Box(
+                    Modifier
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        localizeDigits(
+                            thread.unreadCount.toString(),
+                            com.lephono.bisto.ui.LocalDigits.current
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1265,16 +1625,18 @@ fun ThreadScreen(
     threadId: Long,
     title: String,
     address: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    highlightMessageId: Long = -1L
 ) {
     val context = LocalContext.current
     // Draft is hoisted, keyed per conversation and persisted on every
-    // keystroke (1.9.18). Before, it was a plain unkeyed remember inside
-    // the non-empty-messages branch: the composer leaving composition
-    // (empty<->non-empty flip on load/refresh, navigation, rotation)
-    // disposed the state and the typed text vanished mid-typing.
+    // keystroke (1.9.18), unless Settings > Messages > Draft behavior
+    // turned automatic saving off (then it lives only in this state).
+    val saveDrafts = remember { MessageMetaStore.saveDrafts(context) }
     var draft by rememberSaveable(threadId, address) {
-        mutableStateOf(MessageDrafts.get(context, threadId, address))
+        mutableStateOf(
+            if (saveDrafts) MessageDrafts.get(context, threadId, address) else ""
+        )
     }
     var bubbles by remember(threadId, address) {
         mutableStateOf<List<ThreadBubble>>(emptyList())
@@ -1288,19 +1650,66 @@ fun ThreadScreen(
     var showOptions by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
+    // 1.9.20 thread state: selection, actions, search, highlight, SIM.
+    var selectedKeys by remember(threadId, address) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var actionBubble by remember { mutableStateOf<ThreadBubble?>(null) }
+    var detailsBubble by remember { mutableStateOf<ThreadBubble?>(null) }
+    var forwardBubble by remember { mutableStateOf<ThreadBubble?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<ThreadBubble>>(emptyList()) }
+    var spanAction by remember { mutableStateOf<SmartSpan?>(null) }
+    var textSelectionKey by remember { mutableStateOf<String?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchIndex by remember { mutableStateOf(0) }
+    var highlightKey by remember(threadId, address) {
+        mutableStateOf<String?>(null)
+    }
+    var chosenSim by rememberSaveable(threadId, address) {
+        mutableStateOf<Int?>(null)
+    }
+    var confirmDeleteConversation by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val loadGeneration = remember(threadId, address) { LoadGeneration() }
-    // The polling effect below outlives recompositions; read the latest
-    // optimistic/bubble state through these instead of a stale closure.
     val currentOptimistic by rememberUpdatedState(optimistic)
     val currentBubbles by rememberUpdatedState(bubbles)
     val meta = remember(metaTick, threadId) { ConversationMeta.get(context, threadId) }
     val shape = remember(metaTick) { ConversationMeta.bubbleShape(context) }
     val defaultColour = remember(metaTick) { ConversationMeta.defaultBubbleColor(context) }
+    val incomingColour = remember(metaTick) {
+        MessageMetaStore.incomingBubbleColor(context)
+    }
+    val smartKinds = remember(metaTick) {
+        MessageMetaStore.smartEnabledKinds(context)
+    }
+    val textSizePercent = remember(metaTick) {
+        MessageMetaStore.messageTextSizePercent(context)
+    }
+    val partialSelection = remember(metaTick) {
+        MessageMetaStore.partialSelection(context)
+    }
+    val starredKeys = remember(metaTick, bubbles) {
+        MessageMetaStore.starredKeys(context)
+    }
+    val pinnedKeys = remember(metaTick, bubbles) {
+        MessageMetaStore.pinnedKeys(context)
+    }
+    val lines = remember(metaTick) {
+        try {
+            Lines.list(context)
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
     val blocked = com.lephono.bisto.data.BlocklistRepo.matches(
         address, model.blocked.collectAsState().value
     )
     val smsRoleHeld = model.smsRoleHeld.collectAsState().value
+
+    fun keyOf(bubble: ThreadBubble): String? =
+        MessageKeys.of(bubble.providerId, bubble.record?.clientId)
 
     // Merge provider rows with locally tracked outgoing records. The
     // generation guard means only the newest load may apply, so a slow
@@ -1330,10 +1739,18 @@ fun ThreadScreen(
                     failure = record?.failure,
                     record = record,
                     providerId = m.id,
-                    showState = record != null ||
+                    showState = record != null || m.delivered ||
                         m.type == MessageSend.TYPE_OUTBOX ||
                         m.type == MessageSend.TYPE_QUEUED ||
-                        m.type == MessageSend.TYPE_FAILED
+                        m.type == MessageSend.TYPE_FAILED,
+                    type = m.type,
+                    read = m.read,
+                    subscriptionId = if (m.subscriptionId >= 0) {
+                        m.subscriptionId
+                    } else {
+                        record?.subscriptionId ?: -1
+                    },
+                    delivered = m.delivered || record?.delivered == true
                 )
             }
             val local = unmatched.map { record ->
@@ -1346,7 +1763,15 @@ fun ThreadScreen(
                     failure = record.failure,
                     record = record,
                     providerId = record.providerId,
-                    showState = true
+                    showState = true,
+                    type = when (record.state) {
+                        SendState.SENT -> MessageSend.TYPE_SENT
+                        SendState.FAILED -> MessageSend.TYPE_FAILED
+                        SendState.SENDING -> MessageSend.TYPE_OUTBOX
+                    },
+                    read = true,
+                    subscriptionId = record.subscriptionId,
+                    delivered = record.delivered
                 )
             }
             (rows + local).sortedWith(
@@ -1356,19 +1781,110 @@ fun ThreadScreen(
         if (loadGeneration.isCurrent(generation)) bubbles = loaded
     }
 
-    LaunchedEffect(threadId, address) {
+    fun markReadAndCancel() {
         model.markThreadRead(threadId)
-        // Poll while the thread is open: picks up sentIntent results and
-        // incoming messages; faster while something is still sending.
+        SmsBubbles.cancelForThread(context, threadId, address)
+    }
+
+    LaunchedEffect(threadId, address) {
+        markReadAndCancel()
+        refresh()
+    }
+    // Live updates: Lephono's own writes emit on SmsEvents the moment they
+    // happen; the provider observer catches other apps' writes. The slow
+    // poll stays as a fallback for sent-result changes nothing emitted.
+    LaunchedEffect(threadId, address) {
+        SmsEvents.changes.collect { change ->
+            val mine = change.threadId == threadId ||
+                (change.address.isNotBlank() &&
+                    Phones.tail(Phones.normalize(change.address)) ==
+                    Phones.tail(Phones.normalize(address)))
+            if (mine) {
+                if (change.kind == SmsEvents.Kind.INCOMING) {
+                    markReadAndCancel()
+                }
+                refresh()
+                model.refreshSms()
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(threadId, address) {
+        val repo = SmsRepo(context)
+        val observer = repo.observeProvider { refreshTick++ }
+        onDispose { repo.stopObservingProvider(observer) }
+    }
+    LaunchedEffect(threadId, address) {
         while (true) {
-            refresh()
             delay(
-                if (currentBubbles.any { it.state == SendState.SENDING }) 1500 else 4000
+                if (currentBubbles.any { it.state == SendState.SENDING }) 1500
+                else 6000
             )
+            refresh()
         }
     }
     LaunchedEffect(refreshTick) {
         if (refreshTick > 0) refresh()
+    }
+
+    // Chronological items with day separators, reversed for the
+    // reverseLayout list (newest anchored at the bottom).
+    val displayItems = remember(bubbles) {
+        val chronological = ArrayList<ThreadListItem>()
+        var lastDay = Long.MIN_VALUE
+        for (bubble in bubbles) {
+            val day = dayStart(bubble.date)
+            if (day != lastDay) {
+                chronological.add(
+                    ThreadListItem(
+                        key = "day$day",
+                        bubble = null,
+                        dayLabel = dayLabelText(context, bubble.date)
+                    )
+                )
+                lastDay = day
+            }
+            chronological.add(
+                ThreadListItem(key = bubble.key, bubble = bubble, dayLabel = null)
+            )
+        }
+        chronological.asReversed()
+    }
+
+    fun jumpToKey(key: String) {
+        highlightKey = key
+        val index = displayItems.indexOfFirst { it.key == key }
+        if (index >= 0) {
+            scope.launch { listState.animateScrollToItem(index) }
+        }
+    }
+
+    // Search-hit / pinned jump target from the list.
+    LaunchedEffect(highlightMessageId, bubbles.isNotEmpty()) {
+        if (highlightMessageId > 0 && bubbles.isNotEmpty()) {
+            jumpToKey("p$highlightMessageId")
+        }
+    }
+
+    val searchMatches = remember(bubbles, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) emptyList()
+        else bubbles.filter { it.body.contains(q, ignoreCase = true) }
+    }
+    LaunchedEffect(searchQuery) {
+        searchIndex = 0
+        if (searchMatches.isNotEmpty()) {
+            jumpToKey(searchMatches.first().key)
+        }
+    }
+
+    val pinnedBubbles = remember(bubbles, pinnedKeys) {
+        bubbles.filter { bubble ->
+            keyOf(bubble)?.let { it in pinnedKeys } == true
+        }
+    }
+
+    fun persistDraft(text: String) {
+        if (saveDrafts) MessageDrafts.put(context, threadId, address, text)
     }
 
     fun sendDraft() {
@@ -1381,19 +1897,21 @@ fun ThreadScreen(
             threadId = threadId,
             address = address,
             body = text,
-            date = System.currentTimeMillis()
+            date = System.currentTimeMillis(),
+            subscriptionId = SmsSender.resolveSubscriptionId(context, chosenSim)
         )
         refreshTick++
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                SmsSender.sendTracked(context, threadId, address, text, clientId)
+                SmsSender.sendTracked(
+                    context, threadId, address, text, clientId,
+                    subscriptionId = chosenSim
+                )
             }
             optimistic = optimistic.filter { it.clientId != clientId }
             when (result) {
                 is SmsSender.Result.Accepted -> {
                     status = null
-                    // Clear only after the send was accepted, and only if
-                    // the user has not typed something new meanwhile.
                     if (MessageSend.shouldClearDraft(true) &&
                         draft.trim() == text
                     ) {
@@ -1409,13 +1927,12 @@ fun ThreadScreen(
                     )
                 }
                 is SmsSender.Result.Rejected -> {
-                    // Draft stays exactly as typed; the failed bubble and
-                    // this banner both say why.
                     status = context.getString(failureTextRes(result.failure))
                 }
             }
             sending = false
             refreshTick++
+            model.refreshSms()
         }
     }
 
@@ -1446,11 +1963,8 @@ fun ThreadScreen(
     }
 
     fun editBubble(bubble: ThreadBubble) {
-        // Failed text goes back into the composer (and the persisted
-        // draft); the failed bubble/record is removed so it cannot be
-        // sent twice by accident.
         draft = bubble.body
-        MessageDrafts.put(context, threadId, address, bubble.body)
+        persistDraft(bubble.body)
         status = null
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -1458,6 +1972,58 @@ fun ThreadScreen(
                 SmsRepo(context).deleteMessage(bubble.providerId)
             }
             refreshTick++
+        }
+    }
+
+    fun deleteBubbles(targets: List<ThreadBubble>) {
+        scope.launch {
+            var deleted = 0
+            var refused = false
+            withContext(Dispatchers.IO) {
+                val repo = SmsRepo(context)
+                for (bubble in targets) {
+                    var ok = true
+                    if (bubble.providerId > 0) {
+                        ok = repo.deleteMessage(bubble.providerId)
+                        if (!ok) refused = true
+                    }
+                    if (ok) {
+                        bubble.record?.let {
+                            OutgoingMessages.remove(context, it.clientId)
+                        }
+                        deleted++
+                    }
+                }
+            }
+            status = when {
+                refused && deleted == 0 ->
+                    context.getString(R.string.mm_delete_refused)
+                deleted > 0 -> context.getString(
+                    R.string.mm_message_deleted
+                )
+                else -> null
+            }
+            selectedKeys = emptySet()
+            metaTick++
+            refreshTick++
+            model.refreshSms()
+        }
+    }
+
+    fun combinedText(targets: List<ThreadBubble>): String {
+        val includeSender = MessageMetaStore.copyIncludesSender(context)
+        return targets.sortedBy { it.date }.joinToString("\n\n") { bubble ->
+            if (includeSender) {
+                val who = if (bubble.mine) {
+                    context.getString(R.string.mm_detail_to) + " " + title
+                } else {
+                    title
+                }
+                who + " · " + Format.dayLabel(bubble.date) + " " +
+                    Format.time(bubble.date) + "\n" + bubble.body
+            } else {
+                bubble.body
+            }
         }
     }
 
@@ -1479,14 +2045,240 @@ fun ThreadScreen(
         )
     }
 
+    // ---- Dialogs -----------------------------------------------------------
+    actionBubble?.let { bubble ->
+        val key = keyOf(bubble)
+        val starred = key != null && key in starredKeys
+        val pinned = key != null && key in pinnedKeys
+        AlertDialog(
+            onDismissRequest = { actionBubble = null },
+            title = { Text(stringResource(R.string.mm_more_actions)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ActionRow(R.string.mm_copy) {
+                        Share.copy(context, bubble.body)
+                        toast(context, R.string.mm_copied)
+                        actionBubble = null
+                    }
+                    if (partialSelection) {
+                        ActionRow(R.string.mm_select_text) {
+                            textSelectionKey = bubble.key
+                            actionBubble = null
+                        }
+                    }
+                    ActionRow(R.string.mm_forward) {
+                        forwardBubble = bubble
+                        actionBubble = null
+                    }
+                    ActionRow(R.string.mm_share) {
+                        shareText(context, bubble.body)
+                        actionBubble = null
+                    }
+                    ActionRow(R.string.mm_reply) {
+                        val quoted = bubble.body.lineSequence()
+                            .joinToString("\n") { "> $it" }
+                        draft = if (draft.isBlank()) quoted + "\n"
+                        else quoted + "\n" + draft
+                        persistDraft(draft)
+                        actionBubble = null
+                    }
+                    if (key != null) {
+                        ActionRow(
+                            if (starred) R.string.mm_unstar else R.string.mm_star
+                        ) {
+                            MessageMetaStore.setStarred(context, key, !starred)
+                            metaTick++
+                            actionBubble = null
+                        }
+                        ActionRow(
+                            if (pinned) R.string.mm_unpin_message
+                            else R.string.mm_pin_message
+                        ) {
+                            MessageMetaStore.setPinnedMessage(
+                                context, key, !pinned
+                            )
+                            metaTick++
+                            actionBubble = null
+                        }
+                    }
+                    ActionRow(R.string.mm_select) {
+                        selectedKeys = selectedKeys + bubble.key
+                        actionBubble = null
+                    }
+                    ActionRow(R.string.mm_details) {
+                        detailsBubble = bubble
+                        actionBubble = null
+                    }
+                    ActionRow(R.string.mm_delete_message, danger = true) {
+                        deleteTargets = listOf(bubble)
+                        actionBubble = null
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionBubble = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    detailsBubble?.let { bubble ->
+        val simLabel = if (bubble.subscriptionId >= 0) {
+            Lines.labelFor(context, bubble.subscriptionId)
+                .ifBlank { stringResource(R.string.mm_sim_unavailable) }
+        } else {
+            stringResource(R.string.mm_sim_unavailable)
+        }
+        AlertDialog(
+            onDismissRequest = { detailsBubble = null },
+            title = { Text(stringResource(R.string.mm_message_details)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailRow(
+                        R.string.mm_detail_date,
+                        Format.dayLabel(bubble.date) + " " + Format.time(bubble.date)
+                    )
+                    DetailRow(
+                        if (bubble.mine) R.string.mm_detail_to
+                        else R.string.mm_detail_from,
+                        title + " (" + Phones.format(address) + ")"
+                    )
+                    DetailRow(
+                        R.string.mm_detail_status,
+                        stringResource(
+                            when {
+                                bubble.delivered -> R.string.mm_delivered
+                                bubble.state == SendState.SENDING ->
+                                    R.string.msg_sending
+                                bubble.state == SendState.FAILED ->
+                                    R.string.msg_not_sent
+                                bubble.mine -> R.string.msg_sent
+                                bubble.read -> R.string.mm_status_received
+                                else -> R.string.mm_status_unread
+                            }
+                        )
+                    )
+                    DetailRow(
+                        R.string.mm_detail_type,
+                        stringResource(
+                            when (bubble.type) {
+                                MessageSend.TYPE_INBOX -> R.string.mm_type_received
+                                MessageSend.TYPE_SENT -> R.string.mm_type_sent
+                                MessageSend.TYPE_OUTBOX, MessageSend.TYPE_QUEUED ->
+                                    R.string.mm_type_sending
+                                MessageSend.TYPE_FAILED -> R.string.mm_type_failed
+                                MessageSend.TYPE_DRAFT -> R.string.mm_type_draft
+                                else -> R.string.mm_type_other
+                            }
+                        )
+                    )
+                    DetailRow(R.string.mm_detail_sim, simLabel)
+                    if (keyOf(bubble)?.let { it in starredKeys } == true) {
+                        DetailRow(R.string.mm_starred, "★")
+                    }
+                    if (keyOf(bubble)?.let { it in pinnedKeys } == true) {
+                        DetailRow(R.string.mm_pinned_label, "📌")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailsBubble = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
+    forwardBubble?.let { bubble ->
+        ForwardDialog(
+            model = model,
+            body = bubble.body,
+            onDismiss = { forwardBubble = null },
+            onDone = { label ->
+                forwardBubble = null
+                status = context.getString(R.string.mm_forwarded_draft, label)
+            }
+        )
+    }
+
+    if (deleteTargets.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { deleteTargets = emptyList() },
+            title = {
+                Text(
+                    stringResource(
+                        R.string.mm_delete_messages, deleteTargets.size
+                    )
+                )
+            },
+            text = { Text(stringResource(R.string.mm_delete_message_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = deleteTargets
+                    deleteTargets = emptyList()
+                    deleteBubbles(targets)
+                }) {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargets = emptyList() }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (confirmDeleteConversation) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteConversation = false },
+            title = { Text(stringResource(R.string.mm_delete_conversation)) },
+            text = { Text(stringResource(R.string.mm_delete_conversation_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteConversation = false
+                    scope.launch {
+                        val rows = withContext(Dispatchers.IO) {
+                            SmsRepo(context).deleteConversation(threadId)
+                        }
+                        if (rows >= 0) {
+                            model.refreshSms()
+                            onBack()
+                        } else {
+                            status = context.getString(
+                                R.string.mm_delete_refused
+                            )
+                        }
+                    }
+                }) {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteConversation = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    spanAction?.let { span ->
+        SpanActionDialog(span = span, onDismiss = { spanAction = null })
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .imePadding()
     ) {
-        // Header: back + name only. Colour/Pin/Archive live in the
-        // overflow menu — as chips beside the title they were squeezed
-        // until "Archive" wrapped letter by letter.
+        // Header: avatar + name + address; actions in the overflow menu.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1499,14 +2291,15 @@ fun ThreadScreen(
                     contentDescription = stringResource(R.string.back)
                 )
             }
-            if (meta.colorArgb != 0) {
-                Box(
-                    Modifier
-                        .size(12.dp)
-                        .background(Color(meta.colorArgb), CircleShape)
-                )
-                Spacer(Modifier.size(8.dp))
-            }
+            Avatar(
+                initials = title.take(2),
+                colour = if (meta.colorArgb != 0) Color(meta.colorArgb)
+                else ContactColours[
+                    Math.floorMod(title.hashCode(), ContactColours.size)
+                ],
+                size = 40
+            )
+            Spacer(Modifier.size(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1521,9 +2314,18 @@ fun ThreadScreen(
                         Spacer(Modifier.size(8.dp))
                         BlockedLabel()
                     }
+                    if (meta.muted) {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            stringResource(R.string.mm_muted),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
                 }
                 Text(
-                    text = stringResource(
+                    text = Phones.format(address) + " · " + stringResource(
                         if (smsRoleHeld) R.string.sms_role_held
                         else R.string.message_read_only
                     ),
@@ -1532,6 +2334,14 @@ fun ThreadScreen(
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = { searchOpen = !searchOpen }) {
+                Icon(
+                    lephonoActionIcon("search"),
+                    contentDescription = stringResource(
+                        R.string.mm_search_in_conversation
+                    )
                 )
             }
             Box {
@@ -1548,12 +2358,31 @@ fun ThreadScreen(
                     onDismissRequest = { showOptions = false }
                 ) {
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.mm_search_in_conversation)) },
+                        onClick = { showOptions = false; searchOpen = true }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (meta.muted) R.string.mm_unmute
+                                    else R.string.mm_mute
+                                )
+                            )
+                        },
+                        onClick = {
+                            ConversationMeta.setMuted(
+                                context, threadId, !meta.muted, address
+                            )
+                            metaTick++
+                            showOptions = false
+                        }
+                    )
+                    DropdownMenuItem(
                         text = {
                             Text(
                                 (if (meta.colorArgb != 0) "✓ " else "") +
-                                    stringResource(R.string.m18_conversation_colour),
-                                maxLines = 1,
-                                softWrap = false
+                                    stringResource(R.string.m18_conversation_colour)
                             )
                         },
                         onClick = {
@@ -1567,9 +2396,7 @@ fun ThreadScreen(
                                 stringResource(
                                     if (meta.pinned) R.string.m18_unpin
                                     else R.string.m18_pin
-                                ),
-                                maxLines = 1,
-                                softWrap = false
+                                )
                             )
                         },
                         onClick = {
@@ -1586,9 +2413,7 @@ fun ThreadScreen(
                                 stringResource(
                                     if (meta.archived) R.string.m18_unarchive
                                     else R.string.m18_archive
-                                ),
-                                maxLines = 1,
-                                softWrap = false
+                                )
                             )
                         },
                         onClick = {
@@ -1599,13 +2424,164 @@ fun ThreadScreen(
                             showOptions = false
                         }
                     )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.mm_delete_conversation)) },
+                        onClick = {
+                            showOptions = false
+                            confirmDeleteConversation = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.mm_mms_not_supported),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = {},
+                        enabled = false
+                    )
                 }
             }
         }
 
-        // Thread fills the space between header and composer; reverse
-        // layout anchors the newest message at the bottom instead of
-        // leaving a huge empty area under a top-aligned list.
+        if (searchOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.mm_search_in_conversation),
+                            maxLines = 1, softWrap = false
+                        )
+                    },
+                    singleLine = true
+                )
+                Text(
+                    if (searchQuery.isBlank()) ""
+                    else if (searchMatches.isEmpty()) {
+                        stringResource(R.string.mm_no_search_results)
+                    } else {
+                        stringResource(
+                            R.string.mm_search_results_count, searchMatches.size
+                        ) + " (" + (searchIndex + 1) + "/" +
+                            searchMatches.size + ")"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+                TextButton(
+                    enabled = searchMatches.isNotEmpty(),
+                    onClick = {
+                        searchIndex = (searchIndex - 1 + searchMatches.size) %
+                            searchMatches.size
+                        jumpToKey(searchMatches[searchIndex].key)
+                    }
+                ) { Text(stringResource(R.string.mm_previous)) }
+                TextButton(
+                    enabled = searchMatches.isNotEmpty(),
+                    onClick = {
+                        searchIndex = (searchIndex + 1) % searchMatches.size
+                        jumpToKey(searchMatches[searchIndex].key)
+                    }
+                ) { Text(stringResource(R.string.mm_next)) }
+                IconButton(onClick = {
+                    searchOpen = false
+                    searchQuery = ""
+                    highlightKey = null
+                }) {
+                    Icon(
+                        lephonoActionIcon("close"),
+                        contentDescription = stringResource(R.string.close)
+                    )
+                }
+            }
+        }
+
+        if (pinnedBubbles.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    stringResource(R.string.mm_pinned_messages),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                pinnedBubbles.forEach { bubble ->
+                    Text(
+                        "📌 " + bubble.body.replace('\n', ' '),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { jumpToKey(bubble.key) }
+                            .padding(vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        if (selectedKeys.isNotEmpty()) {
+            val selectedBubbles = bubbles.filter { it.key in selectedKeys }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    stringResource(R.string.mm_selected_count, selectedKeys.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, softWrap = false
+                )
+                TextButton(onClick = {
+                    Share.copy(context, combinedText(selectedBubbles))
+                    toast(context, R.string.mm_copied)
+                    selectedKeys = emptySet()
+                }) { Text(stringResource(R.string.mm_copy)) }
+                TextButton(onClick = {
+                    shareText(context, combinedText(selectedBubbles))
+                    selectedKeys = emptySet()
+                }) { Text(stringResource(R.string.mm_share)) }
+                TextButton(onClick = {
+                    selectedBubbles.forEach { bubble ->
+                        keyOf(bubble)?.let { key ->
+                            MessageMetaStore.setStarred(context, key, true)
+                        }
+                    }
+                    metaTick++
+                    selectedKeys = emptySet()
+                }) { Text(stringResource(R.string.mm_star)) }
+                TextButton(onClick = { deleteTargets = selectedBubbles }) {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                TextButton(onClick = { selectedKeys = emptySet() }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        }
+
         if (bubbles.isEmpty()) {
             Box(
                 Modifier
@@ -1620,6 +2596,7 @@ fun ThreadScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -1629,16 +2606,67 @@ fun ThreadScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(bubbles.asReversed(), key = { it.key }) { bubble ->
-                    MessageBubble(
-                        bubble = bubble,
-                        shape = shape,
-                        conversationColour = meta.colorArgb,
-                        defaultColour = defaultColour,
-                        actionsEnabled = !sending,
-                        onRetry = { retryBubble(bubble) },
-                        onEdit = { editBubble(bubble) }
-                    )
+                items(displayItems, key = { it.key }) { item ->
+                    val bubble = item.bubble
+                    if (bubble == null) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                item.dayLabel ?: "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        val key = keyOf(bubble)
+                        MessageBubble(
+                            bubble = bubble,
+                            shape = shape,
+                            conversationColour = meta.colorArgb,
+                            defaultColour = defaultColour,
+                            incomingColour = incomingColour,
+                            smartKinds = smartKinds,
+                            textSizePercent = textSizePercent,
+                            starred = key != null && key in starredKeys,
+                            pinned = key != null && key in pinnedKeys,
+                            selected = bubble.key in selectedKeys,
+                            highlighted = bubble.key == highlightKey,
+                            textSelection = textSelectionKey == bubble.key,
+                            actionsEnabled = !sending,
+                            onRetry = { retryBubble(bubble) },
+                            onEdit = { editBubble(bubble) },
+                            onLongClick = {
+                                if (selectedKeys.isNotEmpty()) {
+                                    selectedKeys = if (bubble.key in selectedKeys) {
+                                        selectedKeys - bubble.key
+                                    } else {
+                                        selectedKeys + bubble.key
+                                    }
+                                } else {
+                                    actionBubble = bubble
+                                }
+                            },
+                            onClick = {
+                                if (selectedKeys.isNotEmpty()) {
+                                    selectedKeys = if (bubble.key in selectedKeys) {
+                                        selectedKeys - bubble.key
+                                    } else {
+                                        selectedKeys + bubble.key
+                                    }
+                                }
+                            },
+                            onSpan = { span -> spanAction = span },
+                            onExitTextSelection = { textSelectionKey = null }
+                        )
+                    }
                 }
             }
         }
@@ -1652,9 +2680,69 @@ fun ThreadScreen(
             )
         }
 
-        // Composer is always composed and pinned below the thread (above
-        // the keyboard via imePadding and above the nav bar via the
-        // scaffold padding), including for an empty conversation.
+        // SIM selector + character/part count above the composer.
+        if (lines.size > 1 || draft.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (lines.size > 1) {
+                    Text(
+                        stringResource(R.string.mm_send_via),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, softWrap = false
+                    )
+                    FilterChip(
+                        selected = chosenSim == null,
+                        onClick = { chosenSim = null },
+                        label = {
+                            Text(
+                                stringResource(R.string.mm_sim_auto),
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    )
+                    lines.forEach { line ->
+                        val badge = Lines.badgeFor(context, line)
+                        FilterChip(
+                            selected = chosenSim == line.subId,
+                            onClick = { chosenSim = line.subId },
+                            label = {
+                                Text(
+                                    badge.shortLabel +
+                                        if (badge.label.isNotBlank() &&
+                                            badge.label != badge.shortLabel
+                                        ) {
+                                            " · " + badge.label
+                                        } else {
+                                            ""
+                                        },
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                        )
+                    }
+                }
+                if (draft.isNotEmpty()) {
+                    val parts = smsParts(draft)
+                    Text(
+                        stringResource(
+                            R.string.mm_chars_parts, draft.length, parts
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+            }
+        }
+
+        // Composer is always composed and pinned below the thread.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1665,7 +2753,7 @@ fun ThreadScreen(
                 value = draft,
                 onValueChange = {
                     draft = it
-                    MessageDrafts.put(context, threadId, address, it)
+                    persistDraft(it)
                 },
                 modifier = Modifier.weight(1f),
                 placeholder = {
@@ -1700,7 +2788,17 @@ private data class ThreadBubble(
     val failure: SendFailure?,
     val record: PendingMessage?,
     val providerId: Long,
-    val showState: Boolean
+    val showState: Boolean,
+    val type: Int = 0,
+    val read: Boolean = true,
+    val subscriptionId: Int = -1,
+    val delivered: Boolean = false
+)
+
+private data class ThreadListItem(
+    val key: String,
+    val bubble: ThreadBubble?,
+    val dayLabel: String?
 )
 
 private fun failureTextRes(failure: SendFailure?): Int = when (failure) {
@@ -1712,31 +2810,664 @@ private fun failureTextRes(failure: SendFailure?): Int = when (failure) {
     SendFailure.GENERIC, null -> R.string.msg_fail_generic
 }
 
+private fun toast(context: android.content.Context, res: Int) {
+    try {
+        Toast.makeText(context, res, Toast.LENGTH_SHORT).show()
+    } catch (t: Throwable) {
+    }
+}
+
+private fun shareText(context: android.content.Context, text: String) {
+    try {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, null)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (t: Throwable) {
+    }
+}
+
+private fun dayStart(ts: Long): Long {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = ts
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+private fun dayLabelText(context: android.content.Context, ts: Long): String {
+    val today = dayStart(System.currentTimeMillis())
+    val day = dayStart(ts)
+    return when (day) {
+        today -> context.getString(R.string.mm_today)
+        today - 24L * 60 * 60 * 1000 -> context.getString(R.string.mm_yesterday)
+        else -> Format.dayLabel(ts)
+    }
+}
+
+/** SMS part count via the platform, with a GSM/UCS-2 approximation fallback. */
+private fun smsParts(text: String): Int {
+    if (text.isEmpty()) return 0
+    try {
+        val result = AndroidSmsMessage.calculateLength(text, false)
+        if (result != null && result.isNotEmpty() && result[0] > 0) {
+            return result[0]
+        }
+    } catch (t: Throwable) {
+    }
+    val gsm = text.all { it.code < 128 }
+    return if (gsm) {
+        if (text.length <= 160) 1 else (text.length + 152) / 153
+    } else {
+        if (text.length <= 70) 1 else (text.length + 66) / 67
+    }
+}
+
+@Composable
+private fun ActionRow(
+    labelRes: Int,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            stringResource(labelRes),
+            color = if (danger) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun DetailRow(labelRes: Int, value: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(
+            stringResource(labelRes),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(min = 90.dp)
+        )
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+private fun smartKindLabelRes(kind: SmartKind): Int = when (kind) {
+    SmartKind.OTP -> R.string.mm_smart_otp
+    SmartKind.PHONE -> R.string.mm_smart_phone
+    SmartKind.URL -> R.string.mm_smart_url
+    SmartKind.EMAIL -> R.string.mm_smart_email
+    SmartKind.TRACKING -> R.string.mm_smart_tracking
+    SmartKind.DATE_TIME -> R.string.mm_smart_datetime
+    SmartKind.CURRENCY -> R.string.mm_smart_currency
+    SmartKind.USSD -> R.string.mm_smart_ussd
+    SmartKind.ADDRESS -> R.string.mm_smart_address
+    SmartKind.TECH_CODE -> R.string.mm_smart_tech
+}
+
+/**
+ * Tap actions for a recognized span. Nothing runs automatically: opening,
+ * calling and emailing happen only from these explicit buttons, and USSD
+ * is copy-only.
+ */
+@Composable
+private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(smartKindLabelRes(span.kind))) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(span.text, style = MaterialTheme.typography.bodyLarge)
+                if (span.normalized != span.text) {
+                    Text(
+                        span.normalized,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.size(8.dp))
+                ActionRow(R.string.mm_copy) {
+                    Share.copy(context, span.normalized)
+                    toast(
+                        context,
+                        if (span.kind == SmartKind.OTP) R.string.mm_code_copied
+                        else R.string.mm_copied
+                    )
+                    onDismiss()
+                }
+                when (span.kind) {
+                    SmartKind.URL -> ActionRow(R.string.mm_open_link) {
+                        openLink(context, span.normalized)
+                        onDismiss()
+                    }
+                    SmartKind.PHONE -> {
+                        TextButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_DIAL,
+                                            Uri.parse("tel:" + span.normalized)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                } catch (t: Throwable) {
+                                }
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                stringResource(
+                                    R.string.mm_call_number, span.normalized
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    SmartKind.EMAIL -> {
+                        TextButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_SENDTO,
+                                            Uri.parse("mailto:" + span.normalized)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                } catch (t: Throwable) {
+                                }
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                stringResource(
+                                    R.string.mm_send_email, span.normalized
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    SmartKind.USSD -> {
+                        Text(
+                            stringResource(R.string.mm_ussd_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        ActionRow(R.string.mm_copy_ussd) {
+                            Share.copy(context, span.normalized)
+                            toast(context, R.string.mm_copied)
+                            onDismiss()
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        }
+    )
+}
+
+/** Recipient candidates from existing threads + contacts, de-duplicated. */
+private fun recipientCandidates(
+    model: AppModel
+): List<Pair<String, String>> {
+    val seen = HashSet<String>()
+    val out = ArrayList<Pair<String, String>>()
+    fun offer(address: String, label: String) {
+        val norm = Phones.normalize(address)
+        if (norm.isEmpty()) return
+        val tail = Phones.tail(norm)
+        val key = if (tail.length >= 7) tail else norm
+        if (seen.add(key)) out.add(address to label)
+    }
+    for (t in model.threads.value) {
+        offer(t.address, model.nameFor(t.address) ?: Phones.format(t.address))
+    }
+    for (c in model.contacts.value) {
+        c.primary?.let { offer(it.number, c.name) }
+    }
+    return out.sortedBy { it.second.lowercase() }
+}
+
+/**
+ * Forward = place the text in the chosen conversation's draft. Nothing is
+ * sent until the user opens that conversation and presses Send.
+ */
+@Composable
+private fun ForwardDialog(
+    model: AppModel,
+    body: String,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val candidates = remember(model.threads.collectAsState().value) {
+        recipientCandidates(model)
+    }
+    val visible = candidates.filter {
+        query.isBlank() || it.second.contains(query, ignoreCase = true) ||
+            it.first.contains(query)
+    }.take(60)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.mm_forward_to)) },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    stringResource(R.string.mm_forward_draft_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.size(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.search_contacts),
+                            maxLines = 1, softWrap = false
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                visible.forEach { (address, label) ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        val threadId = SmsRepo(context)
+                                            .threadIdForAddress(address)
+                                        val existing = MessageDrafts.get(
+                                            context, threadId, address
+                                        )
+                                        MessageDrafts.put(
+                                            context, threadId, address,
+                                            if (existing.isBlank()) body
+                                            else existing + "\n" + body
+                                        )
+                                    }
+                                    onDone(label)
+                                }
+                            }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            Phones.format(address),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/**
+ * New message: one or more recipients (contacts, existing threads, or a
+ * typed number). Each recipient gets an individual SMS in their own
+ * conversation via sendTracked — never a group MMS.
+ */
+@Composable
+private fun ComposeDialog(
+    model: AppModel,
+    onDismiss: () -> Unit,
+    onSent: (String) -> Unit,
+    onOpenSingle: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    var recipients by remember {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    var chosenSim by remember { mutableStateOf<Int?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val lines = remember {
+        try {
+            Lines.list(context)
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
+    val candidates = remember(model.threads.collectAsState().value) {
+        recipientCandidates(model)
+    }
+    val visible = candidates.filter { candidate ->
+        recipients.none {
+            Phones.tail(Phones.normalize(it.first)) ==
+                Phones.tail(Phones.normalize(candidate.first))
+        } && (query.isBlank() ||
+            candidate.second.contains(query, ignoreCase = true) ||
+            candidate.first.contains(query))
+    }.take(40)
+
+    fun addRecipient(address: String, label: String) {
+        val norm = Phones.normalize(address)
+        if (norm.isEmpty()) return
+        if (recipients.any {
+                Phones.tail(Phones.normalize(it.first)) == Phones.tail(norm)
+            }
+        ) {
+            return
+        }
+        recipients = recipients + (address to label)
+        query = ""
+        error = null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.mm_new_message)) },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    stringResource(R.string.mm_recipients),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (recipients.isNotEmpty()) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        recipients.forEach { (address, label) ->
+                            FilterChip(
+                                selected = true,
+                                onClick = {
+                                    recipients = recipients.filter {
+                                        it.first != address
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        label + " ✕",
+                                        maxLines = 1, softWrap = false
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                stringResource(R.string.mm_add_recipient_hint),
+                                maxLines = 1, softWrap = false
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        enabled = query.trim().length >= 3,
+                        onClick = {
+                            addRecipient(
+                                query.trim(), Phones.format(query.trim())
+                            )
+                        }
+                    ) { Text(stringResource(R.string.mm_add)) }
+                }
+                visible.forEach { (address, label) ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { addRecipient(address, label) }
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            Phones.format(address),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.write_message),
+                            maxLines = 1, softWrap = false
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 5
+                )
+                if (body.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            R.string.mm_chars_parts, body.length, smsParts(body)
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (lines.size > 1) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.mm_send_via),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilterChip(
+                            selected = chosenSim == null,
+                            onClick = { chosenSim = null },
+                            label = {
+                                Text(
+                                    stringResource(R.string.mm_sim_auto),
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                        )
+                        lines.forEach { line ->
+                            val badge = Lines.badgeFor(context, line)
+                            FilterChip(
+                                selected = chosenSim == line.subId,
+                                onClick = { chosenSim = line.subId },
+                                label = {
+                                    Text(
+                                        badge.shortLabel +
+                                            if (badge.label.isNotBlank() &&
+                                                badge.label != badge.shortLabel
+                                            ) {
+                                                " · " + badge.label
+                                            } else {
+                                                ""
+                                            },
+                                        maxLines = 1, softWrap = false
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                Text(
+                    stringResource(R.string.mm_individual_sms_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (error != null) {
+                    Text(
+                        error ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !sending,
+                onClick = {
+                    if (recipients.isEmpty()) {
+                        error = context.getString(R.string.mm_no_recipients)
+                        return@TextButton
+                    }
+                    if (body.isBlank()) {
+                        // One recipient and no text: just open the thread.
+                        if (recipients.size == 1) {
+                            onOpenSingle(
+                                recipients.first().first,
+                                recipients.first().second
+                            )
+                        }
+                        return@TextButton
+                    }
+                    sending = true
+                    val text = body.trim()
+                    val targets = recipients
+                    scope.launch {
+                        var sent = 0
+                        val failed = ArrayList<String>()
+                        withContext(Dispatchers.IO) {
+                            val repo = SmsRepo(context)
+                            for ((address, label) in targets) {
+                                val threadId = repo.threadIdForAddress(address)
+                                val result = SmsSender.sendTracked(
+                                    context, threadId, address, text,
+                                    subscriptionId = chosenSim
+                                )
+                                when (result) {
+                                    is SmsSender.Result.Accepted -> sent++
+                                    is SmsSender.Result.Rejected ->
+                                        failed.add(label)
+                                }
+                            }
+                        }
+                        sending = false
+                        onSent(
+                            if (failed.isEmpty()) {
+                                context.getString(
+                                    R.string.mm_sent_to_all, sent
+                                )
+                            } else {
+                                context.getString(
+                                    R.string.mm_sent_to_some,
+                                    sent, targets.size,
+                                    failed.joinToString(", ")
+                                )
+                            }
+                        )
+                    }
+                }
+            ) {
+                Text(
+                    if (recipients.size > 1) {
+                        stringResource(R.string.mm_send_to_count, recipients.size)
+                    } else {
+                        stringResource(R.string.send)
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     bubble: ThreadBubble,
     shape: ConversationMeta.BubbleShape,
     conversationColour: Int,
     defaultColour: Int,
+    incomingColour: Int = 0,
+    smartKinds: Set<SmartKind> = emptySet(),
+    textSizePercent: Int = 100,
+    starred: Boolean = false,
+    pinned: Boolean = false,
+    selected: Boolean = false,
+    highlighted: Boolean = false,
+    textSelection: Boolean = false,
     actionsEnabled: Boolean,
     onRetry: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onClick: () -> Unit = {},
+    onSpan: (SmartSpan) -> Unit = {},
+    onExitTextSelection: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val mine = bubble.mine
     val failed = mine && bubble.state == SendState.FAILED
     val bg = when {
         failed -> MaterialTheme.colorScheme.errorContainer
+        selected -> MaterialTheme.colorScheme.primaryContainer
         mine && conversationColour != 0 -> Color(conversationColour)
         mine && defaultColour != 0 -> Color(defaultColour)
         mine -> MaterialTheme.colorScheme.primary
         conversationColour != 0 -> Color(conversationColour).copy(alpha = 0.18f)
+        incomingColour != 0 -> Color(incomingColour)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val fg = when {
         failed -> MaterialTheme.colorScheme.onErrorContainer
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
         mine -> readableOn(bg)
+        incomingColour != 0 && conversationColour == 0 -> readableOn(bg)
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val accent = if (mine || selected) fg else MaterialTheme.colorScheme.primary
+    val spans = remember(bubble.body, smartKinds) {
+        if (smartKinds.isEmpty()) emptyList()
+        else SmartTextRecognizer.recognize(bubble.body, smartKinds)
+    }
+    val otpSpan = spans.firstOrNull { it.kind == SmartKind.OTP }
+    val textStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = MaterialTheme.typography.bodyMedium.fontSize *
+            (textSizePercent / 100f)
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -1748,31 +3479,188 @@ private fun MessageBubble(
                 modifier = Modifier
                     .widthIn(max = 300.dp)
                     .background(bg, bubbleShape(shape, mine))
+                    .then(
+                        if (highlighted) {
+                            Modifier.border(
+                                2.dp, MaterialTheme.colorScheme.primary,
+                                bubbleShape(shape, mine)
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
                     .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
-                LinkifiedText(
-                    text = bubble.body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = fg,
-                    linkColor = if (mine) fg else MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = Format.time(bubble.date),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fg.copy(alpha = 0.75f),
-                    maxLines = 1,
-                    softWrap = false
-                )
+                if (textSelection) {
+                    // Partial selection: system handles + Copy. Long-press
+                    // menu is reached again after Done.
+                    SelectionContainer {
+                        Text(bubble.body, style = textStyle, color = fg)
+                    }
+                    Text(
+                        stringResource(R.string.mm_select_text_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg.copy(alpha = 0.75f)
+                    )
+                    TextButton(onClick = onExitTextSelection) {
+                        Text(stringResource(R.string.mm_done), color = fg)
+                    }
+                } else if (spans.isEmpty()) {
+                    LinkifiedText(
+                        text = bubble.body,
+                        style = textStyle,
+                        color = fg,
+                        linkColor = accent
+                    )
+                } else {
+                    val annotated = remember(bubble.body, spans, fg, accent) {
+                        buildAnnotatedString {
+                            var cursor = 0
+                            spans.forEachIndexed { index, span ->
+                                if (span.start > cursor) {
+                                    withStyle(SpanStyle(color = fg)) {
+                                        append(
+                                            bubble.body.substring(
+                                                cursor, span.start
+                                            )
+                                        )
+                                    }
+                                }
+                                pushStringAnnotation("smart", index.toString())
+                                withStyle(
+                                    SpanStyle(
+                                        color = accent,
+                                        fontWeight = if (
+                                            span.kind == SmartKind.OTP
+                                        ) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.SemiBold
+                                        },
+                                        textDecoration = when (span.kind) {
+                                            SmartKind.URL, SmartKind.EMAIL,
+                                            SmartKind.PHONE ->
+                                                TextDecoration.Underline
+                                            else -> TextDecoration.None
+                                        },
+                                        background = if (
+                                            span.kind == SmartKind.OTP
+                                        ) {
+                                            accent.copy(alpha = 0.18f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                ) {
+                                    append(span.text)
+                                }
+                                pop()
+                                cursor = span.end
+                            }
+                            if (cursor < bubble.body.length) {
+                                withStyle(SpanStyle(color = fg)) {
+                                    append(bubble.body.substring(cursor))
+                                }
+                            }
+                        }
+                    }
+                    @Suppress("DEPRECATION")
+                    ClickableText(
+                        text = annotated,
+                        style = textStyle.copy(color = fg),
+                        onClick = { offset ->
+                            annotated.getStringAnnotations(
+                                "smart", offset, offset
+                            ).firstOrNull()?.let { annotation ->
+                                annotation.item.toIntOrNull()
+                                    ?.let { spans.getOrNull(it) }
+                                    ?.let { onSpan(it) }
+                            }
+                        }
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = Format.time(bubble.date),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (starred) {
+                        Text(
+                            "★",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg.copy(alpha = 0.9f)
+                        )
+                    }
+                    if (pinned) {
+                        Text(
+                            "📌",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg.copy(alpha = 0.9f)
+                        )
+                    }
+                    if (selected) {
+                        Icon(
+                            lephonoActionIcon("check"),
+                            contentDescription = stringResource(R.string.selected),
+                            tint = fg,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
-            if (mine && bubble.showState && bubble.state != null) {
-                val stateText = when (bubble.state) {
-                    SendState.SENDING -> stringResource(R.string.msg_sending)
-                    SendState.SENT -> stringResource(R.string.msg_sent)
-                    SendState.FAILED -> stringResource(R.string.msg_not_sent) +
-                        " · " + stringResource(failureTextRes(bubble.failure))
+            if (otpSpan != null && !textSelection) {
+                TextButton(
+                    onClick = {
+                        Share.copy(context, otpSpan.normalized)
+                        toast(context, R.string.mm_code_copied)
+                    }
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.mm_copy_code, otpSpan.normalized
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            // SIM badge (only when Android recorded one) + send state.
+            val simLabel = if (bubble.subscriptionId >= 0) {
+                Lines.labelFor(context, bubble.subscriptionId)
+            } else {
+                ""
+            }
+            if (simLabel.isNotBlank() ||
+                (mine && bubble.showState && bubble.state != null)
+            ) {
+                val stateText = when {
+                    bubble.delivered -> stringResource(R.string.mm_delivered)
+                    mine && bubble.showState && bubble.state != null ->
+                        when (bubble.state) {
+                            SendState.SENDING ->
+                                stringResource(R.string.msg_sending)
+                            SendState.SENT -> stringResource(R.string.msg_sent)
+                            SendState.FAILED ->
+                                stringResource(R.string.msg_not_sent) + " · " +
+                                    stringResource(
+                                        failureTextRes(bubble.failure)
+                                    )
+                        }
+                    else -> ""
                 }
                 Text(
-                    text = stateText,
+                    text = listOf(simLabel, stateText)
+                        .filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (failed) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,

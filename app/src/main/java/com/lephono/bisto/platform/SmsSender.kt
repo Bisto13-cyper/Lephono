@@ -8,11 +8,14 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import com.lephono.bisto.core.PendingMessage
 import com.lephono.bisto.core.SendFailure
 import com.lephono.bisto.core.SendState
+import com.lephono.bisto.data.MessageMetaStore
 import com.lephono.bisto.data.OutgoingMessages
 import com.lephono.bisto.data.Prefs
+import com.lephono.bisto.data.SmsEvents
 import com.lephono.bisto.data.SmsRepo
 
 /**
@@ -29,11 +32,21 @@ import com.lephono.bisto.data.SmsRepo
  *  2. SmsManager gets a per-part sentIntent addressed to
  *     [SmsStatusReceiver] carrying clientId + attempt, so the asynchronous
  *     result (RESULT_OK or a RESULT_ERROR_*) drives Sent/Failed;
- *  3. no deliveryIntent is requested, so nothing ever claims "Delivered".
+ *  3. a per-part deliveryIntent is requested (MessageMetaStore
+ *     `delivery_reports`, default on): "Delivered" is shown only when the
+ *     carrier's delivery report comes back RESULT_OK for every part. A
+ *     carrier that never reports leaves the message at Sent — honest, and
+ *     turning the pref off requests no report at all.
+ *
+ * SIM selection: callers may pass an explicit subscription id; otherwise
+ * the Settings default SMS SIM applies, otherwise the system default SMS
+ * subscription. The subscription actually used is recorded on the
+ * PendingMessage and the provider row; -1 means Android named none.
  */
 object SmsSender {
 
     const val ACTION_SENT = "com.lephono.bisto.SMS_SENT_RESULT"
+    const val ACTION_DELIVERED = "com.lephono.bisto.SMS_DELIVERED_RESULT"
     const val EXTRA_CLIENT_ID = "client_id"
     const val EXTRA_ATTEMPT = "attempt"
 
@@ -53,15 +66,28 @@ object SmsSender {
      * Legacy entry point (SmsSendActivity, RespondViaMessageService):
      * still tracked/persisted, true only when SmsManager accepted it.
      */
-    fun send(context: Context, address: String, body: String): Boolean =
-        sendTracked(context, -1L, address, body) is Result.Accepted
+    fun send(
+        context: Context,
+        address: String,
+        body: String,
+        subscriptionId: Int? = null
+    ): Boolean = sendTracked(
+        context, -1L, address, body, subscriptionId = subscriptionId
+    ) is Result.Accepted
 
+    /**
+     * Send and track. [subscriptionId]: null = Settings default SMS SIM,
+     * else the system default; -1 = force the system default SMS
+     * subscription; >= 0 = send from exactly that SIM (a SIM that is no
+     * longer active fails honestly instead of silently using another).
+     */
     fun sendTracked(
         context: Context,
         threadId: Long,
         address: String,
         body: String,
-        clientId: String = newClientId()
+        clientId: String = newClientId(),
+        subscriptionId: Int? = null
     ): Result {
         val now = System.currentTimeMillis()
         val record = PendingMessage(
@@ -69,15 +95,41 @@ object SmsSender {
             threadId = threadId,
             address = address,
             body = body,
-            date = now
+            date = now,
+            subscriptionId = resolveSubscriptionId(context, subscriptionId)
         )
         if (address.isBlank() || body.isBlank()) {
             return reject(context, record, SendFailure.INVALID_DESTINATION)
         }
         val providerId = SmsRepo(context).insertOutgoing(
-            address, body, now, Telephony.Sms.MESSAGE_TYPE_OUTBOX
+            address, body, now, Telephony.Sms.MESSAGE_TYPE_OUTBOX,
+            record.subscriptionId
         )
         return dispatch(context, record.copy(providerId = providerId))
+    }
+
+    /**
+     * The subscription a send will use: explicit choice, else Settings
+     * default SMS SIM, else the system default SMS subscription. -1 when
+     * Android names none (single-SIM devices still name one; -1 is the
+     * honest "unknown", recorded as such).
+     */
+    fun resolveSubscriptionId(context: Context, requested: Int?): Int {
+        if (requested != null && requested >= 0) return requested
+        if (requested == null) {
+            val pref = try {
+                Prefs(context).load().defaultSmsSimSubId
+            } catch (t: Throwable) {
+                -1
+            }
+            if (pref >= 0) return pref
+        }
+        return try {
+            val id = SubscriptionManager.getDefaultSmsSubscriptionId()
+            if (SubscriptionManager.isValidSubscriptionId(id)) id else -1
+        } catch (t: Throwable) {
+            -1
+        }
     }
 
     /** Re-send a FAILED record in place: same bubble, fresh attempt token. */
@@ -97,8 +149,8 @@ object SmsSender {
     }
 
     private fun dispatch(context: Context, record: PendingMessage): Result {
-        val sms = smsManager(context)
-            ?: return reject(context, record, SendFailure.GENERIC)
+        val sms = smsManager(context, record.subscriptionId)
+            ?: return reject(context, record, SendFailure.NO_SERVICE)
         val parts = try {
             sms.divideMessage(record.body)
         } catch (t: Throwable) {
@@ -117,19 +169,40 @@ object SmsSender {
         // here and the result, the bubble (and its stale-settle) survives.
         OutgoingMessages.put(context, sending)
         val sentIntents = ArrayList<PendingIntent>(parts.size)
+        val deliveryIntents = ArrayList<PendingIntent>(parts.size)
+        val wantDelivery = try {
+            MessageMetaStore.deliveryReports(context)
+        } catch (t: Throwable) {
+            false
+        }
         for (index in parts.indices) {
-            sentIntents.add(sentPendingIntent(context, sending, index))
+            sentIntents.add(
+                statusPendingIntent(context, sending, index, ACTION_SENT)
+            )
+            deliveryIntents.add(
+                statusPendingIntent(context, sending, index, ACTION_DELIVERED)
+            )
         }
         return try {
             if (parts.size == 1) {
                 sms.sendTextMessage(
-                    sending.address, null, sending.body, sentIntents[0], null
+                    sending.address, null, sending.body, sentIntents[0],
+                    if (wantDelivery) deliveryIntents[0] else null
                 )
             } else {
                 sms.sendMultipartTextMessage(
-                    sending.address, null, parts, sentIntents, null
+                    sending.address, null, parts, sentIntents,
+                    if (wantDelivery) deliveryIntents else null
                 )
             }
+            SmsEvents.emit(
+                SmsEvents.Change(
+                    SmsEvents.Kind.OUTGOING,
+                    threadId = sending.threadId,
+                    messageId = sending.providerId,
+                    address = sending.address
+                )
+            )
             Result.Accepted(sending)
         } catch (t: Throwable) {
             reject(context, sending, failureFor(t))
@@ -146,6 +219,14 @@ object SmsSender {
         SmsRepo(context).updateOutgoingType(
             failed.providerId, Telephony.Sms.MESSAGE_TYPE_FAILED
         )
+        SmsEvents.emit(
+            SmsEvents.Change(
+                SmsEvents.Kind.STATUS,
+                threadId = failed.threadId,
+                messageId = failed.providerId,
+                address = failed.address
+            )
+        )
         return Result.Rejected(failed, failure)
     }
 
@@ -155,50 +236,52 @@ object SmsSender {
         else -> SendFailure.GENERIC
     }
 
-    private fun sentPendingIntent(
+    private fun statusPendingIntent(
         context: Context,
         record: PendingMessage,
-        partIndex: Int
+        partIndex: Int,
+        action: String
     ): PendingIntent {
+        val kind = if (action == ACTION_DELIVERED) "delivered" else "sent"
         val intent = Intent(context, SmsStatusReceiver::class.java).apply {
-            action = ACTION_SENT
+            this.action = action
             // PendingIntent equality ignores extras, so the identity must
             // live in the data URI: one per message + attempt + part.
             data = Uri.parse(
-                "lephono-sms://sent/${record.clientId}/${record.attempt}/$partIndex"
+                "lephono-sms://$kind/${record.clientId}/${record.attempt}/$partIndex"
             )
             putExtra(EXTRA_CLIENT_ID, record.clientId)
             putExtra(EXTRA_ATTEMPT, record.attempt)
         }
+        val seed = if (action == ACTION_DELIVERED) 7 else 0
         return PendingIntent.getBroadcast(
             context,
-            (record.clientId.hashCode() * 31 + record.attempt) * 31 + partIndex,
+            (record.clientId.hashCode() * 31 + record.attempt) * 31 +
+                partIndex + seed,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
-    private fun smsManager(context: Context): SmsManager? {
+    /**
+     * SmsManager bound to [subscriptionId] when one is known. A chosen SIM
+     * that Android refuses (removed/inactive) returns null so the send
+     * fails honestly instead of silently leaving from the other SIM; only
+     * an unknown subscription (-1) uses the system default manager.
+     */
+    private fun smsManager(context: Context, subscriptionId: Int): SmsManager? {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(SmsManager::class.java)
         } else {
             @Suppress("DEPRECATION")
             SmsManager.getDefault()
         } ?: return null
-        // Honour the Settings > SIM default SMS SIM when one is chosen.
-        val subId = try {
-            Prefs(context).load().defaultSmsSimSubId
+        if (subscriptionId < 0) return base
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return base
+        return try {
+            base.createForSubscriptionId(subscriptionId)
         } catch (t: Throwable) {
-            -1
-        }
-        return if (subId >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                base.createForSubscriptionId(subId)
-            } catch (t: Throwable) {
-                base
-            }
-        } else {
-            base
+            null
         }
     }
 

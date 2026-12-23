@@ -1,12 +1,15 @@
 package com.lephono.bisto.platform
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
@@ -23,8 +26,11 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.BubbleSystemPreference
 import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.NotificationModes
+import com.lephono.bisto.core.NotificationPrivacy
+import com.lephono.bisto.core.NotificationPrivacyLogic
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.ConversationMeta
+import com.lephono.bisto.data.MessageMetaStore
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.SmsRepo
 
@@ -48,8 +54,17 @@ import com.lephono.bisto.data.SmsRepo
  * conversation shortcut) so Android can offer its bubble button and the
  * user can allow it; until then it presents as a normal notification.
  *
- * Called by SmsDeliverReceiver after storing the text; the bubble opens
- * MainActivity on that thread via EXTRA_OPEN_THREAD_*.
+ * Called by SmsDeliverReceiver after storing the text; the tap (and the
+ * bubble) opens MainActivity on that exact thread via EXTRA_OPEN_THREAD_*.
+ *
+ * 1.9.19: one notification per conversation (stable id, replaced in place,
+ * never duplicated) carrying every unread message of the thread and its
+ * unread count; muted conversations and the sound-off preference post on
+ * the silent low-importance channel (no sound, no heads-up, no bubble);
+ * the privacy preference (MessageMetaStore `notif_privacy`) controls
+ * sender/body preview and lock-screen visibility. Channels keep the
+ * sound/importance the user set in system settings after first creation —
+ * Android does not let an app re-tune an existing channel.
  */
 object SmsBubbles {
 
@@ -62,6 +77,12 @@ object SmsBubbles {
     /** Default-importance channel: standard shade notification, no peek. */
     const val CHANNEL_STANDARD_ID = "lephono_messages_standard"
 
+    /**
+     * Low-importance silent channel: muted conversations and sound-off.
+     * Reuses the standard channel's strings until dedicated ones land.
+     */
+    const val CHANNEL_SILENT_ID = "lephono_messages_silent"
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager =
@@ -73,6 +94,17 @@ object SmsBubbles {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.m18_channel_messages_desc)
+                enableVibration(true)
+                setSound(
+                    RingtoneManager.getDefaultUri(
+                        RingtoneManager.TYPE_NOTIFICATION
+                    ),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setAllowBubbles(true)
                 }
@@ -87,12 +119,43 @@ object SmsBubbles {
             ).apply {
                 description =
                     context.getString(R.string.b6_channel_messages_standard_desc)
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setAllowBubbles(false)
                 }
             }
             manager.createNotificationChannel(standard)
         }
+        if (manager.getNotificationChannel(CHANNEL_SILENT_ID) == null) {
+            val silent = NotificationChannel(
+                CHANNEL_SILENT_ID,
+                context.getString(R.string.b6_channel_messages_standard),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description =
+                    context.getString(R.string.b6_channel_messages_standard_desc)
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setAllowBubbles(false)
+                }
+            }
+            manager.createNotificationChannel(silent)
+        }
+    }
+
+    /** True when a message notification may be posted right now. */
+    fun canPost(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
     /**
@@ -118,22 +181,64 @@ object SmsBubbles {
         NotificationManager.IMPORTANCE_HIGH
     }
 
-    fun notifyIncoming(context: Context, address: String, body: String, date: Long) {
+    /**
+     * Post (or replace) the notification for one conversation. The id is
+     * stable per sender, so a second text updates the same notification —
+     * with all unread messages of the thread — instead of stacking a
+     * duplicate. [threadId]/[messageId]/[subscriptionId] are -1 when
+     * unknown; the tap still opens the conversation by address.
+     */
+    fun notifyIncoming(
+        context: Context,
+        address: String,
+        body: String,
+        date: Long,
+        threadId: Long = -1L,
+        @Suppress("UNUSED_PARAMETER") messageId: Long = -1L,
+        subscriptionId: Int = -1
+    ) {
         try {
+            // Android 13+ needs the runtime notification permission; the
+            // text is already stored, so just skip posting without it.
+            if (!canPost(context)) return
             ensureChannel(context)
+            val repo = SmsRepo(context)
+            val resolvedThreadId =
+                if (threadId > 0) threadId else repo.threadIdForAddress(address)
             val name = lookupName(context, address) ?: Phones.format(address)
-            val threadId = SmsRepo(context).threadIdForAddress(address)
             val meta = ConversationMeta.forAddress(context, address)
             val shortcutId = "sms_" + Phones.normalize(address).ifBlank { address }
 
+            val muted = MessageMetaStore.isMuted(context, resolvedThreadId, address)
+            val soundOn = MessageMetaStore.notificationSound(context)
+            val silent = muted || !soundOn
+            val privacy = MessageMetaStore.notificationPrivacy(context)
+            val content = NotificationPrivacyLogic.resolve(
+                privacy = privacy,
+                sender = name,
+                body = body,
+                genericTitle = context.getString(R.string.app_name),
+                genericBody = context.getString(R.string.new_message)
+            )
+            val displayName =
+                if (privacy == NotificationPrivacy.HIDDEN) content.title else name
+
             fun threadIntent() = Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
+                // Unique data per conversation: PendingIntent equality
+                // ignores extras, so without this a tap could open the
+                // previous conversation's thread.
+                data = Uri.parse(
+                    "lephono://thread/" +
+                        if (resolvedThreadId > 0) resolvedThreadId.toString()
+                        else Uri.encode(address)
+                )
                 putExtra(MainActivity.EXTRA_OPEN_TAB, "messages")
-                if (threadId >= 0) {
-                    putExtra(MainActivity.EXTRA_OPEN_THREAD_ID, threadId)
-                    putExtra(MainActivity.EXTRA_OPEN_THREAD_TITLE, name)
-                    putExtra(MainActivity.EXTRA_OPEN_THREAD_ADDRESS, address)
+                if (resolvedThreadId > 0) {
+                    putExtra(MainActivity.EXTRA_OPEN_THREAD_ID, resolvedThreadId)
                 }
+                putExtra(MainActivity.EXTRA_OPEN_THREAD_TITLE, name)
+                putExtra(MainActivity.EXTRA_OPEN_THREAD_ADDRESS, address)
             }
             val openIntent = threadIntent().apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -154,7 +259,7 @@ object SmsBubbles {
             )
 
             val person = Person.Builder()
-                .setName(name)
+                .setName(displayName)
                 .setKey(shortcutId)
                 .setImportant(true)
                 .build()
@@ -167,35 +272,48 @@ object SmsBubbles {
             // shortcut with Person data, referenced by the notification.
             // If publishing is refused/rate-limited and no such shortcut
             // exists, the bubble metadata would be ignored, so it is only
-            // attached when the shortcut is really there.
+            // attached when the shortcut is really there. A muted or
+            // hidden-privacy conversation gets no bubble, so no shortcut
+            // work is spent on it (and no sender name is published).
             var shortcutPublished = false
-            try {
-                val shortcut = ShortcutInfoCompat.Builder(context, shortcutId)
-                    .setShortLabel(name)
-                    .setLongLabel(name)
-                    .setIcon(icon)
-                    .setIntent(openIntent)
-                    .setPerson(person)
-                    .setCategories(setOf(SHORTCUT_CATEGORY))
-                    .setLocusId(LocusIdCompat(shortcutId))
-                    .setLongLived(true)
-                    .build()
-                shortcutPublished =
-                    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) ||
-                        ShortcutManagerCompat.getDynamicShortcuts(context)
-                            // No public isLongLived getter exists on
-                            // ShortcutInfoCompat (core 1.13.1) or the
-                            // platform ShortcutInfo; this id is only ever
-                            // published above as a long-lived shortcut, so
-                            // its presence is the published check.
-                            .any { it.id == shortcutId }
-            } catch (t: Throwable) {
-                shortcutPublished = false
+            if (!silent && privacy != NotificationPrivacy.HIDDEN) {
+                try {
+                    val shortcut = ShortcutInfoCompat.Builder(context, shortcutId)
+                        .setShortLabel(displayName)
+                        .setLongLabel(displayName)
+                        .setIcon(icon)
+                        .setIntent(openIntent)
+                        .setPerson(person)
+                        .setCategories(setOf(SHORTCUT_CATEGORY))
+                        .setLocusId(LocusIdCompat(shortcutId))
+                        .setLongLived(true)
+                        .build()
+                    shortcutPublished =
+                        ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) ||
+                            ShortcutManagerCompat.getDynamicShortcuts(context)
+                                // No public isLongLived getter exists on
+                                // ShortcutInfoCompat (core 1.13.1) or the
+                                // platform ShortcutInfo; this id is only ever
+                                // published above as a long-lived shortcut, so
+                                // its presence is the published check.
+                                .any { it.id == shortcutId }
+                } catch (t: Throwable) {
+                    shortcutPublished = false
+                }
             }
 
-            val style = NotificationCompat.MessagingStyle(me)
-                .setConversationTitle(name)
-                .addMessage(body, date, person)
+            // Every unread message of the thread, oldest first, so the
+            // shade shows the whole unread run and the count is real.
+            val unread = if (resolvedThreadId > 0) {
+                repo.unreadMessages(resolvedThreadId, limit = 5)
+            } else {
+                emptyList()
+            }
+            val unreadCount = if (resolvedThreadId > 0) {
+                repo.unreadCount(resolvedThreadId)
+            } else {
+                1
+            }.coerceAtLeast(1)
 
             val resolution = currentResolution(context)
             // Post by the *chosen* mode, report by the *effective* one:
@@ -203,36 +321,78 @@ object SmsBubbles {
             // Android can never offer/allow the bubble, even while the
             // system preference still presents it as a notification.
             // POPUP keeps the old honest fallback to the standard channel
-            // when the user quietened the pop-up channel.
-            val bubbleConfigured = resolution.chosen == NotificationMode.BUBBLES &&
+            // when the user quietened the pop-up channel. Muted/sound-off
+            // overrides all of it onto the silent channel: no heads-up
+            // peek, no sound, no bubble.
+            val bubbleConfigured = !silent &&
+                privacy != NotificationPrivacy.HIDDEN &&
+                resolution.chosen == NotificationMode.BUBBLES &&
                 Build.VERSION.SDK_INT >= NotificationModes.BUBBLES_MIN_SDK &&
                 shortcutPublished
-            val useStandardChannel = when (resolution.chosen) {
-                NotificationMode.STANDARD -> true
-                NotificationMode.POPUP ->
-                    resolution.effective == NotificationMode.STANDARD
-                NotificationMode.BUBBLES ->
-                    Build.VERSION.SDK_INT < NotificationModes.BUBBLES_MIN_SDK
+            val channelId = when {
+                silent -> CHANNEL_SILENT_ID
+                resolution.chosen == NotificationMode.STANDARD ->
+                    CHANNEL_STANDARD_ID
+                resolution.chosen == NotificationMode.POPUP &&
+                    resolution.effective == NotificationMode.STANDARD ->
+                    CHANNEL_STANDARD_ID
+                resolution.chosen == NotificationMode.BUBBLES &&
+                    Build.VERSION.SDK_INT < NotificationModes.BUBBLES_MIN_SDK ->
+                    CHANNEL_STANDARD_ID
+                else -> CHANNEL_ID
             }
-            val builder = NotificationCompat.Builder(
-                context,
-                if (useStandardChannel) CHANNEL_STANDARD_ID else CHANNEL_ID
-            )
+            val builder = NotificationCompat.Builder(context, channelId)
                 .setPriority(
-                    if (useStandardChannel) {
-                        NotificationCompat.PRIORITY_DEFAULT
-                    } else {
-                        NotificationCompat.PRIORITY_HIGH
+                    when (channelId) {
+                        CHANNEL_ID -> NotificationCompat.PRIORITY_HIGH
+                        CHANNEL_SILENT_ID -> NotificationCompat.PRIORITY_LOW
+                        else -> NotificationCompat.PRIORITY_DEFAULT
                     }
                 )
                 .setSmallIcon(android.R.drawable.sym_action_chat)
-                .setContentTitle(name)
-                .setContentText(body)
-                .setStyle(style)
+                .setContentTitle(content.title)
+                .setContentText(content.body)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setContentIntent(contentPending)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setWhen(date)
+                .setShowWhen(true)
+                .setNumber(unreadCount)
+                .setVisibility(content.visibility)
                 .addPerson(person)
+            if (privacy == NotificationPrivacy.FULL) {
+                // MessagingStyle carries the unread run; it would leak the
+                // body under SENDER_ONLY/HIDDEN, so those stay plain.
+                val style = NotificationCompat.MessagingStyle(me)
+                    .setConversationTitle(name)
+                if (unread.isEmpty()) {
+                    style.addMessage(body, date, person)
+                } else {
+                    for (row in unread) {
+                        style.addMessage(row.body, row.date, person)
+                    }
+                }
+                builder.setStyle(style)
+            }
+            if (content.publicTitle != null) {
+                // Lock-screen version: exactly what the privacy pref allows.
+                builder.setPublicVersion(
+                    NotificationCompat.Builder(context, channelId)
+                        .setSmallIcon(android.R.drawable.sym_action_chat)
+                        .setContentTitle(content.publicTitle)
+                        .setContentText(content.publicBody)
+                        .build()
+                )
+            }
+            if (subscriptionId >= 0) {
+                val simLabel = try {
+                    Lines.labelFor(context, subscriptionId)
+                } catch (t: Throwable) {
+                    ""
+                }
+                if (simLabel.isNotBlank()) builder.setSubText(simLabel)
+            }
             if (shortcutPublished) builder.setShortcutId(shortcutId)
             if (meta.colorArgb != 0) builder.setColor(meta.colorArgb)
 
@@ -247,15 +407,6 @@ object SmsBubbles {
                 builder.setBubbleMetadata(metadata)
             }
 
-            // Android 13+ needs the runtime notification permission; the
-            // text is already stored, so just skip posting without it.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(
-                    context, Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
             NotificationManagerCompat.from(context)
                 .notify(shortcutId.hashCode(), builder.build())
         } catch (t: Throwable) {
@@ -269,6 +420,19 @@ object SmsBubbles {
             NotificationManagerCompat.from(context).cancel(shortcutId.hashCode())
         } catch (t: Throwable) {
         }
+    }
+
+    /**
+     * Clear a conversation's notification (thread opened / marked read).
+     * The id is address-derived, so the address is what cancels it;
+     * [threadId] is accepted for call-site symmetry and future use.
+     */
+    fun cancelForThread(
+        context: Context,
+        @Suppress("UNUSED_PARAMETER") threadId: Long,
+        address: String
+    ) {
+        if (address.isNotBlank()) cancelForAddress(context, address)
     }
 
     private fun bubblesAllowedBySystem(context: Context): Boolean {

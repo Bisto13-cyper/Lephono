@@ -23,7 +23,13 @@ object ConversationMeta {
         val pinned: Boolean = false,
         val archived: Boolean = false,
         /** ARGB colour for this conversation, 0 = theme default. */
-        val colorArgb: Int = 0
+        val colorArgb: Int = 0,
+        /**
+         * Notifications muted for this conversation. Stored in
+         * MessageMetaStore (the notification path checks it there); filled
+         * in by [get] so the list UI sees it with the rest of the meta.
+         */
+        val muted: Boolean = false
     )
 
     /** Swatches offered for per-conversation / default bubble colours. */
@@ -53,8 +59,30 @@ object ConversationMeta {
         return Meta(
             pinned = sp.getBoolean("pin_$threadId", false),
             archived = sp.getBoolean("arch_$threadId", false),
-            colorArgb = sp.getInt("color_$threadId", 0)
+            colorArgb = sp.getInt("color_$threadId", 0),
+            muted = MessageMetaStore.isMuted(context, threadId)
         )
+    }
+
+    /** Mute/unmute notifications for a conversation (MessageMetaStore). */
+    fun setMuted(
+        context: Context,
+        threadId: Long,
+        muted: Boolean,
+        address: String? = null
+    ): Boolean {
+        indexAddress(context, threadId, address)
+        return MessageMetaStore.setMuted(context, threadId, muted, address)
+    }
+
+    /**
+     * Remember which thread an address belongs to, so [forAddress] (colour
+     * for notifications) and the mute check work before the user ever
+     * customises the conversation. The SMS receiver calls this on arrival.
+     */
+    fun noteThreadAddress(context: Context, threadId: Long, address: String) {
+        indexAddress(context, threadId, address)
+        MessageMetaStore.noteThreadAddress(context, threadId, address)
     }
 
     /**

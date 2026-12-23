@@ -93,7 +93,11 @@ import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.core.GroupVisibility
 import com.lephono.bisto.data.GroupPrefs
+import com.lephono.bisto.core.NotificationPrivacy
+import com.lephono.bisto.core.SmartKind
+import com.lephono.bisto.data.ConversationMeta
 import com.lephono.bisto.data.MessageGroups
+import com.lephono.bisto.data.MessageMetaStore
 import com.lephono.bisto.data.VCard
 import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.data.Prefs
@@ -345,11 +349,28 @@ private fun SettingsCategoryScreen(
                     ManagerNavRow(R.string.b6_ussd_settings_title, R.string.settings_ussd_summary) { onOpenManager("ussd") }
                 }
                 "messages" -> {
-                    ManagerNavRow(R.string.settings_messages, R.string.settings_messages_general_summary) { onOpenManager("messagesgeneral") }
-                    HorizontalDivider()
-                    ManagerNavRow(R.string.settings_messages_groups, R.string.settings_message_groups_summary) { onOpenManager("messagegroups") }
-                    HorizontalDivider()
-                    ManagerNavRow(R.string.s18_notif_title, R.string.settings_notif_summary) { onOpenManager("notifications") }
+                    // 1.9.20: every Messages setting is its own tap row
+                    // opening its own manager screen; nothing expands here.
+                    val rows = listOf(
+                        Triple("msgnotif", R.string.mm_set_notifications, R.string.mm_set_notifications_summary),
+                        Triple("msgsound", R.string.mm_set_sound, R.string.mm_set_sound_summary),
+                        Triple("msgpreview", R.string.mm_set_preview, R.string.mm_set_preview_summary),
+                        Triple("msgvibration", R.string.mm_set_vibration, R.string.mm_set_vibration_summary),
+                        Triple("msgbubble", R.string.mm_set_bubble_style, R.string.mm_set_bubble_style_summary),
+                        Triple("msgtextsize", R.string.mm_set_text_size, R.string.mm_set_text_size_summary),
+                        Triple("msgcolors", R.string.mm_set_bubble_colors, R.string.mm_set_bubble_colors_summary),
+                        Triple("msgdefaultsim", R.string.mm_set_default_sim, R.string.mm_set_default_sim_summary),
+                        Triple("msgdraft", R.string.mm_set_draft, R.string.mm_set_draft_summary),
+                        Triple("msgsmart", R.string.mm_set_smart, R.string.mm_set_smart_summary),
+                        Triple("msgcopy", R.string.mm_set_copy_selection, R.string.mm_set_copy_selection_summary),
+                        Triple("msgprivacy", R.string.mm_set_privacy, R.string.mm_set_privacy_summary),
+                        Triple("msgblocked", R.string.mm_set_blocked_senders, R.string.mm_set_blocked_senders_summary),
+                        Triple("messagegroups", R.string.mm_set_group_messages, R.string.mm_set_group_messages_summary)
+                    )
+                    rows.forEachIndexed { index, (key, title, summary) ->
+                        if (index > 0) HorizontalDivider()
+                        ManagerNavRow(title, summary) { onOpenManager(key) }
+                    }
                 }
                 "recent" -> {
                     ManagerNavRow(R.string.blocked_list, R.string.settings_blocked_summary) { onOpenManager("blockedsettings") }
@@ -955,6 +976,19 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "callscreen" to R.string.call_screen,
     "screening" to R.string.screening_title,
     "messagesgeneral" to R.string.settings_messages,
+    "msgnotif" to R.string.mm_set_notifications,
+    "msgsound" to R.string.mm_set_sound,
+    "msgpreview" to R.string.mm_set_preview,
+    "msgvibration" to R.string.mm_set_vibration,
+    "msgbubble" to R.string.mm_set_bubble_style,
+    "msgtextsize" to R.string.mm_set_text_size,
+    "msgcolors" to R.string.mm_set_bubble_colors,
+    "msgdefaultsim" to R.string.mm_set_default_sim,
+    "msgdraft" to R.string.mm_set_draft,
+    "msgsmart" to R.string.mm_set_smart,
+    "msgcopy" to R.string.mm_set_copy_selection,
+    "msgprivacy" to R.string.mm_set_privacy,
+    "msgblocked" to R.string.mm_set_blocked_senders,
     "messagegroups" to R.string.settings_messages_groups,
     "blockedsettings" to R.string.blocked_list,
     "recentgeneral" to R.string.settings_recent_general,
@@ -1024,6 +1058,19 @@ private fun ManagerScreen(
             "callscreen" -> CallScreenSection(onOpenBlocked = onOpenBlocked)
             "screening" -> ScreeningManager(onRequestScreeningRole)
             "messagesgeneral" -> MessagesGeneralManager()
+            "msgnotif" -> MessagesNotificationsManager()
+            "msgsound" -> MessagesSoundManager()
+            "msgpreview" -> MessagesPreviewManager()
+            "msgvibration" -> MessagesVibrationManager()
+            "msgbubble" -> MessagesBubbleStyleManager()
+            "msgtextsize" -> MessagesTextSizeManager()
+            "msgcolors" -> MessagesBubbleColorsManager()
+            "msgdefaultsim" -> MessagesDefaultSimManager(settings, set)
+            "msgdraft" -> MessagesDraftManager()
+            "msgsmart" -> MessagesSmartManager()
+            "msgcopy" -> MessagesCopySelectionManager()
+            "msgprivacy" -> MessagesPrivacyManager()
+            "msgblocked" -> BlockedSettingsManager(model, onOpenBlocked)
             "messagegroups" -> MessageGroupsSettingsManager()
             "blockedsettings" -> BlockedSettingsManager(model, onOpenBlocked)
             "recentgeneral" -> RecentGeneralManager(model, settings, set)
@@ -2014,6 +2061,22 @@ SectionCard {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        stringResource(R.string.mm_set_group_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(6.dp))
+    Text(
+        stringResource(R.string.mm_mms_not_supported),
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Text(
+        stringResource(R.string.mm_mms_not_supported_body),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     // Batch 3: message groups live in their own store, managed
     // in Messages; listed here read-only so the separation from
     // Contact Groups is visible in Settings too.
@@ -2034,6 +2097,550 @@ SectionCard {
         }
     }
 }
+}
+
+// ---- Settings > Messages managers (1.9.20) ---------------------------------
+// Each row in the Messages category opens one of these screens. Preferences
+// live in MessageMetaStore (or ConversationMeta / Settings where they
+// already did); anything Android controls (channel sound/vibration,
+// permission) is labelled as system-controlled with a way into system
+// settings instead of a fake in-app toggle.
+
+private fun openMessageChannelSettings(context: Context) {
+    SmsBubbles.ensureChannel(context)
+    openIntent(
+        context,
+        Intent(AndroidSettings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(AndroidSettings.EXTRA_CHANNEL_ID, SmsBubbles.CHANNEL_ID)
+    )
+}
+
+@Composable
+private fun MsgToggle(
+    titleRes: Int,
+    bodyRes: Int?,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(titleRes),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            if (bodyRes != null) {
+                Text(
+                    stringResource(bodyRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun MsgRadio(
+    titleRes: Int,
+    bodyRes: Int?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(titleRes),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            if (bodyRes != null) {
+                Text(
+                    stringResource(bodyRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MsgColourSwatches(selected: Int, onPick: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(
+                    width = if (selected == 0) 3.dp else 1.dp,
+                    color = if (selected == 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                    shape = CircleShape
+                )
+                .clickable { onPick(0) },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                stringResource(R.string.m18_colour_default).take(1),
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+        for (colour in ConversationMeta.PALETTE) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(colour))
+                    .border(
+                        width = if (selected == colour) 3.dp else 0.dp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        shape = CircleShape
+                    )
+                    .clickable { onPick(colour) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessagesNotificationsManager() {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var delivery by remember(tick) {
+        mutableStateOf(MessageMetaStore.deliveryReports(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_notifications)
+        ManagerBody(R.string.mm_set_notifications_body)
+        NotificationModePicker(tick) { tick++ }
+        Spacer(Modifier.size(10.dp))
+        MsgToggle(
+            R.string.mm_set_delivery_reports,
+            R.string.mm_set_delivery_reports_body,
+            delivery
+        ) {
+            delivery = it
+            MessageMetaStore.setDeliveryReports(context, it)
+        }
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = {
+            openIntent(
+                context,
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(
+                        AndroidSettings.EXTRA_APP_PACKAGE, context.packageName
+                    )
+            )
+        }) { Text(stringResource(R.string.s18_notif_open_settings)) }
+        Spacer(Modifier.size(6.dp))
+        TextButton(onClick = { openMessageChannelSettings(context) }) {
+            Text(stringResource(R.string.mm_set_open_channel))
+        }
+    }
+}
+
+@Composable
+private fun MessagesSoundManager() {
+    val context = LocalContext.current
+    var sound by remember {
+        mutableStateOf(MessageMetaStore.notificationSound(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_sound)
+        MsgToggle(
+            R.string.mm_set_sound_toggle, R.string.mm_set_sound_body, sound
+        ) {
+            sound = it
+            MessageMetaStore.setNotificationSound(context, it)
+        }
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = { openMessageChannelSettings(context) }) {
+            Text(stringResource(R.string.mm_set_open_channel))
+        }
+    }
+}
+
+@Composable
+private fun MessagesPreviewManager() {
+    val context = LocalContext.current
+    var preview by remember {
+        mutableStateOf(MessageMetaStore.showNotificationPreview(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_preview)
+        MsgToggle(
+            R.string.mm_set_preview_toggle, R.string.mm_set_preview_body,
+            preview
+        ) {
+            preview = it
+            MessageMetaStore.setShowNotificationPreview(context, it)
+        }
+    }
+}
+
+@Composable
+private fun MessagesVibrationManager() {
+    val context = LocalContext.current
+    SectionCard {
+        ManagerTitle(R.string.mm_set_vibration)
+        ManagerBody(R.string.mm_set_vibration_body)
+        Button(onClick = { openMessageChannelSettings(context) }) {
+            Text(stringResource(R.string.mm_set_open_channel))
+        }
+    }
+}
+
+@Composable
+private fun MessagesBubbleStyleManager() {
+    val context = LocalContext.current
+    var shape by remember { mutableStateOf(ConversationMeta.bubbleShape(context)) }
+    var bubbles by remember {
+        mutableStateOf(
+            Prefs(context).notificationMode() == NotificationMode.BUBBLES
+        )
+    }
+    val shapes = listOf(
+        ConversationMeta.BubbleShape.ROUNDED to R.string.m18_bubble_shape_rounded,
+        ConversationMeta.BubbleShape.SQUARE to R.string.m18_bubble_shape_square,
+        ConversationMeta.BubbleShape.PILL to R.string.m18_bubble_shape_pill,
+        ConversationMeta.BubbleShape.TAIL to R.string.m18_bubble_shape_tail
+    )
+    SectionCard {
+        ManagerTitle(R.string.mm_set_bubble_style)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for ((value, label) in shapes) {
+                FilterChip(
+                    selected = shape == value,
+                    onClick = {
+                        shape = value
+                        ConversationMeta.setBubbleShape(context, value)
+                    },
+                    label = { Text(stringResource(label)) }
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                Modifier
+                    .background(
+                        MaterialTheme.colorScheme.primary,
+                        RoundedCornerShape(
+                            when (shape) {
+                                ConversationMeta.BubbleShape.SQUARE -> 4.dp
+                                ConversationMeta.BubbleShape.PILL -> 24.dp
+                                else -> 16.dp
+                            }
+                        )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    stringResource(R.string.m18_new_message_from),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        MsgToggle(
+            R.string.m18_android_bubbles, R.string.m18_android_bubbles_body,
+            bubbles
+        ) {
+            bubbles = it
+            Prefs(context).setNotificationMode(
+                if (it) NotificationMode.BUBBLES else NotificationMode.STANDARD
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessagesTextSizeManager() {
+    val context = LocalContext.current
+    var percent by remember {
+        mutableStateOf(MessageMetaStore.messageTextSizePercent(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_text_size)
+        ManagerBody(R.string.mm_set_text_size_body)
+        Text(
+            stringResource(R.string.mm_set_text_size_value, percent),
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Slider(
+            value = percent.toFloat(),
+            onValueChange = {
+                percent = it.toInt()
+                MessageMetaStore.setMessageTextSizePercent(context, percent)
+            },
+            valueRange = 80f..140f,
+            steps = 5
+        )
+        Spacer(Modifier.size(8.dp))
+        Box(
+            Modifier
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(16.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 9.dp)
+        ) {
+            Text(
+                stringResource(R.string.m18_new_message_from),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = MaterialTheme.typography.bodyMedium.fontSize *
+                        (percent / 100f)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessagesBubbleColorsManager() {
+    val context = LocalContext.current
+    var own by remember {
+        mutableStateOf(ConversationMeta.defaultBubbleColor(context))
+    }
+    var incoming by remember {
+        mutableStateOf(MessageMetaStore.incomingBubbleColor(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_bubble_colors)
+        ManagerBody(R.string.mm_set_bubble_colors_body)
+        Text(
+            stringResource(R.string.mm_set_bubble_own_color),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        MsgColourSwatches(own) {
+            own = it
+            ConversationMeta.setDefaultBubbleColor(context, it)
+        }
+        Spacer(Modifier.size(14.dp))
+        Text(
+            stringResource(R.string.mm_set_bubble_incoming_color),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        MsgColourSwatches(incoming) {
+            incoming = it
+            MessageMetaStore.setIncomingBubbleColor(context, it)
+        }
+    }
+}
+
+@Composable
+private fun MessagesDefaultSimManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    val context = LocalContext.current
+    val lines = remember {
+        try {
+            Lines.list(context)
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_default_sim)
+        ManagerBody(R.string.mm_set_default_sim_body)
+        MsgRadio(
+            R.string.mm_sim_auto, null,
+            selected = settings.defaultSmsSimSubId < 0
+        ) { set { it.copy(defaultSmsSimSubId = -1) } }
+        if (lines.isEmpty()) {
+            ManagerBody(R.string.mm_set_no_sims)
+        }
+        lines.forEach { line ->
+            val badge = Lines.badgeFor(context, line)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        set { it.copy(defaultSmsSimSubId = line.subId) }
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = settings.defaultSmsSimSubId == line.subId,
+                    onClick = {
+                        set { it.copy(defaultSmsSimSubId = line.subId) }
+                    }
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        badge.shortLabel +
+                            if (badge.label.isNotBlank() &&
+                                badge.label != badge.shortLabel
+                            ) {
+                                " · " + badge.label
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    if (line.number.isNotBlank()) {
+                        Text(
+                            line.number,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessagesDraftManager() {
+    val context = LocalContext.current
+    var save by remember { mutableStateOf(MessageMetaStore.saveDrafts(context)) }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_draft)
+        MsgToggle(
+            R.string.mm_set_save_drafts, R.string.mm_set_save_drafts_body, save
+        ) {
+            save = it
+            MessageMetaStore.setSaveDrafts(context, it)
+        }
+    }
+}
+
+private fun smartKindSettingsLabelRes(kind: SmartKind): Int = when (kind) {
+    SmartKind.OTP -> R.string.mm_smart_otp
+    SmartKind.PHONE -> R.string.mm_smart_phone
+    SmartKind.URL -> R.string.mm_smart_url
+    SmartKind.EMAIL -> R.string.mm_smart_email
+    SmartKind.TRACKING -> R.string.mm_smart_tracking
+    SmartKind.DATE_TIME -> R.string.mm_smart_datetime
+    SmartKind.CURRENCY -> R.string.mm_smart_currency
+    SmartKind.USSD -> R.string.mm_smart_ussd
+    SmartKind.ADDRESS -> R.string.mm_smart_address
+    SmartKind.TECH_CODE -> R.string.mm_smart_tech
+}
+
+@Composable
+private fun MessagesSmartManager() {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val master = remember(tick) { MessageMetaStore.smartRecognition(context) }
+    val disabled = remember(tick) { MessageMetaStore.smartDisabledKinds(context) }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_smart)
+        MsgToggle(
+            R.string.mm_set_smart_toggle, R.string.mm_set_smart_body, master
+        ) {
+            MessageMetaStore.setSmartRecognition(context, it)
+            tick++
+        }
+        if (master) {
+            SmartKind.entries.forEach { kind ->
+                MsgToggle(
+                    smartKindSettingsLabelRes(kind), null,
+                    checked = kind !in disabled
+                ) {
+                    MessageMetaStore.setSmartKindEnabled(context, kind, it)
+                    tick++
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessagesCopySelectionManager() {
+    val context = LocalContext.current
+    var partial by remember {
+        mutableStateOf(MessageMetaStore.partialSelection(context))
+    }
+    var sender by remember {
+        mutableStateOf(MessageMetaStore.copyIncludesSender(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_copy_selection)
+        MsgToggle(
+            R.string.mm_set_partial_selection,
+            R.string.mm_set_partial_selection_body,
+            partial
+        ) {
+            partial = it
+            MessageMetaStore.setPartialSelection(context, it)
+        }
+        MsgToggle(
+            R.string.mm_set_copy_sender, R.string.mm_set_copy_sender_body,
+            sender
+        ) {
+            sender = it
+            MessageMetaStore.setCopyIncludesSender(context, it)
+        }
+    }
+}
+
+@Composable
+private fun MessagesPrivacyManager() {
+    val context = LocalContext.current
+    var privacy by remember {
+        mutableStateOf(MessageMetaStore.notificationPrivacy(context))
+    }
+    SectionCard {
+        ManagerTitle(R.string.mm_set_privacy)
+        MsgRadio(
+            R.string.mm_set_privacy_full, R.string.mm_set_privacy_full_body,
+            selected = privacy == NotificationPrivacy.FULL
+        ) {
+            privacy = NotificationPrivacy.FULL
+            MessageMetaStore.setNotificationPrivacy(context, privacy)
+        }
+        MsgRadio(
+            R.string.mm_set_privacy_sender,
+            R.string.mm_set_privacy_sender_body,
+            selected = privacy == NotificationPrivacy.SENDER_ONLY
+        ) {
+            privacy = NotificationPrivacy.SENDER_ONLY
+            MessageMetaStore.setNotificationPrivacy(context, privacy)
+        }
+        MsgRadio(
+            R.string.mm_set_privacy_hidden, R.string.mm_set_privacy_hidden_body,
+            selected = privacy == NotificationPrivacy.HIDDEN
+        ) {
+            privacy = NotificationPrivacy.HIDDEN
+            MessageMetaStore.setNotificationPrivacy(context, privacy)
+        }
+        Spacer(Modifier.size(8.dp))
+        ManagerBody(R.string.mm_set_privacy_note)
+    }
 }
 
 @Composable

@@ -6,9 +6,11 @@ package com.lephono.bisto.core
  * platform layer (SmsSender / SmsStatusReceiver) only translates between
  * SmsManager result codes, the Telephony provider and these types.
  *
- * There is deliberately no DELIVERED state: Lephono does not request a
- * delivery report, so "Sent" means the radio accepted the message
- * (sentIntent RESULT_OK), never that the recipient received it.
+ * "Sent" means the radio accepted the message (sentIntent RESULT_OK).
+ * "Delivered" is separate and stricter: it is set only when a delivery
+ * report requested via SmsManager's deliveryIntent comes back RESULT_OK
+ * for every part (see [MessageSend.applyDeliveryResult]); a message whose
+ * carrier never reports stays Sent forever, which is the honest answer.
  */
 enum class SendState { SENDING, SENT, FAILED }
 
@@ -37,8 +39,21 @@ data class PendingMessage(
     val providerId: Long = -1L,
     val attempt: Int = 1,
     val partsTotal: Int = 1,
-    val partsOk: Int = 0
-)
+    val partsOk: Int = 0,
+    /**
+     * Subscription the message was sent from (explicit SIM choice, the
+     * Settings default SMS SIM, or the system default SMS subscription when
+     * Android names one). -1 = unknown; the UI must say so, not guess.
+     */
+    val subscriptionId: Int = -1,
+    /** Parts whose delivery report came back RESULT_OK. */
+    val partsDelivered: Int = 0,
+    /** When the last part's delivery report confirmed receipt; 0 = never. */
+    val deliveredAt: Long = 0L
+) {
+    /** Delivered only on a confirmed delivery report, never from Sent. */
+    val delivered: Boolean get() = deliveredAt > 0L
+}
 
 /** Minimal provider-row shape the merge logic needs (mirrors SmsMessage). */
 data class ProviderMessage(
@@ -167,8 +182,35 @@ object MessageSend {
             failure = null,
             attempt = current.attempt + 1,
             partsOk = 0,
+            partsDelivered = 0,
+            deliveredAt = 0L,
             date = now
         )
+
+    /**
+     * Apply one part's delivery-report result. Only RESULT_OK counts, only
+     * for the current attempt, and only once the message is Sent (a report
+     * for a failed/stale attempt proves nothing). Delivered is stamped when
+     * every part has reported; a non-OK report leaves the message Sent —
+     * "not confirmed" is not the same claim as "failed".
+     */
+    fun applyDeliveryResult(
+        current: PendingMessage,
+        attempt: Int,
+        resultCode: Int,
+        now: Long
+    ): PendingMessage {
+        if (attempt != current.attempt) return current
+        if (current.state != SendState.SENT) return current
+        if (current.delivered) return current
+        if (resultCode != RESULT_OK) return current
+        val delivered = current.partsDelivered + 1
+        return if (delivered >= current.partsTotal.coerceAtLeast(1)) {
+            current.copy(partsDelivered = delivered, deliveredAt = now)
+        } else {
+            current.copy(partsDelivered = delivered)
+        }
+    }
 
     /**
      * The draft is cleared only once the send was accepted (handed to
@@ -253,4 +295,186 @@ class LoadGeneration {
 
     @Synchronized
     fun isCurrent(generation: Int): Boolean = generation == current
+}
+
+/**
+ * Stable keys for per-message metadata (star/pin) in MessageMetaStore. A
+ * provider row id is stable for the life of the row, so it wins; a local
+ * outgoing record that never reached the provider is keyed by its clientId.
+ * The two namespaces can never collide.
+ */
+object MessageKeys {
+    fun forProvider(providerId: Long): String = "p:$providerId"
+    fun forClient(clientId: String): String = "c:$clientId"
+
+    /** Provider id wins when known; null when neither identity exists. */
+    fun of(providerId: Long, clientId: String?): String? = when {
+        providerId > 0 -> forProvider(providerId)
+        !clientId.isNullOrBlank() -> forClient(clientId)
+        else -> null
+    }
+
+    fun providerIdOf(key: String): Long? =
+        if (key.startsWith("p:")) key.drop(2).toLongOrNull() else null
+}
+
+/**
+ * How much of an incoming message a notification may show (MessageMetaStore
+ * pref `notif_privacy`). FULL shows sender + body everywhere including the
+ * lock screen; SENDER_ONLY names the sender but never the body (lock screen
+ * included); HIDDEN shows neither — a generic "new message" only, and
+ * nothing at all on the lock screen.
+ */
+enum class NotificationPrivacy {
+    FULL, SENDER_ONLY, HIDDEN;
+
+    companion object {
+        fun fromName(name: String?): NotificationPrivacy =
+            entries.firstOrNull { it.name == name } ?: FULL
+    }
+}
+
+/** What a notification may display, resolved from [NotificationPrivacy]. */
+data class NotificationContent(
+    val title: String,
+    val body: String,
+    /** NotificationCompat.VISIBILITY_* value: PUBLIC 1, PRIVATE 0, SECRET -1. */
+    val visibility: Int,
+    /** Lock-screen (public version) title/body; null = same as [title]/[body]. */
+    val publicTitle: String?,
+    val publicBody: String?
+)
+
+object NotificationPrivacyLogic {
+    const val VISIBILITY_SECRET = -1
+    const val VISIBILITY_PRIVATE = 0
+    const val VISIBILITY_PUBLIC = 1
+
+    /**
+     * [genericTitle]/[genericBody] are the localised "app name" / "New
+     * message" strings supplied by the platform layer; this stays pure.
+     */
+    fun resolve(
+        privacy: NotificationPrivacy,
+        sender: String,
+        body: String,
+        genericTitle: String,
+        genericBody: String
+    ): NotificationContent = when (privacy) {
+        NotificationPrivacy.FULL -> NotificationContent(
+            title = sender, body = body,
+            visibility = VISIBILITY_PUBLIC,
+            publicTitle = null, publicBody = null
+        )
+        NotificationPrivacy.SENDER_ONLY -> NotificationContent(
+            title = sender, body = genericBody,
+            visibility = VISIBILITY_PRIVATE,
+            publicTitle = sender, publicBody = genericBody
+        )
+        NotificationPrivacy.HIDDEN -> NotificationContent(
+            title = genericTitle, body = genericBody,
+            visibility = VISIBILITY_SECRET,
+            publicTitle = genericTitle, publicBody = genericBody
+        )
+    }
+}
+
+/**
+ * Pure message-content classifiers behind SmsRepo's OTP / link search
+ * scopes. Deliberately conservative: an OTP hit needs a 4-8 digit code
+ * near a code-ish word (or a standalone code), so ordinary numbers in a
+ * chat ("meet at 12345 street") do not flood the OTP filter.
+ */
+object MessageSearch {
+    private val CODE_WORDS = listOf(
+        "code", "otp", "pin", "password", "passcode", "verification",
+        "verify", "رمز", "كود", "تحقق", "Bestätigungscode", "Code"
+    )
+    private val DIGIT_RUN = Regex("""(?<!\d)(\d{4,8})(?!\d)""")
+    private val LINK = Regex(
+        """(?i)\b(?:https?://|www\.)[^\s<>"']+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/(?:[^\s<>"']*)"""
+    )
+
+    /** The one-time code in [body], or null when it carries none. */
+    fun otpCode(body: String): String? {
+        val runs = DIGIT_RUN.findAll(body).map { it.value }.toList()
+        if (runs.isEmpty()) return null
+        val lower = body.lowercase()
+        val hasCodeWord = CODE_WORDS.any { lower.contains(it.lowercase()) }
+        // A bare short message that is just the code also counts.
+        val bareCode = body.trim().let { it in runs }
+        return if (hasCodeWord || bareCode) runs.first() else null
+    }
+
+    fun hasOtp(body: String): Boolean = otpCode(body) != null
+
+    fun links(body: String): List<String> =
+        LINK.findAll(body).map { it.value.trimEnd('.', ',', ')', ']', '!', '?') }
+            .filter { it.isNotEmpty() }.toList()
+
+    fun hasLink(body: String): Boolean = LINK.containsMatchIn(body)
+
+    /**
+     * Number search that ignores formatting: the query's digits must appear
+     * in the address's digits (so "0100 123" finds "+20100123…"), falling
+     * back to a plain case-insensitive substring for alphanumeric senders.
+     */
+    fun numberMatches(address: String, query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        val qDigits = Phones.digits(q)
+        if (qDigits.length >= 3) {
+            val addressDigits = Phones.digits(address)
+            // Trunk-0 and country-code spellings of the same number must
+            // match each other ("0100 123…" finds "+20100123…" and back).
+            val variants = setOf(
+                qDigits,
+                qDigits.removePrefix("0"),
+                Phones.digits(Phones.normalize(q))
+            ).filter { it.length >= 3 }
+            return variants.any { addressDigits.contains(it) } ||
+                Phones.digits(Phones.normalize(address)).let { normalized ->
+                    variants.any { normalized.contains(it) }
+                }
+        }
+        return address.contains(q, ignoreCase = true)
+    }
+}
+
+/** One user-saved piece of text (a kept message body or a reusable snippet). */
+data class SavedText(
+    val id: Long,
+    val text: String,
+    val createdAt: Long,
+    /** [MessageKeys] key of the source message, when saved from one. */
+    val sourceKey: String? = null
+)
+
+/** Tab-separated %-escaped codec for [SavedText], same pattern as drafts. */
+object SavedTextCodec {
+    private fun esc(s: String): String = s
+        .replace("%", "%25").replace("\t", "%09")
+        .replace("\n", "%0A").replace("\r", "%0D")
+
+    private fun unesc(s: String): String = s
+        .replace("%09", "\t").replace("%0A", "\n")
+        .replace("%0D", "\r").replace("%25", "%")
+
+    fun encode(entry: SavedText): String = listOf(
+        entry.id.toString(),
+        entry.createdAt.toString(),
+        esc(entry.sourceKey ?: ""),
+        esc(entry.text)
+    ).joinToString("\t")
+
+    fun decode(line: String): SavedText? {
+        val p = line.split("\t")
+        if (p.size < 4) return null
+        return SavedText(
+            id = p[0].toLongOrNull() ?: return null,
+            createdAt = p[1].toLongOrNull() ?: return null,
+            sourceKey = unesc(p[2]).ifEmpty { null },
+            text = unesc(p[3])
+        )
+    }
 }

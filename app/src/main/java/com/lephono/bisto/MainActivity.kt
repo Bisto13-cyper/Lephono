@@ -191,6 +191,8 @@ private fun AppRoot(
     var tab by remember { mutableStateOf(Tab.Phone) }
     var openContact by remember { mutableStateOf<Long?>(null) }
     var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
+    // Message to jump to/highlight in the open thread (search hit tap).
+    var openThreadHighlight by remember { mutableStateOf(-1L) }
     var addingContact by remember { mutableStateOf(false) }
     var showCodes by remember { mutableStateOf(false) }
     var showBlocked by remember { mutableStateOf(false) }
@@ -545,7 +547,8 @@ private fun AppRoot(
                     threadId = openThread!!.first,
                     title = openThread!!.second,
                     address = openThread!!.third,
-                    onBack = { openThread = null }
+                    onBack = { openThread = null },
+                    highlightMessageId = openThreadHighlight
                 )
 
                 showFamilyTree -> FamilyTreeScreen(
@@ -744,7 +747,8 @@ private fun AppRoot(
                                     model = model,
                                     groupsTab = messagesGroups,
                                     onGroupsTab = { messagesGroups = it },
-                                    onOpenThread = { id, title, address ->
+                                    onOpenThread = { id, title, address, highlight ->
+                                        openThreadHighlight = highlight
                                         openThread = Triple(id, title, address)
                                     }
                                 )

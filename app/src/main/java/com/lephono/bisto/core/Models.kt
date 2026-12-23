@@ -146,7 +146,16 @@ data class SmsThread(
     val snippet: String,
     val date: Long,
     val count: Int,
-    val name: String?
+    val name: String?,
+    /** Unread inbox rows in this thread (provider READ = 0). */
+    val unreadCount: Int = 0,
+    /** Telephony.Sms.MESSAGE_TYPE_* of the newest row, 0 when unknown. */
+    val lastType: Int = 0,
+    /**
+     * Subscription the newest row was received/sent on, or -1 when Android
+     * recorded none. -1 means "unavailable", never guess a SIM from it.
+     */
+    val lastSubscriptionId: Int = -1
 )
 
 data class SmsMessage(
@@ -155,8 +164,28 @@ data class SmsMessage(
     val address: String,
     val body: String,
     val date: Long,
-    val type: Int
-)
+    val type: Int,
+    /** Provider READ flag (incoming rows; outgoing rows are written read). */
+    val read: Boolean = true,
+    /** SMSC timestamp (provider DATE_SENT), 0 when the provider has none. */
+    val dateSent: Long = 0L,
+    /**
+     * Provider STATUS (Telephony.Sms.STATUS_*): STATUS_COMPLETE only when a
+     * delivery report confirmed receipt, STATUS_FAILED on failure,
+     * STATUS_PENDING while sending, STATUS_NONE (-1) otherwise/unknown.
+     */
+    val status: Int = -1,
+    /**
+     * Subscription this message arrived on / was sent from (provider
+     * SUBSCRIPTION_ID, or Lephono's own capture in MessageMetaStore when the
+     * provider column is empty). -1 = Android provided none: show the SIM as
+     * unavailable rather than guessing.
+     */
+    val subscriptionId: Int = -1
+) {
+    /** True only on a confirmed delivery report, never inferred from Sent. */
+    val delivered: Boolean get() = status == 0 // Telephony.Sms.STATUS_COMPLETE
+}
 
 data class CodeEntry(
     val id: Long,

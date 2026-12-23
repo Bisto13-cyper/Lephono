@@ -7,6 +7,40 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.20-debug
+
+Messages Module. Conversation list: unread badge/highlight, mute
+indicator, long-press multi-select with bulk archive/pin/mute/delete
+(delete is a real provider delete with confirmation and an honest
+refusal message when Lephono is not the default SMS app), search chips
+for OTP codes / Links / Starred, search hits jump to and highlight the
+message in its thread, and a new-message composer with several
+recipients — each gets an individual SMS in their own conversation
+(not group MMS; MMS is labelled not supported in Settings and thread
+options), with per-recipient success/failure reported. Thread: live
+refresh from SMS events + provider observer (notification cancelled and
+thread marked read on open), avatar header, day separators, pinned
+messages strip, in-conversation search with jump/highlight, SIM badge
+per bubble when Android recorded one (details say unavailable
+otherwise), Delivered only on a confirmed delivery report,
+character/SMS-part count, and a SIM selector before sending. Smart
+recognition highlights OTP codes, phone numbers, links, emails,
+tracking numbers, dates, amounts, USSD codes, addresses and technical
+codes on-device (raw text never altered or uploaded); tapping a span
+offers copy/open/call/email actions and USSD is copy-only, and an OTP
+copy chip sits under the bubble. Long-press a bubble for Copy, Forward
+(into the chosen conversation's draft), Share, Reply (quoted into the
+draft), Star, Pin, Delete, Details, Select (multi-select
+copy/share/star/delete) and Select text for partial handle selection.
+Settings > Messages is now fourteen tap rows, each its own screen:
+Notifications, Sound, Preview, Vibration (Android channel-controlled,
+labelled as such), Bubble Style/Appearance, Text Size, Bubble Colors,
+Default SIM, Draft Behavior, Smart Recognition (per-kind toggles),
+Copy & Selection, Privacy, Blocked Senders and Group Messages.
+Backup v4 carries message meta, conversation meta and message groups
+with the messages section (group background image files stay on the
+device).
+
 ## 1.9.19-debug
 
 Bug/QA batch. Messages: thread header actions moved to an overflow
