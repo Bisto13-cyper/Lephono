@@ -55,10 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
+import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.CallRow
 import com.lephono.bisto.core.SmsMessage
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.CallNotes
+import com.lephono.bisto.data.NotesStore
+import com.lephono.bisto.data.UssdHistoryStore
 import com.lephono.bisto.data.CallReminders
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.RecentActivityLog
@@ -67,6 +71,7 @@ import com.lephono.bisto.data.VoicemailRepo
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.LinkifiedText
@@ -84,10 +89,13 @@ fun RecentScreen(
     model: AppModel,
     onOpenCodes: () -> Unit,
     onCall: (String) -> Unit,
-    // Integration: wire to BlockedScreen. Null hides the entry point.
-    onOpenBlocked: (() -> Unit)? = null
+    // Kept for call-site compatibility; the Blocked tab now lives in
+    // Contacts, so Recent no longer shows a blocked entry point.
+    @Suppress("UNUSED_PARAMETER") onOpenBlocked: (() -> Unit)? = null
 ) {
     var filter by rememberSaveable { mutableStateOf(0) }
+    // Recent has two tabs: Calls (the call log) and Activities (app-wide).
+    var activitiesTab by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var message by remember { mutableStateOf<String?>(null) }
     var showActions by remember { mutableStateOf(false) }
@@ -108,13 +116,29 @@ fun RecentScreen(
         mutableStateOf<List<RecentActivityLog.ReminderEntry>>(emptyList())
     }
     var activityTick by remember { mutableStateOf(0) }
-    LaunchedEffect(activityTick) {
+    var storedActivities by remember {
+        mutableStateOf<List<ActivityLog.Entry>>(emptyList())
+    }
+    var ussdAttempts by remember {
+        mutableStateOf<List<com.lephono.bisto.core.UssdHistoryEntry>>(emptyList())
+    }
+    var allNotes by remember { mutableStateOf<List<NotesStore.Note>>(emptyList()) }
+    var activityDetail by remember { mutableStateOf<ActivityLog.Entry?>(null) }
+    LaunchedEffect(activityTick, activitiesTab) {
         notes = withContext(Dispatchers.IO) { CallNotes.all(context) }
-        recentSms = withContext(Dispatchers.IO) { SmsRepo(context).recentMessages(20) }
+        recentSms = withContext(Dispatchers.IO) { SmsRepo(context).recentMessages(50) }
         reminderLog = withContext(Dispatchers.IO) { RecentActivityLog.reminders(context) }
+        storedActivities = withContext(Dispatchers.IO) {
+            ActivityLogStore.all(context)
+        }
+        ussdAttempts = withContext(Dispatchers.IO) {
+            UssdHistoryStore.all(context)
+        }
+        allNotes = withContext(Dispatchers.IO) { NotesStore.all(context) }
     }
 
-    val visible = remember(calls, blockedNow) { calls.filter { !blockedNow.contains(it.normalized) } }
+    // Blocked calls stay visible, labelled Blocked beside the number.
+    val visible = calls
     val filtered = remember(visible, filter) {
         when (filter) {
             1 -> visible.filter { it.type == CallLog.Calls.MISSED_TYPE }
@@ -148,7 +172,7 @@ fun RecentScreen(
         if (!settings.missedCallReminder) return@LaunchedEffect
         val missed = calls.firstOrNull {
             it.type == CallLog.Calls.MISSED_TYPE && it.isNew &&
-                !blockedNow.contains(it.normalized)
+                !com.lephono.bisto.data.BlocklistRepo.matches(it.number, blockedNow)
         } ?: return@LaunchedEffect
         withContext(Dispatchers.IO) {
             if (CallNotes.lastMissedReminded(context) != missed.id) {
@@ -188,6 +212,183 @@ fun RecentScreen(
         return
     }
 
+    // ---- Activities tab data: stored app-wide log merged with derived
+    // history (calls, SMS, reminders, USSD, notes) so it is useful from
+    // first open. Blocked numbers never appear.
+    val derivedActivities = remember(
+        visible, recentSms, reminderLog, ussdAttempts, allNotes
+    ) {
+        val out = ArrayList<ActivityLog.Entry>()
+        for (call in visible.take(60)) {
+            out.add(
+                ActivityLog.Entry(
+                    id = "call-" + call.id,
+                    timeMillis = call.date,
+                    kind = ActivityLog.CALL,
+                    title = model.nameFor(call.number, call.name)
+                        ?: Phones.format(call.number),
+                    subtitle = Phones.format(call.number),
+                    route = ActivityLog.ROUTE_CALL_DETAILS,
+                    number = call.number,
+                    callId = call.id
+                )
+            )
+        }
+        for (sms in recentSms.take(60)) {
+            out.add(
+                ActivityLog.Entry(
+                    id = "sms-" + sms.id,
+                    timeMillis = sms.date,
+                    kind = ActivityLog.MESSAGE,
+                    title = model.nameFor(sms.address)
+                        ?: Phones.format(sms.address),
+                    subtitle = sms.body.replace('\n', ' ').take(80),
+                    route = ActivityLog.ROUTE_THREAD,
+                    arg = sms.threadId.toString(),
+                    number = sms.address,
+                    threadId = sms.threadId
+                )
+            )
+        }
+        for (reminder in reminderLog) {
+            out.add(
+                ActivityLog.Entry(
+                    id = "reminder-" + reminder.id,
+                    timeMillis = reminder.createdAt,
+                    kind = ActivityLog.REMINDER,
+                    title = reminder.title,
+                    subtitle = Phones.format(reminder.number),
+                    route = ActivityLog.ROUTE_PHONE_INPUT,
+                    arg = reminder.number,
+                    number = reminder.number
+                )
+            )
+        }
+        for (attempt in ussdAttempts.take(50)) {
+            out.add(
+                ActivityLog.Entry(
+                    id = "ussd-" + attempt.timeMillis + "-" + attempt.code,
+                    timeMillis = attempt.timeMillis,
+                    kind = ActivityLog.USSD,
+                    title = attempt.code,
+                    subtitle = attempt.result.take(80),
+                    route = ActivityLog.ROUTE_PHONE_INPUT,
+                    arg = attempt.code,
+                    number = attempt.code
+                )
+            )
+        }
+        for (note in allNotes.take(50)) {
+            out.add(
+                ActivityLog.Entry(
+                    id = "note-" + note.id,
+                    timeMillis = note.updatedAt,
+                    kind = ActivityLog.NOTE,
+                    title = note.title.ifBlank { note.body.take(60) },
+                    subtitle = note.contactName,
+                    route = ActivityLog.ROUTE_NOTE,
+                    arg = note.id,
+                    number = note.number
+                )
+            )
+        }
+        out
+    }
+    val activities = remember(storedActivities, derivedActivities, blockedNow) {
+        ActivityLog.visible(
+            ActivityLog.merged(storedActivities, derivedActivities),
+            blockedNow
+        )
+    }
+
+    // Revisit only: open the place the activity belongs to. Nothing here
+    // calls, sends, re-runs a code, deletes, or repeats any consequence.
+    fun revisit(entry: ActivityLog.Entry) {
+        when (entry.route) {
+            ActivityLog.ROUTE_CALL_DETAILS -> {
+                val call = calls.firstOrNull { it.id == entry.callId }
+                    ?: calls.firstOrNull {
+                        Phones.normalize(it.number) ==
+                            Phones.normalize(entry.number)
+                    }
+                if (call != null) detailsFor = call else activityDetail = entry
+            }
+            ActivityLog.ROUTE_THREAD -> {
+                if (entry.threadId > 0) {
+                    onOpenThread(entry.threadId, entry.title, entry.number)
+                } else if (entry.number.isNotBlank()) {
+                    SmsCompose.open(context, entry.number)
+                } else {
+                    activityDetail = entry
+                }
+            }
+            ActivityLog.ROUTE_PHONE_INPUT ->
+                onOpenPhoneInput(entry.arg.ifBlank { entry.number })
+            ActivityLog.ROUTE_NOTE -> onOpenNote(entry.arg)
+            ActivityLog.ROUTE_CONTACT -> {
+                val contact = model.contacts.value.firstOrNull {
+                    it.id == entry.contactId || it.lookupKey == entry.arg
+                }
+                if (contact != null) onOpenContact(contact.id)
+                else activityDetail = entry
+            }
+            ActivityLog.ROUTE_MESSAGES_GROUPS -> onOpenMessagesGroups()
+            ActivityLog.ROUTE_FAMILY_TREE -> onOpenFamilyTree()
+            ActivityLog.ROUTE_CODES -> onOpenCodes()
+            ActivityLog.ROUTE_SETTINGS -> onOpenSettings()
+            else -> activityDetail = entry
+        }
+    }
+
+    if (activitiesTab) {
+        LazyColumn(Modifier.fillMaxSize().imePadding()) {
+            item {
+                RecentTabs(
+                    activities = true,
+                    onSelect = { activitiesTab = it }
+                )
+            }
+            if (activities.isEmpty()) {
+                item {
+                    Text(
+                        stringResource(R.string.activities_empty),
+                        modifier = Modifier.padding(24.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            items(activities, key = { it.id + "|" + it.timeMillis }) { entry ->
+                ActivityRow(
+                    entry = entry,
+                    arabic = arabic,
+                    onClick = { revisit(entry) }
+                )
+            }
+        }
+        activityDetail?.let { entry ->
+            AlertDialog(
+                onDismissRequest = { activityDetail = null },
+                title = { Text(entry.title) },
+                text = {
+                    Text(
+                        listOf(
+                            entry.subtitle,
+                            Format.dayLabel(entry.timeMillis) + " " +
+                                Format.time(entry.timeMillis)
+                        ).filter { it.isNotBlank() }.joinToString("\n")
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { activityDetail = null }) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            )
+        }
+        return
+    }
+
     LazyColumn(Modifier.fillMaxSize().imePadding()) {
         if (selected.isNotEmpty()) {
             item {
@@ -213,6 +414,12 @@ fun RecentScreen(
             }
         }
         if (selected.isEmpty()) {
+            item {
+                RecentTabs(
+                    activities = false,
+                    onSelect = { activitiesTab = it }
+                )
+            }
             item {
                 Card(
                     modifier = Modifier
@@ -285,31 +492,6 @@ fun RecentScreen(
                     )
                 }
             }
-            if (onOpenBlocked != null) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
-                    ) {
-                        // Blocked rows are hidden from this list, so this is the
-                        // way back to unblock / manual entry from Recent.
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenBlocked,
-                            label = {
-                                Text(
-                                    stringResource(R.string.blocked_list) +
-                                        if (blockedNow.isEmpty()) ""
-                                        else " (" + localizeDigits(
-                                            blockedNow.size.toString(), arabic
-                                        ) + ")"
-                                )
-                            }
-                        )
-                    }
-                }
-            }
             item {
                 Row(
                     modifier = Modifier
@@ -337,17 +519,6 @@ fun RecentScreen(
             item {
                 QuickContactsStrip(
                     model = model,
-                    onCall = onCall,
-                    onMessage = { SmsCompose.open(context, it) }
-                )
-            }
-            item {
-                RecentActivityFeed(
-                    model = model,
-                    calls = visible,
-                    messages = recentSms,
-                    reminders = reminderLog,
-                    arabic = arabic,
                     onCall = onCall,
                     onMessage = { SmsCompose.open(context, it) }
                 )
@@ -416,6 +587,8 @@ fun RecentScreen(
                 CallRowItem(
                     call = call,
                     name = rowName,
+                    blocked = com.lephono.bisto.data.BlocklistRepo
+                        .matches(call.number, blockedNow),
                     unknown = rowName == null,
                     onDetails = { detailsFor = call },
                     selected = selected.contains(call.id),
@@ -445,6 +618,8 @@ fun RecentScreen(
                     CallRowItem(
                         call = sub,
                         name = subName,
+                        blocked = com.lephono.bisto.data.BlocklistRepo
+                            .matches(sub.number, blockedNow),
                         unknown = subName == null,
                         onDetails = { detailsFor = sub },
                         selected = selected.contains(sub.id),
@@ -586,6 +761,14 @@ fun RecentScreen(
             confirmButton = {
                 TextButton(onClick = {
                     CallNotes.setNote(context, target.id, noteDraft)
+                    ActivityLogStore.record(
+                        context, ActivityLog.NOTE,
+                        model.nameFor(target.number, target.name)
+                            ?: Phones.format(target.number),
+                        subtitle = noteDraft.take(80),
+                        route = ActivityLog.ROUTE_CALL_DETAILS,
+                        number = target.number, callId = target.id
+                    )
                     notes = CallNotes.all(context)
                     noteFor = null; selected = emptySet()
                     message = context.getString(R.string.saved)
@@ -659,6 +842,7 @@ fun RecentScreen(
 private fun CallRowItem(
     call: CallRow,
     name: String?,
+    blocked: Boolean = false,
     unknown: Boolean = false,
     onDetails: (() -> Unit)? = null,
     selected: Boolean,
@@ -713,6 +897,10 @@ private fun CallRowItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (blocked) {
+                    Spacer(Modifier.size(8.dp))
+                    BlockedLabel()
+                }
                 if (unknown) {
                     Spacer(Modifier.size(8.dp))
                     Text(
@@ -914,6 +1102,7 @@ private fun VoicemailCard(model: AppModel, onCall: (String) -> Unit, arabic: Boo
         }
     }
     val rows = data.first
+    val blockedNow = model.blocked.collectAsState().value
     val number = data.second ?: model.voicemailNumber
     val unread = rows.count { !it.isRead }
 
@@ -957,12 +1146,20 @@ private fun VoicemailCard(model: AppModel, onCall: (String) -> Unit, arabic: Boo
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                model.nameFor(row.number) ?: Phones.format(row.number),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    model.nameFor(row.number) ?: Phones.format(row.number),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (com.lephono.bisto.data.BlocklistRepo
+                                        .matches(row.number, blockedNow)
+                                ) {
+                                    Spacer(Modifier.size(8.dp))
+                                    BlockedLabel()
+                                }
+                            }
                             Text(
                                 text = localizeDigits(
                                     Format.dayLabel(row.date) + " " + Format.time(row.date) +
@@ -1019,6 +1216,7 @@ private fun QuickContactsStrip(
     onCall: (String) -> Unit,
     onMessage: (String) -> Unit
 ) {
+    val blockedNow = model.blocked.collectAsState().value
     val favourites = model.contacts.collectAsState().value
         .filter { it.starred && it.primary != null }
         .take(12)
@@ -1065,6 +1263,13 @@ private fun QuickContactsStrip(
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1
                         )
+                        val primary = c.primary
+                        if (primary != null &&
+                            com.lephono.bisto.data.BlocklistRepo
+                                .matches(primary.number, blockedNow)
+                        ) {
+                            BlockedLabel()
+                        }
                     }
                 }
             }
@@ -1072,142 +1277,96 @@ private fun QuickContactsStrip(
     }
 }
 
-private data class ActivityItem(
-    val kind: Int, // 0 call, 1 message, 2 reminder
-    val date: Long,
-    val title: String,
-    val subtitle: String,
-    val number: String
-)
-
-/**
- * One merged feed of what happened lately: calls, SMS and reminders set from
- * this tab, newest first (upcoming reminders sort to the top by trigger
- * time). Tap a call/reminder to call back, a message to open the composer.
- */
+/** Calls | Activities tabs at the top of Recent. */
 @Composable
-private fun RecentActivityFeed(
-    model: AppModel,
-    calls: List<CallRow>,
-    messages: List<SmsMessage>,
-    reminders: List<RecentActivityLog.ReminderEntry>,
-    arabic: Boolean,
-    onCall: (String) -> Unit,
-    onMessage: (String) -> Unit
-) {
-    val items = remember(calls, messages, reminders) {
-        val out = ArrayList<ActivityItem>()
-        for (call in calls.take(15)) {
-            out.add(
-                ActivityItem(
-                    kind = 0, date = call.date,
-                    title = model.nameFor(call.number, call.name)
-                        ?: Phones.format(call.number),
-                    subtitle = Phones.format(call.number),
-                    number = call.number
-                )
-            )
-        }
-        for (sms in messages.take(15)) {
-            out.add(
-                ActivityItem(
-                    kind = 1, date = sms.date,
-                    title = model.nameFor(sms.address) ?: Phones.format(sms.address),
-                    subtitle = sms.body.replace('\n', ' ').take(80),
-                    number = sms.address
-                )
-            )
-        }
-        for (reminder in reminders) {
-            out.add(
-                ActivityItem(
-                    kind = 2, date = reminder.triggerAt,
-                    title = reminder.title,
-                    subtitle = Phones.format(reminder.number),
-                    number = reminder.number
-                )
-            )
-        }
-        out.sortedByDescending { it.date }.take(12)
-    }
-    Card(
+private fun RecentTabs(activities: Boolean, onSelect: (Boolean) -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(
-                stringResource(R.string.m18_recent_activity),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.size(4.dp))
-            if (items.isEmpty()) {
-                Text(
-                    stringResource(R.string.m18_activity_empty),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            for (item in items) {
-                val kindLabel = stringResource(
-                    when (item.kind) {
-                        1 -> R.string.m18_activity_message
-                        2 -> R.string.m18_activity_reminder
-                        else -> R.string.m18_activity_call
-                    }
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (item.kind == 1) onMessage(item.number)
-                            else onCall(item.number)
-                        }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        kindLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                    Spacer(Modifier.size(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            item.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (item.subtitle.isNotBlank()) {
-                            Text(
-                                item.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Text(
-                        localizeDigits(
-                            Format.dayLabel(item.date) + " " + Format.time(item.date),
-                            arabic
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
+        FilterChip(
+            selected = !activities,
+            onClick = { onSelect(false) },
+            label = { Text(stringResource(R.string.activities_tab_calls)) }
+        )
+        FilterChip(
+            selected = activities,
+            onClick = { onSelect(true) },
+            label = { Text(stringResource(R.string.activities_tab)) }
+        )
     }
 }
+
+@Composable
+private fun ActivityRow(
+    entry: ActivityLog.Entry,
+    arabic: Boolean,
+    onClick: () -> Unit
+) {
+    val kindLabel = stringResource(
+        when (entry.kind) {
+            ActivityLog.CALL -> R.string.m18_activity_call
+            ActivityLog.MESSAGE -> R.string.m18_activity_message
+            ActivityLog.REMINDER -> R.string.m18_activity_reminder
+            ActivityLog.USSD -> R.string.phone_history_ussd
+            ActivityLog.NOTE -> R.string.tab_notes
+            ActivityLog.CONTACT -> R.string.tab_contacts
+            ActivityLog.MESSAGE_GROUP -> R.string.groups
+            ActivityLog.RELATIONSHIP -> R.string.rg_title
+            ActivityLog.FAMILY_TREE -> R.string.family_tree_title
+            ActivityLog.CODES -> R.string.important_codes
+            ActivityLog.SETTINGS -> R.string.tab_settings
+            else -> R.string.activities_tab
+        }
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            kindLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            modifier = Modifier
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+        Spacer(Modifier.size(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                entry.title.ifBlank { Phones.format(entry.number) },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (entry.subtitle.isNotBlank()) {
+                Text(
+                    entry.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Text(
+            localizeDigits(
+                Format.dayLabel(entry.timeMillis) + " " +
+                    Format.time(entry.timeMillis),
+                arabic
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+

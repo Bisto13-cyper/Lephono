@@ -133,7 +133,12 @@ fun TagSelector(
     phones: List<String> = emptyList(),
     emails: List<String> = emptyList(),
     fieldValues: Map<String, String> = emptyMap(),
-    onFieldValue: (tagId: String, value: String?) -> Unit = { _, _ -> }
+    onFieldValue: (tagId: String, value: String?) -> Unit = { _, _ -> },
+    // 1.9.14: phone/email-category tags are selected beside each field
+    // (FieldTagSelector), so the contact-level selector only offers the
+    // remaining categories. Creating a phone/email tag here is still
+    // allowed; it then appears beside every matching field.
+    contactLevelOnly: Boolean = false
 ) {
     var newTagName by remember { mutableStateOf("") }
     var newCategory by remember { mutableStateOf(TagDefs.GENERAL) }
@@ -145,8 +150,12 @@ fun TagSelector(
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(Modifier.size(8.dp))
-    val globalTags = tags.filter { !it.local }
-    val localTags = tags.filter { it.local }
+    val globalTags = tags.filter {
+        !it.local && (!contactLevelOnly || !TagDefs.isFieldCategory(it.category))
+    }
+    val localTags = tags.filter {
+        it.local && (!contactLevelOnly || !TagDefs.isFieldCategory(it.category))
+    }
     if (tags.isEmpty()) {
         Text(
             stringResource(R.string.c19_no_tags),
@@ -156,7 +165,8 @@ fun TagSelector(
         Spacer(Modifier.size(8.dp))
     }
     val categories = (TagDefs.BUILT_IN_CATEGORIES +
-        globalTags.map { it.category }).distinctBy { it.lowercase() }
+        tags.filter { !it.local }.map { it.category })
+        .distinctBy { it.lowercase() }
     categories.forEach { category ->
         val inCategory = globalTags.filter {
             it.category.equals(category, ignoreCase = true)
@@ -212,8 +222,11 @@ fun TagSelector(
         }
         Spacer(Modifier.size(8.dp))
     }
-    // Pin selected phone/email tags to one field value.
-    tags.filter { it.id in selectedIds && TagDefs.isFieldCategory(it.category) }
+    // Pin selected phone/email tags to one field value. (Legacy path; the
+    // editors now select field tags beside each field instead.)
+    if (!contactLevelOnly) tags.filter {
+        it.id in selectedIds && TagDefs.isFieldCategory(it.category)
+    }
         .forEach { tag ->
             val kind = TagDefs.fieldKind(tag.category) ?: return@forEach
             val values = (if (kind == TagDefs.PHONE) phones else emails)
@@ -316,15 +329,12 @@ fun TagSelector(
 }
 
 /**
- * Read-only tag chips for the detail header: category-scoped label, a
- * marker for contact-specific tags, and the pinned field value when the
- * tag is attached to one number/address.
+ * Read-only tag chips: category-scoped label and a marker for
+ * contact-specific tags. Used for contact-level tags in the detail header
+ * and, via [FieldTagChips], beside individual numbers/addresses.
  */
 @Composable
-fun TagChips(
-    tags: List<ContactTags.Tag>,
-    fieldValues: Map<String, String> = emptyMap()
-) {
+fun TagChips(tags: List<ContactTags.Tag>) {
     if (tags.isEmpty()) return
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
@@ -344,17 +354,121 @@ fun TagChips(
                     tagCategoryLabel(tag.category), tag.name
                 )
             }
-            val pinned = fieldValues[tag.id]?.takeIf { it.isNotBlank() }
             FilterChip(
                 selected = true,
                 onClick = { },
                 leadingIcon = { TagDot(tag.color) },
+                label = { Text(base) }
+            )
+        }
+    }
+}
+
+/** Read-only chips for the tags attached to one phone/email field. */
+@Composable
+fun FieldTagChips(tags: List<ContactTags.Tag>) {
+    TagChips(tags)
+}
+
+/**
+ * Field-level tag selector shown beside one phone number / email address
+ * in the editors (1.9.14). Every field selects independently: built-in and
+ * custom Settings tags of this field's category, plus general/relationship/
+ * custom-category and contact-specific tags, are offered as chips; tapping
+ * attaches or detaches the tag for this field only. A new tag can be
+ * invented here too (staged until Save, like the contact-level creator).
+ */
+@Composable
+fun FieldTagSelector(
+    tags: List<ContactTags.Tag>,
+    kind: String,
+    value: String,
+    attachments: List<ContactTags.FieldTag>,
+    onToggle: (tagId: String) -> Unit,
+    onCreateTag: (name: String, global: Boolean) -> Unit = { _, _ -> }
+) {
+    val eligible = tags.filter { TagDefs.eligibleForField(it.category, kind) }
+    var creating by remember(kind, value) { mutableStateOf(false) }
+    var newName by remember(kind, value) { mutableStateOf("") }
+    var makeGlobal by remember(kind, value) { mutableStateOf(false) }
+    Row(
+        Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            stringResource(R.string.c19_tags),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        eligible.forEach { tag ->
+            val attached = attachments.any {
+                it.tagId == tag.id && it.kind == kind &&
+                    TagDefs.fieldMatches(kind, it.value, value)
+            }
+            FilterChip(
+                selected = attached,
+                enabled = value.isNotBlank(),
+                onClick = { onToggle(tag.id) },
+                leadingIcon = { TagDot(tag.color) },
                 label = {
                     Text(
-                        if (pinned == null) base
-                        else stringResource(R.string.b10_tag_chip_field, base, pinned)
+                        if (tag.local) {
+                            stringResource(
+                                R.string.b10_tag_local_chip,
+                                tagCategoryLabel(tag.category), tag.name
+                            )
+                        } else {
+                            tag.name
+                        }
                     )
                 }
+            )
+        }
+        FilterChip(
+            selected = creating,
+            enabled = value.isNotBlank(),
+            onClick = { creating = !creating },
+            label = { Text(stringResource(R.string.c19_add_tag)) }
+        )
+    }
+    if (value.isBlank()) {
+        Text(
+            stringResource(R.string.v1914_field_tag_enter_value),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else if (creating) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                label = { Text(stringResource(R.string.c19_new_tag_hint)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.size(8.dp))
+            TextButton(
+                enabled = newName.isNotBlank(),
+                onClick = {
+                    onCreateTag(newName.trim(), makeGlobal)
+                    newName = ""
+                    creating = false
+                }
+            ) { Text(stringResource(R.string.c19_add_tag)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = makeGlobal, onCheckedChange = { makeGlobal = it })
+            Spacer(Modifier.size(8.dp))
+            Text(
+                stringResource(
+                    if (makeGlobal) R.string.b10_tag_scope_global
+                    else R.string.b10_tag_scope_local
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -542,3 +656,56 @@ fun DiscardChangesDialog(
         }
     )
 }
+
+/** Toggle one field attachment in staged editor state. */
+fun toggleFieldAttachment(
+    attachments: List<ContactTags.FieldTag>,
+    tagId: String,
+    kind: String,
+    value: String
+): List<ContactTags.FieldTag> {
+    val existing = attachments.firstOrNull {
+        it.tagId == tagId && it.kind == kind &&
+            TagDefs.fieldMatches(kind, it.value, value)
+    }
+    return if (existing != null) attachments - existing
+    else attachments + ContactTags.FieldTag(tagId, kind, value.trim())
+}
+
+/**
+ * When a field's value is edited, its tags follow the row. Clearing the
+ * value drops that row's attachments (the tag stays selected at contact
+ * level and re-attaches to the first field at Save if it is a phone/email
+ * tag — the legacy migration rule).
+ */
+fun retargetFieldAttachments(
+    attachments: List<ContactTags.FieldTag>,
+    kind: String,
+    oldValue: String,
+    newValue: String
+): List<ContactTags.FieldTag> {
+    if (oldValue.isBlank()) return attachments
+    return attachments.mapNotNull { attachment ->
+        if (attachment.kind != kind ||
+            !TagDefs.fieldMatches(kind, attachment.value, oldValue)
+        ) {
+            attachment
+        } else if (newValue.isBlank()) {
+            null
+        } else {
+            attachment.copy(value = newValue.trim())
+        }
+    }.distinctBy { TagDefs.attachmentKey(it.tagId, it.kind, it.value) }
+}
+
+/** A staged (not yet saved) tag definition, as shown in the editors. */
+fun stagedTag(name: String, category: String, global: Boolean): ContactTags.Tag =
+    ContactTags.Tag(
+        TagDefs.encodeStaged(name, category, global),
+        TagDefs.normalizeName(name),
+        ContactTags.PALETTE[Math.floorMod(
+            TagDefs.key(category, name).hashCode(), ContactTags.PALETTE.size
+        )],
+        TagDefs.normalizeCategory(category),
+        local = !global
+    )

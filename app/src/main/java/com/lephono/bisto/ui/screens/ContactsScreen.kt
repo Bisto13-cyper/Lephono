@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +69,7 @@ import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.groupSavedWhere
@@ -90,7 +94,6 @@ fun ContactsScreen(
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var openGroup by remember { mutableStateOf<Group?>(null) }
-    var addingMembersTo by remember { mutableStateOf<Group?>(null) }
     var memberDraft by remember { mutableStateOf("") }
     var groupFilter by rememberSaveable { mutableStateOf(-1L) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -116,6 +119,9 @@ fun ContactsScreen(
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     // Batch 4: Open Graph tab (relationship graph) at the top of Contacts.
     var graphTab by rememberSaveable { mutableStateOf(false) }
+    // 1.9.14: Blocked tab lives in Contacts (moved out of Recent).
+    var blockedTab by rememberSaveable { mutableStateOf(false) }
+    var editGroupHidden by remember { mutableStateOf(false) }
     var metaTick by remember { mutableStateOf(0) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
@@ -167,8 +173,14 @@ fun ContactsScreen(
         editingGroup = group
         editGroupTitle = group.title
         editGroupImage = group.image
+        editGroupHidden = GroupPrefs.isHidden(context, group)
         confirmingDeleteGroup = false
+        memberDraft = ""
+        memberNumberDraft = ""
     }
+
+    fun isBlockedNumber(number: String): Boolean =
+        com.lephono.bisto.data.BlocklistRepo.matches(number, blockedNow)
 
     // Hidden contacts are excluded from list, search, favourites and group
     // members until the Settings unlock placeholder pref is on.
@@ -308,22 +320,45 @@ fun ContactsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = !groupsTab && !graphTab,
-                        onClick = { graphTab = false; onGroupsTab(false) },
+                        selected = !groupsTab && !graphTab && !blockedTab,
+                        onClick = {
+                            graphTab = false; blockedTab = false
+                            onGroupsTab(false)
+                        },
                         label = { Text(stringResource(R.string.numbers)) }
                     )
                     FilterChip(
-                        selected = groupsTab && !graphTab,
-                        onClick = { graphTab = false; onGroupsTab(true) },
+                        selected = groupsTab && !graphTab && !blockedTab,
+                        onClick = {
+                            graphTab = false; blockedTab = false
+                            onGroupsTab(true)
+                        },
                         label = { Text(stringResource(R.string.groups)) }
                     )
                     FilterChip(
+                        selected = blockedTab,
+                        onClick = {
+                            blockedTab = true; graphTab = false
+                            selected = emptySet()
+                        },
+                        label = {
+                            Text(
+                                stringResource(R.string.blocked_list) +
+                                    if (blockedNow.isEmpty()) ""
+                                    else " (" + localizeDigits(
+                                        blockedNow.size.toString(), arabicDigits
+                                    ) + ")"
+                            )
+                        }
+                    )
+                    FilterChip(
                         selected = graphTab,
-                        onClick = { graphTab = true },
+                        onClick = { graphTab = true; blockedTab = false },
                         label = { Text(stringResource(R.string.rg_open_graph)) }
                     )
                 }
@@ -416,6 +451,8 @@ fun ContactsScreen(
 
             if (graphTab) {
                 RelationshipGraphScreen(model = model, onOpenContact = onOpenContact, onCallNumber = onCallNumber)
+            } else if (blockedTab) {
+                BlockedSection(model = model, modifier = Modifier.fillMaxSize())
             } else if (groupsTab && openGroupVisible != null) {
                 // Re-read the group from the flows so a rename / new photo shows
                 // immediately instead of the stale copy that was tapped.
@@ -442,9 +479,7 @@ fun ContactsScreen(
                             }
                             // Group photo in the header; tap (own groups) to change it.
                             Box(
-                                Modifier.clickable(enabled = !open.system) {
-                                    startEditingGroup(open)
-                                }
+                                Modifier.clickable { startEditingGroup(open) }
                             ) {
                                 PhotoAvatar(
                                     photoUri = open.image,
@@ -470,13 +505,13 @@ fun ContactsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (!open.system) {
-                                IconButton(onClick = { startEditingGroup(open) }) {
-                                    Icon(
-                                        lephonoActionIcon("edit"),
-                                        contentDescription = stringResource(R.string.edit_group)
+                            IconButton(onClick = { startEditingGroup(open) }) {
+                                Icon(
+                                    lephonoActionIcon("edit"),
+                                    contentDescription = stringResource(
+                                        R.string.v1914_group_settings
                                     )
-                                }
+                                )
                             }
                         }
                         // Group call / message: first number, or choose; message all.
@@ -521,11 +556,6 @@ fun ContactsScreen(
                                     Text(stringResource(R.string.message_ellipsis))
                                 }
                             }
-                            if (!open.system) {
-                                TextButton(onClick = { addingMembersTo = open }) {
-                                    Text(stringResource(R.string.add_members))
-                                }
-                            }
                         }
                     }
                     if (members.isEmpty() && numberMembers.isEmpty()) {
@@ -556,11 +586,17 @@ fun ContactsScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                                 c.primary?.let { p2 ->
-                                    Text(
-                                        localizeDigits(Phones.format(p2.number), arabicDigits),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            localizeDigits(Phones.format(p2.number), arabicDigits),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (isBlockedNumber(p2.number)) {
+                                            Spacer(Modifier.size(8.dp))
+                                            BlockedLabel()
+                                        }
+                                    }
                                 }
                             }
                             c.primary?.let { p2 ->
@@ -571,16 +607,7 @@ fun ContactsScreen(
                                     Icon(lephonoActionIcon("send"), contentDescription = null)
                                 }
                             }
-                            if (!open.system) {
-                                IconButton(onClick = {
-                                    model.setMember(open.id, c.lookupKey, false)
-                                }) {
-                                    Icon(
-                                        lephonoActionIcon("close"),
-                                        contentDescription = stringResource(R.string.remove_from_group)
-                                    )
-                                }
-                            }
+                            // Removing members lives in group settings.
                         }
                     }
                     items(numberMembers, key = { "number:$it" }) { number ->
@@ -598,11 +625,17 @@ fun ContactsScreen(
                             )
                             Spacer(Modifier.size(14.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    localizeDigits(Phones.format(number), arabicDigits),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        localizeDigits(Phones.format(number), arabicDigits),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1
+                                    )
+                                    if (isBlockedNumber(number)) {
+                                        Spacer(Modifier.size(8.dp))
+                                        BlockedLabel()
+                                    }
+                                }
                                 Text(
                                     stringResource(R.string.not_saved_contact),
                                     style = MaterialTheme.typography.bodySmall,
@@ -615,35 +648,15 @@ fun ContactsScreen(
                             IconButton(onClick = { SmsCompose.open(context, number) }) {
                                 Icon(lephonoActionIcon("send"), contentDescription = null)
                             }
-                            if (!open.system) {
-                                IconButton(onClick = {
-                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        var db: Db? = null
-                                        try {
-                                            db = Db(context.applicationContext)
-                                            GroupsRepo(db).setMemberNumber(
-                                                open.id, number, false
-                                            )
-                                        } catch (t: Throwable) {
-                                        } finally {
-                                            try { db?.close() } catch (t: Throwable) {}
-                                        }
-                                        model.refreshLocal()
-                                    }
-                                }) {
-                                    Icon(
-                                        lephonoActionIcon("close"),
-                                        contentDescription = stringResource(R.string.remove_from_group)
-                                    )
-                                }
-                            }
+                            // Removing members lives in group settings.
                         }
                     }
                 }
             } else if (groupsTab) {
+                Column(Modifier.fillMaxSize()) {
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.weight(1f),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -659,9 +672,60 @@ fun ContactsScreen(
                             mine = mine,
                             group = g,
                             onClick = { openGroup = g },
-                            onLongClick = { if (mine) startEditingGroup(g) }
+                            onLongClick = { startEditingGroup(g) }
                         )
                     }
+                }
+                // Hidden groups stay reachable here so they can be shown
+                // again from their group settings.
+                val hiddenGroups = (myGroups + systemGroups)
+                    .filter { it.hideKey in hiddenGroupKeys }
+                if (hiddenGroups.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.v1914_hidden_groups),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            start = 20.dp, top = 8.dp, bottom = 4.dp
+                        )
+                    )
+                    Column(
+                        Modifier.heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                    hiddenGroups.forEach { g ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { startEditingGroup(g) }
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    g.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    stringResource(R.string.b3_group_hidden),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { startEditingGroup(g) }) {
+                                Icon(
+                                    lephonoActionIcon("edit"),
+                                    contentDescription = stringResource(
+                                        R.string.v1914_group_settings
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    }
+                }
                 }
             } else {
                 OutlinedTextField(
@@ -840,6 +904,12 @@ fun ContactsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(top = 4.dp)
                                         )
+                                        val primary = c.primary
+                                        if (primary != null &&
+                                            isBlockedNumber(primary.number)
+                                        ) {
+                                            BlockedLabel()
+                                        }
                                     }
                                 }
                             }
@@ -884,13 +954,22 @@ fun ContactsScreen(
                                     localizeDigits(Phones.format(it.number), arabicDigits)
                                 } ?: c.emails.firstOrNull()?.address
                                 if (secondary != null) {
-                                    Text(
-                                        text = secondary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = secondary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val primary = c.primary
+                                        if (primary != null &&
+                                            isBlockedNumber(primary.number)
+                                        ) {
+                                            Spacer(Modifier.size(8.dp))
+                                            BlockedLabel()
+                                        }
+                                    }
                                 }
                                 if (hiddenUnlocked && hiddenKeys.contains(c.lookupKey)) {
                                     Text(
@@ -945,19 +1024,10 @@ fun ContactsScreen(
             }
         }
 
-        if (!graphTab && groupsTab && openGroupVisible != null && openGroupVisible.system.not()) {
-            FloatingActionButton(
-                onClick = { addingMembersTo = openGroupVisible },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(20.dp),
-                containerColor = MaterialTheme.colorScheme.primary
-            ) {
-                Icon(lephonoActionIcon("add"), contentDescription = null)
-            }
-        }
+        // No extra add-members button on a group: members are added and
+        // removed inside group settings.
 
-        if (!graphTab && groupsTab && openGroupVisible == null) {
+        if (!graphTab && !blockedTab && groupsTab && openGroupVisible == null) {
             FloatingActionButton(
                 onClick = { creatingGroup = true },
                 modifier = Modifier
@@ -969,7 +1039,7 @@ fun ContactsScreen(
             }
         }
 
-        if (selected.isEmpty() && !groupsTab && !graphTab) {
+        if (selected.isEmpty() && !groupsTab && !graphTab && !blockedTab) {
             FloatingActionButton(
                 onClick = onAddContact,
                 modifier = Modifier
@@ -980,124 +1050,6 @@ fun ContactsScreen(
                 Icon(lephonoActionIcon("add"), contentDescription = null)
             }
         }
-    }
-
-    val target = addingMembersTo
-    if (target != null) {
-        val membershipNow = model.myMembership.collectAsState().value
-        val current = membershipNow[target.id] ?: emptySet()
-        val pool = remember(memberDraft, visibleContacts) {
-            Search.contacts(visibleContacts, memberDraft)
-        }
-        AlertDialog(
-            onDismissRequest = { addingMembersTo = null; memberDraft = "" },
-            title = { Text(stringResource(R.string.add_members)) },
-            text = {
-                Column {
-                    // Add a bare number that is not a saved contact.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = memberNumberDraft,
-                            onValueChange = { memberNumberDraft = it },
-                            label = { Text(stringResource(R.string.add_by_number)) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            enabled = Phones.digits(memberNumberDraft).isNotEmpty(),
-                            onClick = {
-                                val number = memberNumberDraft.trim()
-                                memberNumberDraft = ""
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    var db: Db? = null
-                                    try {
-                                        db = Db(context.applicationContext)
-                                        GroupsRepo(db).setMemberNumber(
-                                            target.id, number, true
-                                        )
-                                    } catch (t: Throwable) {
-                                    } finally {
-                                        try { db?.close() } catch (t: Throwable) {}
-                                    }
-                                    model.refreshLocal()
-                                }
-                            }
-                        ) { Text(stringResource(R.string.add_members)) }
-                    }
-                    val numberMembersNow = current
-                        .mapNotNull { GroupsRepo.numberFromKey(it) }.sorted()
-                    numberMembersNow.forEach { number ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                localizeDigits(Phones.format(number), arabicDigits),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = {
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    var db: Db? = null
-                                    try {
-                                        db = Db(context.applicationContext)
-                                        GroupsRepo(db).setMemberNumber(
-                                            target.id, number, false
-                                        )
-                                    } catch (t: Throwable) {
-                                    } finally {
-                                        try { db?.close() } catch (t: Throwable) {}
-                                    }
-                                    model.refreshLocal()
-                                }
-                            }) {
-                                Icon(lephonoActionIcon("close"), contentDescription = null)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = memberDraft,
-                        onValueChange = { memberDraft = it },
-                        placeholder = { Text(stringResource(R.string.search_contacts)) },
-                        singleLine = true
-                    )
-                    androidx.compose.foundation.lazy.LazyColumn(Modifier.padding(top = 6.dp)) {
-                        items(pool.take(200), key = { it.lookupKey }) { c ->
-                            val isIn = current.contains(c.lookupKey)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { model.setMember(target.id, c.lookupKey, !isIn) }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    c.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (isIn) {
-                                    Icon(
-                                        lephonoActionIcon("check"),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { addingMembersTo = null; memberDraft = "" }) {
-                    Text(stringResource(R.string.close))
-                }
-            }
-        )
     }
 
     if (confirmingBlockSelected) {
@@ -1162,9 +1114,9 @@ fun ContactsScreen(
     if (editing != null) {
         AlertDialog(
             onDismissRequest = { editingGroup = null },
-            title = { Text(stringResource(R.string.edit_group)) },
+            title = { Text(stringResource(R.string.v1914_group_settings)) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         PhotoAvatar(
                             photoUri = editGroupImage,
@@ -1173,7 +1125,7 @@ fun ContactsScreen(
                             size = 56
                         )
                         Spacer(Modifier.size(12.dp))
-                        Column {
+                        if (!editing.system) Column {
                             TextButton(onClick = {
                                 editGroupImageLauncher.launch("image/*")
                             }) {
@@ -1198,8 +1150,257 @@ fun ContactsScreen(
                         onValueChange = { editGroupTitle = it },
                         label = { Text(stringResource(R.string.group_name)) },
                         singleLine = true,
+                        enabled = !editing.system,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.size(6.dp))
+                    GroupSourceBadge(editing)
+                    Text(
+                        groupSavedWhere(editing),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    // Show/hide this group, inside its own settings.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.l19_show_group),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                stringResource(
+                                    if (editGroupHidden) {
+                                        R.string.b3_group_hidden
+                                    } else {
+                                        R.string.b3_group_shown
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = !editGroupHidden,
+                            onCheckedChange = { show ->
+                                editGroupHidden = !show
+                                GroupPrefs.setHidden(context, editing, !show)
+                                if (!show && openGroup?.hideKey == editing.hideKey) {
+                                    openGroup = null
+                                }
+                            }
+                        )
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    // Members: add/remove here, in group settings.
+                    val (settingsMembers, settingsNumbers) = groupMembers(editing)
+                    Text(
+                        stringResource(R.string.members) + " (" +
+                            localizeDigits(
+                                (settingsMembers.size + settingsNumbers.size)
+                                    .toString(), arabicDigits
+                            ) + ")",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (settingsMembers.isEmpty() && settingsNumbers.isEmpty()) {
+                        Text(
+                            stringResource(R.string.no_members),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+                    settingsMembers.forEach { member ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    member.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                member.primary?.let { primary ->
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            localizeDigits(
+                                                Phones.format(primary.number),
+                                                arabicDigits
+                                            ),
+                                            style = MaterialTheme.typography
+                                                .bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                        )
+                                        if (isBlockedNumber(primary.number)) {
+                                            Spacer(Modifier.size(8.dp))
+                                            BlockedLabel()
+                                        }
+                                    }
+                                }
+                            }
+                            if (!editing.system) {
+                                IconButton(onClick = {
+                                    model.setMember(
+                                        editing.id, member.lookupKey, false
+                                    )
+                                }) {
+                                    Icon(
+                                        lephonoActionIcon("close"),
+                                        contentDescription = stringResource(
+                                            R.string.remove_from_group
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    settingsNumbers.forEach { number ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    localizeDigits(
+                                        Phones.format(number), arabicDigits
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (isBlockedNumber(number)) {
+                                    Spacer(Modifier.size(8.dp))
+                                    BlockedLabel()
+                                }
+                            }
+                            if (!editing.system) {
+                                IconButton(onClick = {
+                                    scope.launch(
+                                        kotlinx.coroutines.Dispatchers.IO
+                                    ) {
+                                        var db: Db? = null
+                                        try {
+                                            db = Db(context.applicationContext)
+                                            GroupsRepo(db).setMemberNumber(
+                                                editing.id, number, false
+                                            )
+                                        } catch (t: Throwable) {
+                                        } finally {
+                                            try { db?.close() } catch (t: Throwable) {}
+                                        }
+                                        model.refreshLocal()
+                                    }
+                                }) {
+                                    Icon(
+                                        lephonoActionIcon("close"),
+                                        contentDescription = stringResource(
+                                            R.string.remove_from_group
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!editing.system) {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            stringResource(R.string.add_members),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = memberNumberDraft,
+                                onValueChange = { memberNumberDraft = it },
+                                label = {
+                                    Text(stringResource(R.string.add_by_number))
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text
+                                        .input.KeyboardType.Phone
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                enabled = Phones.digits(memberNumberDraft)
+                                    .isNotEmpty(),
+                                onClick = {
+                                    val number = memberNumberDraft.trim()
+                                    memberNumberDraft = ""
+                                    scope.launch(
+                                        kotlinx.coroutines.Dispatchers.IO
+                                    ) {
+                                        var db: Db? = null
+                                        try {
+                                            db = Db(context.applicationContext)
+                                            GroupsRepo(db).setMemberNumber(
+                                                editing.id, number, true
+                                            )
+                                        } catch (t: Throwable) {
+                                        } finally {
+                                            try { db?.close() } catch (t: Throwable) {}
+                                        }
+                                        model.refreshLocal()
+                                    }
+                                }
+                            ) { Text(stringResource(R.string.add_members)) }
+                        }
+                        Spacer(Modifier.size(6.dp))
+                        OutlinedTextField(
+                            value = memberDraft,
+                            onValueChange = { memberDraft = it },
+                            placeholder = {
+                                Text(stringResource(R.string.search_contacts))
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        val currentKeys = myMembership[editing.id] ?: emptySet()
+                        Search.contacts(visibleContacts, memberDraft)
+                            .take(50).forEach { candidate ->
+                                val isIn = currentKeys.contains(candidate.lookupKey)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable {
+                                            model.setMember(
+                                                editing.id,
+                                                candidate.lookupKey, !isIn
+                                            )
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        candidate.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isIn) {
+                                        Icon(
+                                            lephonoActionIcon("check"),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                    }
                     Spacer(Modifier.size(8.dp))
                     if (confirmingDeleteGroup) {
                         Text(
@@ -1229,7 +1430,7 @@ fun ContactsScreen(
                                 Text(stringResource(R.string.cancel))
                             }
                         }
-                    } else {
+                    } else if (!editing.system) {
                         TextButton(onClick = { confirmingDeleteGroup = true }) {
                             Text(
                                 stringResource(R.string.delete),
@@ -1241,8 +1442,12 @@ fun ContactsScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = editGroupTitle.isNotBlank(),
+                    enabled = editing.system || editGroupTitle.isNotBlank(),
                     onClick = {
+                        if (editing.system) {
+                            editingGroup = null
+                            return@TextButton
+                        }
                         val group = editing
                         val title = editGroupTitle.trim()
                         val image = editGroupImage
@@ -1264,11 +1469,19 @@ fun ContactsScreen(
                             model.refreshLocal()
                         }
                     }
-                ) { Text(stringResource(R.string.save)) }
+                ) {
+                    Text(
+                        stringResource(
+                            if (editing.system) R.string.close else R.string.save
+                        )
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { editingGroup = null }) {
-                    Text(stringResource(R.string.cancel))
+                if (!editing.system) {
+                    TextButton(onClick = { editingGroup = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
                 }
             }
         )
@@ -1291,6 +1504,10 @@ fun ContactsScreen(
                                 if (label == number) Phones.format(number)
                                 else label + " · " + Phones.format(number)
                             )
+                            if (isBlockedNumber(number)) {
+                                Spacer(Modifier.size(8.dp))
+                                BlockedLabel()
+                            }
                         }
                     }
                 }
@@ -1324,6 +1541,10 @@ fun ContactsScreen(
                                 if (label == number) Phones.format(number)
                                 else label + " · " + Phones.format(number)
                             )
+                            if (isBlockedNumber(number)) {
+                                Spacer(Modifier.size(8.dp))
+                                BlockedLabel()
+                            }
                         }
                     }
                 }

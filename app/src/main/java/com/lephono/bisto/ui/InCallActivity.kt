@@ -70,7 +70,10 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallNotes
 import com.lephono.bisto.data.CallReminders
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.CallScreenPrefs
+import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.data.RecentActivityLog
 import com.lephono.bisto.platform.CallMicRecorder
 import com.lephono.bisto.platform.CallSnapshot
@@ -185,6 +188,11 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
     var savedTimedNotes by remember {
         mutableStateOf<List<Pair<Long, String>>>(emptyList())
     }
+    // Contact context captured while the call is live, so a note saved at
+    // (or after) disconnect still associates correctly; "" = unknown.
+    var lastContactLookupKey by remember { mutableStateOf("") }
+    var lastContactName by remember { mutableStateOf("") }
+    var lastSavedNoteText by remember { mutableStateOf("") }
     var showRemindPicker by remember { mutableStateOf(false) }
 
     val primary = snapshots.firstOrNull { it.isRinging }
@@ -205,6 +213,15 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
         val number = primary?.number.orEmpty()
         if (number.isNotBlank()) lastNumber = number
     }
+    LaunchedEffect(primary?.contactLookupKey, primary?.contactName) {
+        val snapshot = primary ?: return@LaunchedEffect
+        if (snapshot.contactLookupKey.isNotBlank()) {
+            lastContactLookupKey = snapshot.contactLookupKey
+        }
+        if (snapshot.contactName.isNotBlank()) {
+            lastContactName = snapshot.contactName
+        }
+    }
 
     // Finish when the last call goes away, filing any note/recording first.
     // If we were launched with no call at all (stale full-screen intent), give
@@ -220,6 +237,20 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                 recording = false
                 val consumed = LephonoInCallService.consumeLastRecording()
                 val pending = PendingCallArtifacts.take(context, lastNumber)
+                val draft = callNote.trim()
+                if (draft.isNotBlank() && draft != lastSavedNoteText) {
+                    NotesStore.upsertVerified(
+                        context,
+                        NotesStore.callNote(
+                            text = draft,
+                            contactLookupKey = lastContactLookupKey,
+                            contactName = lastContactName,
+                            number = lastNumber,
+                            callStart = System.currentTimeMillis(),
+                            offsetSec = -1L
+                        )
+                    )
+                }
                 fileCallArtifacts(
                     context = context.applicationContext,
                     number = lastNumber.ifBlank { pending.number }
@@ -374,6 +405,13 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
             )
         } catch (t: Throwable) {
         }
+        ActivityLogStore.record(
+            context, ActivityLog.CALL,
+            snapshot.headline.ifBlank { number },
+            subtitle = context.getString(R.string.callmark_saved),
+            route = ActivityLog.ROUTE_PHONE_INPUT, arg = number,
+            number = number
+        )
         Toast.makeText(
             context,
             context.getString(R.string.callmark_saved) + " · " +
@@ -384,22 +422,63 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
     }
 
     fun onSaveTimedNote() {
-        val snapshot = primary ?: return
-        val number = snapshot.number.ifBlank { lastNumber }
+        val snapshot = primary
+        val number = snapshot?.number?.ifBlank { lastNumber } ?: lastNumber
         val text = callNote.trim()
-        if (number.isBlank() || text.isBlank()) return
+        if (text.isBlank()) {
+            Toast.makeText(
+                context, R.string.in_call_note_empty, Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val offset = offsetSecOf(snapshot)
-        try {
-            CallExtras.addNote(
-                context, number, callStartOf(snapshot), offset, text,
-                snapshot.lineLabel, offset, recordingOffsetSec()
-            )
-        } catch (t: Throwable) {
+        val callStart = callStartOf(snapshot)
+        // Root-cause fix (1.9.14): Save used to write only CallExtras +
+        // the pending Recents stash and then claim success unconditionally
+        // — the Notes section (NotesStore) was never written, and an
+        // unknown/private number silently dropped the note. Now the
+        // Notes-section note is written first and verified (commit +
+        // read-back); only then is success shown. Unknown numbers keep
+        // the note with whatever context exists.
+        val note = NotesStore.callNote(
+            text = text,
+            contactLookupKey = snapshot?.contactLookupKey
+                ?.ifBlank { lastContactLookupKey } ?: lastContactLookupKey,
+            contactName = snapshot?.contactName
+                ?.ifBlank { lastContactName } ?: lastContactName,
+            number = number,
+            callStart = callStart,
+            offsetSec = offset
+        )
+        if (!NotesStore.upsertVerified(context, note)) {
+            // Keep the draft so the user can retry; say so plainly.
+            Toast.makeText(
+                context, R.string.in_call_note_save_failed, Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        // Best-effort extras: timed-note index + Recents call note. These
+        // need a number; without one the Notes copy above is the record.
+        if (number.isNotBlank()) {
+            try {
+                CallExtras.addNote(
+                    context, number, callStart, offset, text,
+                    snapshot?.lineLabel ?: "", offset, recordingOffsetSec()
+                )
+            } catch (t: Throwable) {
+            }
+            PendingCallArtifacts.saveNote(context, number, text)
         }
         savedTimedNotes = savedTimedNotes + (offset to text)
-        // Keep the existing pending-note filing (Recents) working too.
-        PendingCallArtifacts.saveNote(context, number, text)
+        lastSavedNoteText = text
         callNote = ""
+        ActivityLogStore.record(
+            context, ActivityLog.NOTE,
+            note.title.ifBlank { text.take(60) },
+            subtitle = text.take(80),
+            route = ActivityLog.ROUTE_NOTE, arg = note.id,
+            number = number
+        )
         Toast.makeText(
             context,
             context.getString(R.string.note_saved_at, formatDuration(offset)),

@@ -25,7 +25,13 @@ object NotesStore {
         val pinned: Boolean = false,
         val contactLookupKey: String = "",
         val contactName: String = "",
-        val number: String = ""
+        val number: String = "",
+        /** Provenance: "" = written in Notes, "call" = saved during a call. */
+        val source: String = "",
+        /** Call start (epoch ms) for call notes; 0 otherwise. */
+        val callStart: Long = 0L,
+        /** Seconds into the call when a call note was saved; -1 otherwise. */
+        val callOffsetSec: Long = -1L
     )
 
     private const val PREFS = "lephono_notes"
@@ -46,6 +52,20 @@ object NotesStore {
         return sorted(next)
     }
 
+    /**
+     * Upsert and *prove* it persisted: synchronous commit plus a read-back
+     * check. Returns false when the note is not durably stored, so callers
+     * (the in-call Save button) can say so instead of claiming success.
+     */
+    fun upsertVerified(context: Context, note: Note): Boolean = try {
+        val next = upserted(decode(prefs(context).getString(KEY_NOTES, null) ?: "[]"), note)
+        val committed = prefs(context).edit()
+            .putString(KEY_NOTES, encode(next)).commit()
+        committed && all(context).any { it.id == note.id && it.body == note.body }
+    } catch (t: Throwable) {
+        false
+    }
+
     fun delete(context: Context, id: String): List<Note> {
         val next = decode(prefs(context).getString(KEY_NOTES, null) ?: "[]")
             .filter { it.id != id }
@@ -60,6 +80,60 @@ object NotesStore {
         createdAt = now,
         updatedAt = now
     )
+
+    /**
+     * Associate [note] with a contact reference (lookup key + snapshot).
+     * The note keeps its id, so re-associating or re-saving replaces the
+     * same note instead of creating a duplicate.
+     */
+    fun associated(
+        note: Note,
+        contactLookupKey: String,
+        contactName: String,
+        number: String
+    ): Note = note.copy(
+        contactLookupKey = contactLookupKey,
+        contactName = contactName.trim(),
+        number = number.trim()
+    )
+
+    /**
+     * Build the Notes-section note for a note saved during a call. The id
+     * is deterministic per call + offset + text, so a double-tap on Save
+     * (or a retry after an error) updates one note, never duplicates it.
+     * Unknown/private numbers are fine: the note is kept with whatever
+     * context exists instead of being dropped.
+     */
+    fun callNote(
+        text: String,
+        contactLookupKey: String,
+        contactName: String,
+        number: String,
+        callStart: Long,
+        offsetSec: Long,
+        now: Long = System.currentTimeMillis()
+    ): Note {
+        val clean = text.trim()
+        val identity = listOf(
+            callStart.toString(), offsetSec.toString(),
+            number.trim(), clean
+        ).joinToString("|")
+        val id = "call-" + identity.hashCode().toUInt().toString(16) +
+            "-" + callStart.toString(16)
+        return Note(
+            id = id,
+            title = contactName.trim().ifBlank { number.trim() },
+            body = clean,
+            createdAt = now,
+            updatedAt = now,
+            contactLookupKey = contactLookupKey,
+            contactName = contactName.trim(),
+            number = number.trim(),
+            source = "call",
+            callStart = callStart,
+            callOffsetSec = offsetSec
+        )
+    }
 
     private fun store(context: Context, notes: List<Note>) {
         prefs(context).edit().putString(KEY_NOTES, encode(notes)).apply()
@@ -122,6 +196,9 @@ object NotesStore {
                     .put("contactLookupKey", note.contactLookupKey)
                     .put("contactName", note.contactName)
                     .put("number", note.number)
+                    .put("source", note.source)
+                    .put("callStart", note.callStart)
+                    .put("callOffsetSec", note.callOffsetSec)
             )
         }
         return array.toString()
@@ -144,7 +221,10 @@ object NotesStore {
                     pinned = o.optBoolean("pinned"),
                     contactLookupKey = o.optString("contactLookupKey"),
                     contactName = o.optString("contactName"),
-                    number = o.optString("number")
+                    number = o.optString("number"),
+                    source = o.optString("source"),
+                    callStart = o.optLong("callStart"),
+                    callOffsetSec = o.optLong("callOffsetSec", -1L)
                 )
             )
         }

@@ -59,9 +59,35 @@ data class NotificationModeResolution(
 }
 
 /**
+ * The user's system-level bubble preference for the app
+ * (NotificationManager.getBubblePreference, Android 11+), mapped by the
+ * platform layer so this file stays Android-free.
+ */
+enum class BubbleSystemPreference {
+    /** No notification from the app may bubble. */
+    NONE,
+
+    /** Every properly configured bubble notification may bubble. */
+    ALL,
+
+    /** Only conversations/channels the user selected may bubble. */
+    SELECTED,
+
+    /** Unreadable/unknown: treated as not allowed, never as allowed. */
+    UNKNOWN
+}
+
+/**
  * Pure fallback resolution (spec §9: explain unavailability, fall back
  * sensibly, never claim to force what Android forbids). The platform layer
  * gathers the facts; this decides. Unit-tested without Android.
+ *
+ * [NotificationModeResolution.effective] is what will actually present
+ * right now; Settings shows that, not merely the stored choice. Posting
+ * is separate: when BUBBLES is chosen on Android 11+ the notification is
+ * still sent bubble-configured so Android can offer its bubble button /
+ * honour a later allowance, even while [effective] honestly reports
+ * STANDARD until the user allows bubbles.
  */
 object NotificationModes {
 
@@ -70,6 +96,31 @@ object NotificationModes {
 
     /** NotificationManager.IMPORTANCE_HIGH; heads-up peek needs at least this. */
     const val IMPORTANCE_HIGH = 4
+
+    /**
+     * Will Android actually float a bubble for the messages channel now?
+     * Mirrors the platform's own gate: Android 11+, the app bubble
+     * preference, and the channel state (canBubble for SELECTED,
+     * allowBubbles != OFF for ALL). A blocked channel (importance NONE)
+     * cannot bubble. Anything unknown answers false: Lephono must not
+     * claim bubbles are enabled when Android would reject them.
+     */
+    fun bubblesAllowedBySystem(
+        sdkInt: Int,
+        preference: BubbleSystemPreference,
+        channelCanBubble: Boolean,
+        channelAllowBubblesOff: Boolean,
+        channelImportance: Int
+    ): Boolean {
+        if (sdkInt < BUBBLES_MIN_SDK) return false
+        if (channelImportance <= 0) return false // IMPORTANCE_NONE: blocked
+        return when (preference) {
+            BubbleSystemPreference.NONE,
+            BubbleSystemPreference.UNKNOWN -> false
+            BubbleSystemPreference.ALL -> !channelAllowBubblesOff
+            BubbleSystemPreference.SELECTED -> channelCanBubble
+        }
+    }
 
     fun resolve(
         chosen: NotificationMode,

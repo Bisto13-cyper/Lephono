@@ -1,5 +1,6 @@
 package com.lephono.bisto
 
+import com.lephono.bisto.core.BubbleSystemPreference
 import com.lephono.bisto.core.NotificationFallback
 import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.NotificationModes
@@ -164,6 +165,32 @@ class NotificationModeTest {
                 NotificationFallback.NOTIFICATIONS_DISABLED, r.fallback
             )
         }
+    }
+
+    @Test
+    fun bubblesAllowedOnlyWhenAndroidActuallyAllows() {
+        fun allowed(
+            sdk: Int = 35,
+            pref: BubbleSystemPreference = BubbleSystemPreference.ALL,
+            canBubble: Boolean = true,
+            allowOff: Boolean = false,
+            importance: Int = NotificationModes.IMPORTANCE_HIGH
+        ) = NotificationModes.bubblesAllowedBySystem(
+            sdk, pref, canBubble, allowOff, importance
+        )
+        assertTrue(allowed())
+        assertTrue(
+            allowed(pref = BubbleSystemPreference.SELECTED, canBubble = true)
+        )
+        // Rejected states must never read as enabled (item 18).
+        assertFalse(allowed(sdk = 29))
+        assertFalse(allowed(pref = BubbleSystemPreference.NONE))
+        assertFalse(allowed(pref = BubbleSystemPreference.UNKNOWN))
+        assertFalse(
+            allowed(pref = BubbleSystemPreference.SELECTED, canBubble = false)
+        )
+        assertFalse(allowed(allowOff = true))
+        assertFalse(allowed(importance = 0))
     }
 
     @Test

@@ -15,10 +15,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.LocusIdCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.lephono.bisto.MainActivity
 import com.lephono.bisto.R
+import com.lephono.bisto.core.BubbleSystemPreference
 import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.NotificationModes
 import com.lephono.bisto.core.Phones
@@ -37,10 +39,14 @@ import com.lephono.bisto.data.SmsRepo
  *    permitting) via MessagingStyle + long-lived shortcut + BubbleMetadata.
  *  - STANDARD: default-importance channel, shade/status bar only, no peek.
  *
- * When the chosen mode is unavailable (old Android, system bubbles off,
- * popup channel importance lowered by the user, notifications disabled),
- * [NotificationModes.resolve] falls back to STANDARD; Settings shows the
- * same resolution so the fallback is explained, never silent.
+ * When the chosen mode is unavailable (old Android, bubbles not allowed
+ * by the system preference/channel, popup channel importance lowered by
+ * the user, notifications disabled), [NotificationModes.resolve] reports
+ * STANDARD as the effective presentation and Settings shows that, so a
+ * rejected mode is never claimed as enabled. A chosen BUBBLES mode on
+ * Android 11+ is still posted bubble-configured (metadata + long-lived
+ * conversation shortcut) so Android can offer its bubble button and the
+ * user can allow it; until then it presents as a normal notification.
  *
  * Called by SmsDeliverReceiver after storing the text; the bubble opens
  * MainActivity on that thread via EXTRA_OPEN_THREAD_*.
@@ -49,6 +55,9 @@ object SmsBubbles {
 
     /** High-importance channel: pop-up peek + bubbles. */
     const val CHANNEL_ID = "lephono_messages"
+
+    /** Category marking the long-lived conversation (sharing) shortcut. */
+    const val SHORTCUT_CATEGORY = "com.lephono.bisto.category.SMS_CONVERSATION"
 
     /** Default-importance channel: standard shade notification, no peek. */
     const val CHANNEL_STANDARD_ID = "lephono_messages_standard"
@@ -117,7 +126,7 @@ object SmsBubbles {
             val meta = ConversationMeta.forAddress(context, address)
             val shortcutId = "sms_" + Phones.normalize(address).ifBlank { address }
 
-            val openIntent = Intent(context, MainActivity::class.java).apply {
+            fun threadIntent() = Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 putExtra(MainActivity.EXTRA_OPEN_TAB, "messages")
                 if (threadId >= 0) {
@@ -125,12 +134,18 @@ object SmsBubbles {
                     putExtra(MainActivity.EXTRA_OPEN_THREAD_TITLE, name)
                     putExtra(MainActivity.EXTRA_OPEN_THREAD_ADDRESS, address)
                 }
+            }
+            val openIntent = threadIntent().apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
+            // The bubble's expanded activity must launch inside the bubble
+            // task: no NEW_TASK/CLEAR_TOP here (those collapse it to a
+            // plain notification/full-screen launch), and MainActivity is
+            // resizeable + allowEmbedded in the manifest as bubbles need.
             // Bubbles require a mutable PendingIntent so the system can
             // attach its bubble window extras.
             val bubblePending = PendingIntent.getActivity(
-                context, shortcutId.hashCode(), openIntent,
+                context, shortcutId.hashCode(), threadIntent(),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             )
             val contentPending = PendingIntent.getActivity(
@@ -141,12 +156,19 @@ object SmsBubbles {
             val person = Person.Builder()
                 .setName(name)
                 .setKey(shortcutId)
+                .setImportant(true)
                 .build()
             val me = Person.Builder()
                 .setName(context.getString(R.string.app_name))
                 .build()
 
             val icon = IconCompat.createWithResource(context, R.mipmap.ic_launcher)
+            // Android 11+ conversation requirement: a published long-lived
+            // shortcut with Person data, referenced by the notification.
+            // If publishing is refused/rate-limited and no such shortcut
+            // exists, the bubble metadata would be ignored, so it is only
+            // attached when the shortcut is really there.
+            var shortcutPublished = false
             try {
                 val shortcut = ShortcutInfoCompat.Builder(context, shortcutId)
                     .setShortLabel(name)
@@ -154,29 +176,45 @@ object SmsBubbles {
                     .setIcon(icon)
                     .setIntent(openIntent)
                     .setPerson(person)
+                    .setCategories(setOf(SHORTCUT_CATEGORY))
+                    .setLocusId(LocusIdCompat(shortcutId))
                     .setLongLived(true)
                     .build()
-                ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+                shortcutPublished =
+                    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) ||
+                        ShortcutManagerCompat.getDynamicShortcuts(context)
+                            .any { it.id == shortcutId && it.isLongLived }
             } catch (t: Throwable) {
-                // Shortcut publishing can be rate-limited; the notification
-                // still posts, it just may not bubble on this message.
+                shortcutPublished = false
             }
 
             val style = NotificationCompat.MessagingStyle(me)
                 .setConversationTitle(name)
                 .addMessage(body, date, person)
 
-            val effective = currentResolution(context).effective
+            val resolution = currentResolution(context)
+            // Post by the *chosen* mode, report by the *effective* one:
+            // chosen BUBBLES on Android 11+ must carry BubbleMetadata or
+            // Android can never offer/allow the bubble, even while the
+            // system preference still presents it as a notification.
+            // POPUP keeps the old honest fallback to the standard channel
+            // when the user quietened the pop-up channel.
+            val bubbleConfigured = resolution.chosen == NotificationMode.BUBBLES &&
+                Build.VERSION.SDK_INT >= NotificationModes.BUBBLES_MIN_SDK &&
+                shortcutPublished
+            val useStandardChannel = when (resolution.chosen) {
+                NotificationMode.STANDARD -> true
+                NotificationMode.POPUP ->
+                    resolution.effective == NotificationMode.STANDARD
+                NotificationMode.BUBBLES ->
+                    Build.VERSION.SDK_INT < NotificationModes.BUBBLES_MIN_SDK
+            }
             val builder = NotificationCompat.Builder(
                 context,
-                if (effective == NotificationMode.STANDARD) {
-                    CHANNEL_STANDARD_ID
-                } else {
-                    CHANNEL_ID
-                }
+                if (useStandardChannel) CHANNEL_STANDARD_ID else CHANNEL_ID
             )
                 .setPriority(
-                    if (effective == NotificationMode.STANDARD) {
+                    if (useStandardChannel) {
                         NotificationCompat.PRIORITY_DEFAULT
                     } else {
                         NotificationCompat.PRIORITY_HIGH
@@ -189,11 +227,11 @@ object SmsBubbles {
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setContentIntent(contentPending)
                 .setAutoCancel(true)
-                .setShortcutId(shortcutId)
                 .addPerson(person)
+            if (shortcutPublished) builder.setShortcutId(shortcutId)
             if (meta.colorArgb != 0) builder.setColor(meta.colorArgb)
 
-            if (effective == NotificationMode.BUBBLES) {
+            if (bubbleConfigured) {
                 val metadata = NotificationCompat.BubbleMetadata.Builder(
                     bubblePending, icon
                 )
@@ -230,13 +268,39 @@ object SmsBubbles {
 
     private fun bubblesAllowedBySystem(context: Context): Boolean {
         // The owner's mode choice is checked by NotificationModes.resolve;
-        // this is only the system's veto (per-app/channel bubble setting).
+        // this gathers Android's actual veto facts: API level, the app
+        // bubble preference (getBubblePreference), and the messages
+        // channel's canBubble/allowBubbles/importance. A missing channel
+        // or any failure answers false — never claim bubbles are enabled
+        // on a guess (the old code defaulted to true here).
         return try {
+            if (Build.VERSION.SDK_INT < NotificationModes.BUBBLES_MIN_SDK) {
+                return false
+            }
+            ensureChannel(context)
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as NotificationManager
-            manager.getNotificationChannel(CHANNEL_ID)?.canBubble() ?: true
+            val channel = manager.getNotificationChannel(CHANNEL_ID)
+                ?: return false
+            val preference = when (manager.bubblePreference) {
+                NotificationManager.BUBBLE_PREFERENCE_ALL ->
+                    BubbleSystemPreference.ALL
+                NotificationManager.BUBBLE_PREFERENCE_SELECTED ->
+                    BubbleSystemPreference.SELECTED
+                NotificationManager.BUBBLE_PREFERENCE_NONE ->
+                    BubbleSystemPreference.NONE
+                else -> BubbleSystemPreference.UNKNOWN
+            }
+            NotificationModes.bubblesAllowedBySystem(
+                sdkInt = Build.VERSION.SDK_INT,
+                preference = preference,
+                channelCanBubble = channel.canBubble(),
+                channelAllowBubblesOff =
+                    channel.allowBubbles == NotificationChannel.ALLOW_BUBBLE_OFF,
+                channelImportance = channel.importance
+            )
         } catch (t: Throwable) {
-            true
+            false
         }
     }
 

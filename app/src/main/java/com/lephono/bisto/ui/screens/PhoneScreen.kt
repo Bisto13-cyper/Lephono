@@ -48,8 +48,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,9 +72,14 @@ import com.lephono.bisto.core.SmartSearch
 import com.lephono.bisto.data.CallExtras
 import com.lephono.bisto.data.CallNotes
 import com.lephono.bisto.data.PostCall
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.DialpadInput
+import com.lephono.bisto.core.PhoneHistory
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.UssdHistoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.toArabicDigits
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Ussd
@@ -111,7 +118,23 @@ fun PhoneScreen(
 ) {
     val context = LocalContext.current
     val contacts = model.contacts.collectAsState().value
-    var number by rememberSaveable(initialNumber) { mutableStateOf(initialNumber) }
+    val blockedNow = model.blocked.collectAsState().value
+    // Selection-aware entry (1.9.14): cursor anywhere, select-all, insert
+    // and delete all honour the selection (core/DialpadInput).
+    var input by rememberSaveable(
+        initialNumber,
+        saver = androidx.compose.runtime.saveable.listSaver<DialpadInput.State, String>(
+            save = { listOf(it.text, it.selectionStart.toString(), it.selectionEnd.toString()) },
+            restore = {
+                DialpadInput.State(
+                    it[0], it[1].toIntOrNull() ?: it[0].length,
+                    it[2].toIntOrNull() ?: it[0].length
+                )
+            }
+        )
+    ) { mutableStateOf(DialpadInput.restored(initialNumber)) }
+    val number: String = input.text
+    fun setNumber(text: String) { input = DialpadInput.restored(text) }
     val lines = model.lines.collectAsState().value
     // Dialpad SIM choice, persisted across launches; null is Auto. A saved
     // subId whose SIM is gone resolves to Auto (and is then cleared below,
@@ -138,6 +161,17 @@ fun PhoneScreen(
         val session = ussdSession
         ussdDialog = UssdDialog.Running(code, originalCode)
         val onResult: (Ussd.Result) -> Unit = { result ->
+            if (!isReply) {
+                ActivityLogStore.record(
+                    context, ActivityLog.USSD, originalCode,
+                    subtitle = when (result) {
+                        is Ussd.Result.Response -> result.text.take(80)
+                        else -> ""
+                    },
+                    route = ActivityLog.ROUTE_PHONE_INPUT,
+                    arg = originalCode, number = originalCode
+                )
+            }
             if (session == ussdSession) {
                 // Batch 6: every failure is diagnosed and named distinctly
                 // (invalid / permission / no telephony / SIM inactive / no
@@ -201,7 +235,7 @@ fun PhoneScreen(
         }
     }
     var showDiag by remember { mutableStateOf(false) }
-    var showUssdHistory by remember { mutableStateOf(false) }
+    var showPhoneHistory by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf(false) }
     val clipNumber = remember {
         try {
@@ -416,7 +450,7 @@ fun PhoneScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { number = hitNumber }
+                                        .clickable { setNumber(hitNumber) }
                                         .padding(vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -436,14 +470,22 @@ fun PhoneScreen(
                                     }
                                     Spacer(Modifier.size(12.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(
-                                            hit.title.ifBlank {
-                                                Phones.format(hitNumber)
-                                            },
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                hit.title.ifBlank {
+                                                    Phones.format(hitNumber)
+                                                },
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (com.lephono.bisto.data.BlocklistRepo
+                                                    .matches(hitNumber, blockedNow)
+                                            ) {
+                                                Spacer(Modifier.size(8.dp))
+                                                BlockedLabel()
+                                            }
+                                        }
                                         val kindLabel = stringResource(
                                             when (hit.kind) {
                                                 SmartSearch.Kind.CONTACT ->
@@ -526,7 +568,7 @@ fun PhoneScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            c.primary?.let { number = it.number }
+                                            c.primary?.let { setNumber(it.number) }
                                         }
                                         .padding(vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -548,11 +590,21 @@ fun PhoneScreen(
                                     Spacer(Modifier.size(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(c.name, style = MaterialTheme.typography.bodyLarge)
-                                        Text(
-                                            Phones.format(c.primary?.number ?: ""),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                Phones.format(c.primary?.number ?: ""),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            val primary = c.primary
+                                            if (primary != null &&
+                                                com.lephono.bisto.data.BlocklistRepo
+                                                    .matches(primary.number, blockedNow)
+                                            ) {
+                                                Spacer(Modifier.size(8.dp))
+                                                BlockedLabel()
+                                            }
+                                        }
                                     }
                                     IconButton(onClick = {
                                         c.primary?.let { onCallNumber(it.number) }
@@ -565,54 +617,104 @@ fun PhoneScreen(
                     }
                 }
             } else {
-                Column(
-                    Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (number.isEmpty()) stringResource(R.string.t9_hint)
-                        else stringResource(R.string.dialpad_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 24.dp)
-                    )
-                }
+                // No placeholder text: the entry field below is the
+                // affordance, with its cursor ready anywhere in the input.
+                Box(Modifier.fillMaxSize())
             }
         }
 
-        // Backspace lives beside the number now that the SIM selector owns
-        // the bottom row's end slot. Always rendered (disabled when empty)
-        // so the row height never jumps while typing.
+        // Entry field + backspace. The field is a real text selection
+        // (read-only so no IME opens; the dialpad below is the keyboard):
+        // tap to place the cursor anywhere, long-press to select all,
+        // dialpad keys insert at the cursor replacing any selection.
+        // No placeholder is shown when empty. Backspace: tap deletes the
+        // selection or the character before the cursor; long-press clears
+        // the whole input. Always rendered so the row height never jumps.
+        val entryFocus = remember {
+            androidx.compose.ui.focus.FocusRequester()
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 2.dp)
         ) {
-            Text(
-                text = if (useArabicDigits) toArabicDigits(Phones.format(number))
-                else Phones.format(number),
+            val formatted = remember(number, useArabicDigits) {
+                DialpadInput.formatted(number, useArabicDigits)
+            }
+            androidx.compose.foundation.text.BasicTextField(
+                value = androidx.compose.ui.text.input.TextFieldValue(
+                    text = number,
+                    selection = androidx.compose.ui.text.TextRange(
+                        input.start, input.end
+                    )
+                ),
+                onValueChange = { next ->
+                    // Read-only: only cursor/selection moves arrive here.
+                    input = DialpadInput.State(
+                        number, next.selection.start, next.selection.end
+                    )
+                },
+                readOnly = true,
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = if (number.length > 12) 24.sp else 32.sp,
+                    fontWeight = FontWeight.Light,
+                    textAlign = TextAlign.Center
+                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(
+                    MaterialTheme.colorScheme.primary
+                ),
+                visualTransformation = remember(formatted) {
+                    androidx.compose.ui.text.input.VisualTransformation {
+                        androidx.compose.ui.text.input.TransformedText(
+                            androidx.compose.ui.text.AnnotatedString(formatted.text),
+                            object : androidx.compose.ui.text.input.OffsetMapping {
+                                override fun originalToTransformed(offset: Int) =
+                                    formatted.toDisplay(offset)
+                                override fun transformedToOriginal(offset: Int) =
+                                    formatted.toRaw(offset)
+                            }
+                        )
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 52.dp, vertical = 6.dp)
-                    .align(Alignment.Center),
-                textAlign = TextAlign.Center,
-                fontSize = if (number.length > 12) 24.sp else 32.sp,
-                fontWeight = FontWeight.Light,
-                maxLines = 1
+                    .padding(horizontal = 52.dp, vertical = 2.dp)
+                    .align(Alignment.Center)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .focusRequester(entryFocus)
+                    .semantics {
+                        contentDescription =
+                            context.getString(R.string.phone_entry_description)
+                    }
             )
-            IconButton(
-                onClick = { if (number.isNotEmpty()) number = number.dropLast(1) },
-                enabled = number.isNotEmpty(),
+            Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
+                    .size(48.dp)
+                    .combinedClickable(
+                        onClick = { input = DialpadInput.delete(input) },
+                        onLongClick = { input = DialpadInput.clear() }
+                    )
                     .semantics {
-                        contentDescription = context.getString(R.string.delete_digit)
-                    }
+                        contentDescription =
+                            context.getString(R.string.delete_digit)
+                        onLongClick(
+                            context.getString(R.string.phone_entry_clear_all)
+                        ) {
+                            input = DialpadInput.clear()
+                            true
+                        }
+                    },
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "⌫",
+                    "\u232b",
                     style = MaterialTheme.typography.titleLarge,
                     color = if (number.isEmpty()) {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
@@ -623,6 +725,15 @@ fun PhoneScreen(
             }
         }
 
+        if (number.isNotBlank() &&
+            com.lephono.bisto.data.BlocklistRepo.matches(number, blockedNow)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) { BlockedLabel() }
+        }
+
         if (!pasted && number.isEmpty() && clipNumber != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -630,7 +741,7 @@ fun PhoneScreen(
             ) {
                 androidx.compose.material3.AssistChip(
                     onClick = {
-                        number = Phones.digits(clipNumber)
+                        setNumber(Phones.digits(clipNumber))
                         pasted = true
                     },
                     label = { Text(stringResource(R.string.paste_number)) }
@@ -688,14 +799,20 @@ fun PhoneScreen(
                         )
                     }
                 )
+                if (com.lephono.bisto.data.BlocklistRepo
+                        .matches(reconnect.number, blockedNow)
+                ) {
+                    Spacer(Modifier.size(8.dp))
+                    BlockedLabel()
+                }
             }
         }
 
         DialpadGrid(
             keys = keys,
             useArabicDigits = useArabicDigits,
-            onDigit = { number = number + it },
-            onLongZero = { number = number + "+" },
+            onDigit = { input = DialpadInput.insert(input, it) },
+            onLongZero = { input = DialpadInput.insert(input, "+") },
             onLongDigit = { d ->
                 val target = if (d == "1") (speedDial["1"] ?: voicemail) else speedDial[d]
                 if (target.isNullOrBlank()) {
@@ -725,10 +842,10 @@ fun PhoneScreen(
                             contentDescription = stringResource(R.string.important_codes)
                         )
                     }
-                    IconButton(onClick = { showUssdHistory = true }) {
+                    IconButton(onClick = { showPhoneHistory = true }) {
                         Icon(
                             lephonoActionIcon("list"),
-                            contentDescription = stringResource(R.string.ussd_history)
+                            contentDescription = stringResource(R.string.phone_history)
                         )
                     }
                     }
@@ -752,9 +869,7 @@ fun PhoneScreen(
                                 }
                             },
                             onLongClick = {
-                                if (number.isNotEmpty()) {
-                                    number = number.dropLast(1)
-                                }
+                                input = DialpadInput.delete(input)
                             }
                         ),
                     contentAlignment = Alignment.Center
@@ -833,44 +948,106 @@ fun PhoneScreen(
         )
     }
 
-    if (showUssdHistory) {
-        UssdHistoryDialog(onDismiss = { showUssdHistory = false })
+    if (showPhoneHistory) {
+        PhoneHistoryDialog(
+            model = model,
+            onDismiss = { showPhoneHistory = false },
+            onRestore = { text ->
+                // Restore into the entry only: never dial, never re-run.
+                setNumber(text)
+                showPhoneHistory = false
+            }
+        )
     }
 }
 
+/**
+ * Phone History: calls and USSD attempts merged newest-first (blocked
+ * numbers excluded). Tapping an entry restores its number/code into the
+ * dialpad entry and nothing more — no call is placed, no code re-runs.
+ */
 @Composable
-private fun UssdHistoryDialog(onDismiss: () -> Unit) {
+private fun PhoneHistoryDialog(
+    model: AppModel,
+    onDismiss: () -> Unit,
+    onRestore: (String) -> Unit
+) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
-    val entries = remember(tick) { UssdHistoryStore.all(context) }
+    val calls = model.calls.collectAsState().value
+    val blocked = model.blocked.collectAsState().value
+    val ussd = remember(tick) { UssdHistoryStore.all(context) }
+    val entries = remember(calls, ussd, blocked) {
+        PhoneHistory.merged(calls, ussd, blocked)
+    }
     val timeFormat = remember {
         java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.ussd_history)) },
+        title = { Text(stringResource(R.string.phone_history)) },
         text = {
             if (entries.isEmpty()) {
-                Text(stringResource(R.string.ussd_history_empty))
+                Text(stringResource(R.string.phone_history_empty))
             } else {
                 Column(
                     Modifier
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
+                    Text(
+                        stringResource(R.string.phone_history_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
                     entries.forEach { entry ->
-                        Column {
+                        val title: String
+                        val subtitle: String
+                        when (entry) {
+                            is PhoneHistory.Entry.Call -> {
+                                val call = entry.call
+                                title = model.nameFor(call.number, call.name)
+                                    ?: Phones.format(call.number)
+                                subtitle = listOf(
+                                    stringResource(R.string.phone_history_call),
+                                    Phones.format(call.number),
+                                    timeFormat.format(java.util.Date(call.date))
+                                ).joinToString(" \u00b7 ")
+                            }
+                            is PhoneHistory.Entry.Ussd -> {
+                                val attempt = entry.attempt
+                                title = attempt.code
+                                subtitle = listOf(
+                                    stringResource(R.string.phone_history_ussd),
+                                    attempt.simLabel,
+                                    timeFormat.format(
+                                        java.util.Date(attempt.timeMillis)
+                                    ),
+                                    attempt.result
+                                ).filter { it.isNotBlank() }
+                                    .joinToString(" \u00b7 ")
+                            }
+                        }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onRestore(entry.restoreText) }
+                                .padding(vertical = 8.dp)
+                        ) {
                             Text(
-                                entry.code + "  ·  " + entry.simLabel,
+                                title,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                timeFormat.format(java.util.Date(entry.timeMillis)) +
-                                    " · " + entry.result,
+                                subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -883,7 +1060,7 @@ private fun UssdHistoryDialog(onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            if (entries.isNotEmpty()) {
+            if (ussd.isNotEmpty()) {
                 androidx.compose.material3.TextButton(onClick = {
                     UssdHistoryStore.clear(context)
                     tick++

@@ -51,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.AccentColor
@@ -143,26 +146,6 @@ fun SettingsScreen(
     var showDiag by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
-
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val text = withContext(Dispatchers.IO) {
-                        Backup.collectFull(context, settings)
-                    }
-                    context.contentResolver.openOutputStream(uri)?.use {
-                        it.write(text.toByteArray(Charsets.UTF_8))
-                    }
-                    status = context.getString(R.string.backup_done)
-                } catch (t: Throwable) {
-                    status = context.getString(R.string.backup_failed)
-                }
-            }
-        }
-    }
 
     // Batch 3 (spec §5): picking a file never writes anything. The file is
     // parsed first; invalid/unsupported files fail with a clear message,
@@ -322,123 +305,17 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Spacer(Modifier.size(10.dp))
-                Text(stringResource(R.string.theme), style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Settings.THEMES.forEach { t ->
-                        FilterChip(
-                            selected = settings.theme == t,
-                            onClick = { set { it.copy(theme = t) } },
-                            label = { Text(themeName(t)) }
-                        )
-                    }
-                }
-                Spacer(Modifier.size(10.dp))
-                Text(stringResource(R.string.accent), style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Settings.ACCENT_PRESET_INDICES.forEach { i ->
-                        AccentSwatch(
-                            color = Accents[i],
-                            selected = settings.accent == i,
-                            onClick = { set { it.copy(accent = i) } }
-                        )
-                    }
-                    FilterChip(
-                        selected = settings.accent == Settings.ACCENT_CUSTOM,
-                        onClick = { set { it.copy(accent = Settings.ACCENT_CUSTOM) } },
-                        label = { Text(stringResource(R.string.accent_custom)) }
-                    )
-                }
-                if (settings.accent == Settings.ACCENT_CUSTOM) {
-                    var hexText by remember {
-                        mutableStateOf(
-                            if (settings.customAccent != 0) AccentColor.formatHex(settings.customAccent)
-                            else ""
-                        )
-                    }
-                    var hexError by remember { mutableStateOf(false) }
-                    Spacer(Modifier.size(6.dp))
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        (ThemeBuilderSwatches + Accents.map { it.toArgb() })
-                            .distinct().forEach { swatch ->
-                                AccentSwatch(
-                                    color = Color(swatch),
-                                    selected = settings.customAccent == swatch,
-                                    onClick = {
-                                        set {
-                                            it.copy(
-                                                accent = Settings.ACCENT_CUSTOM,
-                                                customAccent = swatch
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                    }
-                    Spacer(Modifier.size(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        androidx.compose.material3.OutlinedTextField(
-                            value = hexText,
-                            onValueChange = { v ->
-                                hexText = v; hexError = false
-                                AccentColor.parseHex(v)?.let { parsed ->
-                                    set {
-                                        it.copy(
-                                            accent = Settings.ACCENT_CUSTOM,
-                                            customAccent = parsed
-                                        )
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            isError = hexError,
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text(stringResource(R.string.accent_custom_hint)) }
-                        )
-                        Button(onClick = {
-                            val parsed = AccentColor.parseHex(hexText)
-                            if (parsed == null) {
-                                hexError = true
-                            } else {
-                                set { it.copy(accent = Settings.ACCENT_CUSTOM, customAccent = parsed) }
-                            }
-                        }) {
-                            Text(stringResource(R.string.accent_apply))
-                        }
-                    }
-                    if (hexError) {
-                        Text(
-                            stringResource(R.string.accent_invalid),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                Spacer(Modifier.size(10.dp))
-                Text(stringResource(R.string.density), style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("compact" to R.string.density_compact, "comfortable" to R.string.density_comfortable, "large" to R.string.density_large)
-                        .forEach { (key, label) ->
-                            FilterChip(
-                                selected = settings.density == key,
-                                onClick = { set { it.copy(density = key) } },
-                                label = { Text(stringResource(label)) }
-                            )
-                        }
-                }
+                // Items 14/15: theme editing and backup options live only
+                // in their managers; these rows only navigate there.
+                ManagerNavRow(
+                    titleRes = R.string.s18_theme_title,
+                    subtitleRes = R.string.s18_theme_body
+                ) { manager = "theme" }
+                HorizontalDivider()
+                ManagerNavRow(
+                    titleRes = R.string.s18_backup_title,
+                    subtitleRes = R.string.s18_backup_body
+                ) { manager = "backup" }
                 Spacer(Modifier.size(10.dp))
                 Text(stringResource(R.string.digits), style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -455,65 +332,8 @@ fun SettingsScreen(
                 }
             }
 
-            ManagerEntries(listOf("permissions", "defaults", "notifications", "storage", "memory", "theme", "icons", "backup", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
+            ManagerEntries(listOf("permissions", "defaults", "notifications", "storage", "memory", "icons", "diagnostics", "features", "experimental", "applock"), showHeader = true) { manager = it }
 
-            SectionCard {
-                Text(
-                    stringResource(R.string.backup),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    stringResource(R.string.backup_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = { backupLauncher.launch("lephono-backup.json") }) {
-                    Text(stringResource(R.string.backup_app))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = { manager = "backup" }) {
-                    Text(stringResource(R.string.restore_app))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = { importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*")) }) {
-                    Text(stringResource(R.string.import_contacts))
-                }
-                Spacer(Modifier.size(6.dp))
-                Button(onClick = { manager = "backup" }) {
-                    Text(stringResource(R.string.s18_backup_title))
-                }
-                if (status != null) {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = status ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            SectionCard {
-                Text(
-                    stringResource(R.string.about),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    text = stringResource(R.string.version) + " " + remember {
-                        try {
-                            context.packageManager
-                                .getPackageInfo(context.packageName, 0).versionName ?: ""
-                        } catch (t: Throwable) {
-                            ""
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
 
         SettingsGroupHeader(
@@ -546,14 +366,6 @@ fun SettingsScreen(
                         )
                     }
                 )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("contacts", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "contacts" else st.tabThemes + ("contacts" to v))
-                    }
-                }
             }
 
             SectionCard {
@@ -567,14 +379,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("groups", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "groups" else st.tabThemes + ("groups" to v))
-                    }
-                }
             }
 
             // Batch 3 (spec §4.1): contact-group visibility management.
@@ -889,51 +693,12 @@ fun SettingsScreen(
                         )
                     }
                 )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                Spacer(Modifier.size(10.dp))
-                Text(stringResource(R.string.speed_dial), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    stringResource(R.string.speed_dial_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                for (d in 1..9) {
-                    val key = d.toString()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (settings.arabicDigits) com.lephono.bisto.ui.toArabicDigits(key) else key,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.width(30.dp)
-                        )
-                        androidx.compose.material3.OutlinedTextField(
-                            value = settings.speedDial[key] ?: "",
-                            onValueChange = { v ->
-                                set { st ->
-                                    st.copy(
-                                        speedDial = if (v.isBlank()) st.speedDial - key
-                                        else st.speedDial + (key to v)
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text(stringResource(R.string.code_value)) }
-                        )
-                    }
-                }
-                Spacer(Modifier.size(10.dp))
-                TabThemeRow("phone", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "phone" else st.tabThemes + ("phone" to v))
-                    }
-                }
+                // Item 17: speed-dial numbers are edited only on their
+                // dedicated screen; this row only navigates there.
+                ManagerNavRow(
+                    titleRes = R.string.speed_dial,
+                    subtitleRes = R.string.speed_dial_body
+                ) { manager = "speeddial" }
             }
 
             SectionCard {
@@ -1228,14 +993,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("messages", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages" else st.tabThemes + ("messages" to v))
-                    }
-                }
             }
 
             SectionCard {
@@ -1268,14 +1025,6 @@ fun SettingsScreen(
                             mg.title + " (" + mg.addresses.size + ")",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("messages_groups", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "messages_groups" else st.tabThemes + ("messages_groups" to v))
                     }
                 }
             }
@@ -1346,14 +1095,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("recent", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "recent" else st.tabThemes + ("recent" to v))
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
                 SettingsRow(
                     title = stringResource(R.string.group_recents),
                     subtitle = stringResource(R.string.group_recents_body),
@@ -1411,14 +1152,6 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.tab_theme_here), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.size(4.dp))
-                TabThemeRow("notes", settings) { v ->
-                    set { st ->
-                        st.copy(tabThemes = if (v == null) st.tabThemes - "notes" else st.tabThemes + ("notes" to v))
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
                 OutlinedButton(onClick = { manager = "memory" }) {
                     Text(stringResource(R.string.b7_memory_title))
                 }
@@ -1449,6 +1182,29 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+
+        // Item 16: About sits at the bottom of Settings, outside every
+        // expandable group, so it is always reachable.
+        SectionCard {
+            Text(
+                stringResource(R.string.about),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                text = stringResource(R.string.version) + " " + remember {
+                    try {
+                        context.packageManager
+                            .getPackageInfo(context.packageName, 0).versionName ?: ""
+                    } catch (t: Throwable) {
+                        ""
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(Modifier.size(30.dp))
@@ -1553,6 +1309,49 @@ private fun SettingsGroupHeader(titleRes: Int, expanded: Boolean, onToggle: () -
         )
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+}
+
+/**
+ * Settings-style navigation row: title, optional subtitle, chevron.
+ * Used where a feature's editing lives only in its manager/dedicated
+ * screen (items 14/15/17) so the group itself holds no controls.
+ */
+@Composable
+private fun ManagerNavRow(
+    titleRes: Int,
+    subtitleRes: Int? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(titleRes),
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (subtitleRes != null) {
+                Text(
+                    stringResource(subtitleRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Icon(
+            lephonoActionIcon("dropdown"),
+            contentDescription = null,
+            modifier = Modifier.rotate(if (rtl) 90f else -90f)
+        )
+    }
 }
 
 /**
@@ -2099,6 +1898,7 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "theme" to R.string.s18_theme_title,
     "icons" to R.string.s18_icons_title,
     "backup" to R.string.s18_backup_title,
+    "speeddial" to R.string.speed_dial,
     "diagnostics" to R.string.s18_diag_title,
     "features" to R.string.s18_features_title,
     "experimental" to R.string.s18_exp_title,
@@ -2146,6 +1946,7 @@ private fun ManagerScreen(
             "theme" -> ThemeManager(settings, set)
             "icons" -> IconManager(settings, set)
             "backup" -> BackupManager(model, settings)
+            "speeddial" -> SpeedDialManager(settings, set)
             "diagnostics" -> DiagnosticsManager()
             "features" -> FeatureTogglesManager(settings, set)
             "experimental" -> ExperimentalManager(settings, set)
@@ -2733,6 +2534,17 @@ private fun NotificationManagerSection() {
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { tick++ }
+    // Item 18: coming back from Android's notification/bubble settings
+    // re-reads permission, channels and bubble preference, so the UI
+    // never keeps claiming a state Android has since changed.
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) tick++
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
     val nm = context.getSystemService(NotificationManager::class.java)
     val enabled = remember(tick) { nm?.areNotificationsEnabled() == true }
     val channels = remember(tick) {
@@ -2859,6 +2671,29 @@ private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
         style = MaterialTheme.typography.bodyMedium
     )
     ManagerBody(R.string.b6_notif_mode_body)
+    // Item 18: the radio selection and this line show the mode Android
+    // will actually use right now. A chosen mode Android rejects (e.g.
+    // bubbles not allowed yet) is stored as the preference and explained
+    // below, but is never shown as the active/enabled one.
+    Text(
+        stringResource(
+            R.string.b6_notif_active_now,
+            stringResource(
+                when (resolution.effective) {
+                    NotificationMode.POPUP -> R.string.b6_notif_mode_popup
+                    NotificationMode.BUBBLES -> R.string.b6_notif_mode_bubbles
+                    NotificationMode.STANDARD -> R.string.b6_notif_mode_standard
+                }
+            )
+        ),
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (resolution.fellBack) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+    )
+    Spacer(Modifier.size(6.dp))
     val options = listOf(
         Triple(
             NotificationMode.POPUP,
@@ -2889,7 +2724,7 @@ private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             RadioButton(
-                selected = mode == value,
+                selected = resolution.effective == value,
                 onClick = {
                     mode = value
                     Prefs(context).setNotificationMode(value)
@@ -2919,7 +2754,7 @@ private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
                     NotificationFallback.BUBBLES_UNSUPPORTED_API ->
                         R.string.b6_notif_fallback_bubbles_api
                     NotificationFallback.BUBBLES_DISABLED_SYSTEM ->
-                        R.string.b6_notif_fallback_bubbles_system
+                        R.string.b6_notif_bubbles_pending
                     NotificationFallback.POPUP_CHANNEL_QUIET ->
                         R.string.b6_notif_fallback_popup_quiet
                     NotificationFallback.NONE -> R.string.b6_notif_mode_standard
@@ -2929,9 +2764,7 @@ private fun NotificationModePicker(tick: Int, onChanged: () -> Unit) {
             color = MaterialTheme.colorScheme.error
         )
     }
-    if (mode == NotificationMode.BUBBLES &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-    ) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Spacer(Modifier.size(6.dp))
         TextButton(onClick = {
             openIntent(
@@ -3477,6 +3310,28 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
             )
         }
 
+        // Density is appearance, so it is edited here with the rest of
+        // the theme (item 14) instead of in the App group.
+        Spacer(Modifier.size(18.dp))
+        Text(
+            stringResource(R.string.density),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "compact" to R.string.density_compact,
+                "comfortable" to R.string.density_comfortable,
+                "large" to R.string.density_large
+            ).forEach { (key, label) ->
+                FilterChip(
+                    selected = settings.density == key,
+                    onClick = { set { it.copy(density = key) } },
+                    label = { Text(stringResource(label)) }
+                )
+            }
+        }
+
         // ---- Per-section overrides (spec §11.2) ----
         Spacer(Modifier.size(18.dp))
         Text(
@@ -3995,11 +3850,54 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
 
 // ---- Backup Manager ---------------------------------------------------------------------
 
+/**
+ * Item 17: the one place speed-dial numbers are edited (keys 1-9, long
+ * press on the dialpad). Reached from Phone settings; no copy of these
+ * fields lives anywhere else.
+ */
+@Composable
+private fun SpeedDialManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+    SectionCard {
+        ManagerTitle(R.string.speed_dial)
+        ManagerBody(R.string.speed_dial_body)
+        for (d in 1..9) {
+            val key = d.toString()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (settings.arabicDigits) com.lephono.bisto.ui.toArabicDigits(key) else key,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.width(30.dp)
+                )
+                OutlinedTextField(
+                    value = settings.speedDial[key] ?: "",
+                    onValueChange = { v ->
+                        set { st ->
+                            st.copy(
+                                speedDial = if (v.isBlank()) st.speedDial - key
+                                else st.speedDial + (key to v)
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(stringResource(R.string.code_value)) }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BackupManager(model: AppModel, settings: Settings) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
+    var statusScheduled by remember { mutableStateOf<String?>(null) }
     var pendingRestore by remember { mutableStateOf<Backup.Restored?>(null) }
     var restoreContacts by remember { mutableStateOf(true) }
     var restoreMessages by remember { mutableStateOf(true) }
@@ -4109,6 +4007,9 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         }
     }
 
+    // Item 15: every backup option lives here, organised settings-style:
+    // what a backup is, manual actions, then scheduled backup. No backup
+    // controls remain in the main Settings groups.
     SectionCard {
         ManagerTitle(R.string.s18_backup_title)
         ManagerBody(R.string.s18_backup_body)
@@ -4117,20 +4018,21 @@ private fun BackupManager(model: AppModel, settings: Settings) {
             style = MaterialTheme.typography.bodyMedium
         )
         ManagerBody(R.string.s18_backup_drive_body)
-        Button(onClick = { exportLauncher.launch("lephono-backup.json") }) {
-            Text(stringResource(R.string.s18_backup_export_full))
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.backup)
+        ManagerBody(R.string.backup_body)
+        ManagerNavRow(titleRes = R.string.s18_backup_export_full) {
+            exportLauncher.launch("lephono-backup.json")
         }
-        Spacer(Modifier.size(6.dp))
-        Button(onClick = {
+        HorizontalDivider()
+        ManagerNavRow(titleRes = R.string.s18_backup_restore_pick) {
             restoreLauncher.launch(arrayOf("application/json", "text/plain"))
-        }) {
-            Text(stringResource(R.string.s18_backup_restore_pick))
         }
-        Spacer(Modifier.size(6.dp))
-        Button(onClick = {
+        HorizontalDivider()
+        ManagerNavRow(titleRes = R.string.import_contacts) {
             importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*"))
-        }) {
-            Text(stringResource(R.string.import_contacts))
         }
 
         val pending = pendingRestore
@@ -4255,23 +4157,21 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     SectionCard {
         ManagerTitle(R.string.s18_backup_scheduled)
         ManagerBody(R.string.s18_backup_scheduled_body)
-        Text(
-            stringResource(
-                if (folderUri != null) R.string.s18_backup_folder_chosen
-                else R.string.s18_backup_folder_none
-            ),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Spacer(Modifier.size(6.dp))
-        Button(onClick = { folderLauncher.launch(null) }) {
-            Text(stringResource(R.string.s18_backup_choose_folder))
-        }
+        ManagerNavRow(
+            titleRes = R.string.s18_backup_choose_folder,
+            subtitleRes = if (folderUri != null) {
+                R.string.s18_backup_folder_chosen
+            } else {
+                R.string.s18_backup_folder_none
+            }
+        ) { folderLauncher.launch(null) }
+        HorizontalDivider()
         ToggleRow(
             titleRes = R.string.s18_backup_enable_scheduled,
             checked = scheduledEnabled,
             onChange = { enabled ->
                 if (enabled && folderUri == null) {
-                    status = context.getString(R.string.s18_backup_folder_none)
+                    statusScheduled = context.getString(R.string.s18_backup_folder_none)
                 } else {
                     scheduledEnabled = enabled
                     prefs.setScheduledBackupEnabled(enabled)
@@ -4322,24 +4222,30 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 color = MaterialTheme.colorScheme.error
             )
         }
-        Spacer(Modifier.size(8.dp))
-        Button(
-            onClick = {
-                scope.launch {
-                    val error = withContext(Dispatchers.IO) {
-                        ScheduledBackup.runNow(context, notifyOnFailure = false)
-                    }
-                    status = if (error == null) {
-                        context.getString(R.string.backup_done)
-                    } else {
-                        context.getString(R.string.s18_backup_last_error, error)
-                    }
-                    scheduleTick++
-                }
-            },
+        HorizontalDivider()
+        ManagerNavRow(
+            titleRes = R.string.s18_backup_run_now,
             enabled = folderUri != null
         ) {
-            Text(stringResource(R.string.s18_backup_run_now))
+            scope.launch {
+                val error = withContext(Dispatchers.IO) {
+                    ScheduledBackup.runNow(context, notifyOnFailure = false)
+                }
+                statusScheduled = if (error == null) {
+                    context.getString(R.string.backup_done)
+                } else {
+                    context.getString(R.string.s18_backup_last_error, error)
+                }
+                scheduleTick++
+            }
+        }
+        if (statusScheduled != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                statusScheduled ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }

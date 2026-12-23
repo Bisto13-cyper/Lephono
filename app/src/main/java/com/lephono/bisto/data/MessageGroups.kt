@@ -22,7 +22,11 @@ data class MessageGroup(
     val id: Long,
     val title: String,
     /** Normalised addresses (see [Phones.normalize]). */
-    val addresses: Set<String> = emptySet()
+    val addresses: Set<String> = emptySet(),
+    /** Card background colour (ARGB); 0 = theme default. */
+    val backgroundColorArgb: Int = 0,
+    /** Card background image (app-private file:// URI); "" = none. */
+    val backgroundImage: String = ""
 ) {
     fun contains(address: String): Boolean {
         val norm = Phones.normalize(address)
@@ -37,8 +41,11 @@ data class MessageGroup(
 /** Pure codec so the store format is unit-testable without Android. */
 object MessageGroupCodec {
 
-    // One group per line: id \t base64(title) \t base64(address),base64(address)…
-    // Base64 keeps titles/addresses with any characters intact.
+    // One group per line:
+    //   id \t base64(title) \t base64(address),… [\t colorArgb \t base64(image)]
+    // The background fields were added in 1.9.14; lines written before that
+    // have only the first three fields and decode with defaults, so no
+    // migration step is needed. Base64 keeps titles/addresses intact.
     private val encoder: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
     private val decoder: Base64.Decoder = Base64.getUrlDecoder()
 
@@ -55,7 +62,9 @@ object MessageGroupCodec {
         listOf(
             g.id.toString(),
             enc(g.title),
-            g.addresses.sorted().joinToString(",") { enc(it) }
+            g.addresses.sorted().joinToString(",") { enc(it) },
+            g.backgroundColorArgb.toString(),
+            enc(g.backgroundImage)
         ).joinToString("\t")
     }
 
@@ -74,7 +83,15 @@ object MessageGroupCodec {
                 parts[2].split(",").mapNotNull { dec(it) }
                     .filter { it.isNotBlank() }.toSet()
             }
-            out.add(MessageGroup(id, title, addresses))
+            out.add(
+                MessageGroup(
+                    id = id,
+                    title = title,
+                    addresses = addresses,
+                    backgroundColorArgb = parts.getOrNull(3)?.toIntOrNull() ?: 0,
+                    backgroundImage = parts.getOrNull(4)?.let { dec(it) } ?: ""
+                )
+            )
         }
         return out.sortedBy { it.title.lowercase() }
     }
@@ -147,6 +164,41 @@ object MessageGroups {
         if (groups.none { it.id == id }) return false
         save(context, groups.map { if (it.id == id) it.copy(title = clean) else it })
         return true
+    }
+
+    /**
+     * Create (id = 0) or replace a whole group in one write: name,
+     * background and members together, so the editor never leaves a
+     * half-saved group. Member addresses are normalised and de-duplicated
+     * (including tail duplicates of the same number in another format).
+     * Returns the stored group, or null for a blank name / unknown id.
+     */
+    fun saveGroup(context: Context, group: MessageGroup): MessageGroup? {
+        val clean = group.title.trim()
+        if (clean.isEmpty()) return null
+        val members = LinkedHashSet<String>()
+        val tails = HashSet<String>()
+        for (address in group.addresses) {
+            val norm = Phones.normalize(address)
+            if (norm.isEmpty()) continue
+            val tail = Phones.tail(norm)
+            if (tail.length >= 7 && !tails.add(tail)) continue
+            members.add(norm)
+        }
+        val stored = group.copy(title = clean, addresses = members)
+        val groups = all(context)
+        return if (group.id == 0L) {
+            val p = prefs(context)
+            val id = p.getLong(KEY_NEXT_ID, 1L)
+            val created = stored.copy(id = id)
+            save(context, groups + created)
+            p.edit().putLong(KEY_NEXT_ID, id + 1).apply()
+            created
+        } else {
+            if (groups.none { it.id == group.id }) return null
+            save(context, groups.map { if (it.id == group.id) stored else it })
+            stored
+        }
     }
 
     fun delete(context: Context, id: Long) {

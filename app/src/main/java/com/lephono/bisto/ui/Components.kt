@@ -27,7 +27,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lephono.bisto.R
 
 val LocalDigits = androidx.compose.runtime.staticCompositionLocalOf { false }
 
@@ -153,6 +155,28 @@ fun PermissionCard(title: String, body: String, button: String, onClick: () -> U
             Button(onClick = onClick) { Text(button) }
         }
     }
+}
+
+/**
+ * Rectangular "Blocked" label shown beside a blocked number wherever one
+ * is displayed (Contacts, Recent, Phone, Messages, detail, call details).
+ * Callers decide membership with BlocklistRepo.matches so national and
+ * international forms of the same number both get the label.
+ */
+@Composable
+fun BlockedLabel(modifier: Modifier = Modifier) {
+    Text(
+        text = stringResource(R.string.call_blocked),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        maxLines = 1,
+        modifier = modifier
+            .background(
+                MaterialTheme.colorScheme.errorContainer,
+                RoundedCornerShape(4.dp)
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
 }
 
 fun toArabicDigits(input: String): String {

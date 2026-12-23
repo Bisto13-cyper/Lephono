@@ -93,6 +93,53 @@ object TagDefs {
             normalizeFieldValue(kind, stored) ==
             normalizeFieldValue(kind, candidate)
 
+    /**
+     * Whether a tag may be selected beside a [kind] field ("phone"/"email").
+     * Phone-category tags belong to numbers and email-category tags to
+     * addresses; general, relationship and custom-category tags (built-in or
+     * from Settings) may label either kind of field independently.
+     */
+    fun eligibleForField(category: String, kind: String): Boolean {
+        val own = fieldKind(category)
+        return own == null || own == kind
+    }
+
+    /** One tag pinned to one field value; the same tag may pin to many. */
+    data class FieldAttachment(val tagId: String, val kind: String, val value: String)
+
+    /** Identity of an attachment, for de-duplication. */
+    fun attachmentKey(tagId: String, kind: String, value: String): String =
+        tagId + "\u001F" + kind + "\u001F" + normalizeFieldValue(kind, value)
+
+    fun attachmentKey(attachment: FieldAttachment): String =
+        attachmentKey(attachment.tagId, attachment.kind, attachment.value)
+
+    /**
+     * Legacy migration plan (1.9.14): a phone/email-category tag that was
+     * assigned at contact level with no field attachment is applied to the
+     * contact's first phone number / email address. When there is no such
+     * field the tag is left alone (legacy read) rather than dropped.
+     * [assigned] is (tagId, category) pairs; returns only the attachments
+     * that need to be added.
+     */
+    fun legacyFieldAttachments(
+        assigned: List<Pair<String, String>>,
+        existing: List<FieldAttachment>,
+        phones: List<String>,
+        emails: List<String>
+    ): List<FieldAttachment> {
+        val attachedIds = existing.map { it.tagId }.toSet()
+        val out = ArrayList<FieldAttachment>()
+        for ((tagId, category) in assigned) {
+            val kind = fieldKind(category) ?: continue
+            if (tagId in attachedIds) continue
+            val first = (if (kind == PHONE) phones else emails)
+                .firstOrNull { it.isNotBlank() }?.trim() ?: continue
+            out.add(FieldAttachment(tagId, kind, first))
+        }
+        return out
+    }
+
     // ---- Staged (not yet saved) inline tags -----------------------------
     // The editor stages a newly invented tag in the selection set; it only
     // becomes a real definition at Save. The encoding carries scope and

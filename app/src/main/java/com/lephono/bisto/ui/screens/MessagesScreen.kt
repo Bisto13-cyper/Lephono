@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,14 +56,18 @@ import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
+import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.SmsThread
 import com.lephono.bisto.core.NotificationMode
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ConversationMeta
+import com.lephono.bisto.data.GroupImages
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.MessageGroup
 import com.lephono.bisto.data.MessageGroups
 import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
@@ -90,15 +96,13 @@ fun MessagesScreen(
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var showBubbleStyle by remember { mutableStateOf(false) }
     var openGroup by remember { mutableStateOf<MessageGroup?>(null) }
-    // Batch 3: message-group create/rename/delete dialogs.
-    var creatingGroup by remember { mutableStateOf(false) }
-    var newGroupTitle by remember { mutableStateOf("") }
-    var renamingGroup by remember { mutableStateOf<MessageGroup?>(null) }
-    var renameGroupTitle by remember { mutableStateOf("") }
+    // Message-group editor (create id=0 / edit) + delete confirmation.
+    var editingGroup by remember { mutableStateOf<MessageGroup?>(null) }
     var deletingGroup by remember { mutableStateOf<MessageGroup?>(null) }
     var grouping by remember { mutableStateOf<SmsThread?>(null) }
     var metaTick by remember { mutableStateOf(0) }
     var hits by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
+    val blockedNow = model.blocked.collectAsState().value
     val threads = model.threads.collectAsState().value
     val contacts = model.contacts.collectAsState().value
     // Batch 3 (spec \u00a74.2): message groups are their own model/store,
@@ -189,12 +193,23 @@ fun MessagesScreen(
         return contacts.firstOrNull { c -> c.numbers.any { it.normalized.endsWith(tail) } }
     }
 
-    fun open(t: SmsThread) = onOpenThread(
-        t.threadId,
-        model.nameFor(t.address) ?: Phones.format(t.address),
-        t.address
-    )
+    fun open(t: SmsThread) {
+        ActivityLogStore.record(
+            context, ActivityLog.MESSAGE,
+            model.nameFor(t.address) ?: Phones.format(t.address),
+            subtitle = t.snippet.take(80),
+            route = ActivityLog.ROUTE_THREAD,
+            arg = t.threadId.toString(), number = t.address,
+            threadId = t.threadId
+        )
+        onOpenThread(
+            t.threadId,
+            model.nameFor(t.address) ?: Phones.format(t.address),
+            t.address
+        )
+    }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -245,10 +260,6 @@ fun MessagesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = {
-                        newGroupTitle = ""
-                        creatingGroup = true
-                    }) { Text(stringResource(R.string.b3_new_message_group)) }
                 }
                 if (messageGroups.isEmpty()) {
                     EmptyState(
@@ -259,7 +270,9 @@ fun MessagesScreen(
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                         columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp
+                        ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -269,8 +282,10 @@ fun MessagesScreen(
                             MsgFolderCard(
                                 title = g.title,
                                 count = count,
-                                image = null,
-                                onClick = { openGroup = g }
+                                image = g.backgroundImage.ifBlank { null },
+                                backgroundColorArgb = g.backgroundColorArgb,
+                                onClick = { openGroup = g },
+                                onLongClick = { editingGroup = g }
                             )
                         }
                     }
@@ -280,7 +295,12 @@ fun MessagesScreen(
             // Re-read so rename/membership changes show at once.
             val g = messageGroups.firstOrNull { it.id == openGroup!!.id } ?: openGroup!!
             val groupThreads = threads.filter { t -> g.contains(t.address) }
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = 96.dp
+                )
+            ) {
                 item {
                     Row(
                         modifier = Modifier
@@ -303,10 +323,9 @@ fun MessagesScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        TextButton(onClick = {
-                            renameGroupTitle = g.title
-                            renamingGroup = g
-                        }) { Text(stringResource(R.string.b3_rename)) }
+                        TextButton(onClick = { editingGroup = g }) {
+                            Text(stringResource(R.string.edit_group))
+                        }
                         TextButton(onClick = { deletingGroup = g }) {
                             Text(stringResource(R.string.delete))
                         }
@@ -326,6 +345,8 @@ fun MessagesScreen(
                     ThreadRow(
                         thread = t,
                         name = model.nameFor(t.address),
+                        blocked = com.lephono.bisto.data.BlocklistRepo
+                            .matches(t.address, blockedNow),
                         meta = metaOf(t),
                         onClick = { open(t) },
                         onLongClick = { grouping = t }
@@ -380,6 +401,8 @@ fun MessagesScreen(
                         ThreadRow(
                             thread = t,
                             name = model.nameFor(t.address),
+                            blocked = com.lephono.bisto.data.BlocklistRepo
+                                .matches(t.address, blockedNow),
                             meta = metaOf(t),
                             onClick = { open(t) },
                             onLongClick = { grouping = t }
@@ -391,6 +414,8 @@ fun MessagesScreen(
                             SearchHitRow(
                                 message = m,
                                 name = model.nameFor(m.address),
+                                blocked = com.lephono.bisto.data.BlocklistRepo
+                                    .matches(m.address, blockedNow),
                                 onClick = {
                                     onOpenThread(
                                         m.threadId,
@@ -404,6 +429,29 @@ fun MessagesScreen(
                 }
             }
         }
+    }
+    if (groupsTab) {
+        // Bottom-right FAB: create a group from the list, edit the open
+        // group from inside it. Long-pressing a card also edits.
+        FloatingActionButton(
+            onClick = {
+                editingGroup = openGroup?.let { current ->
+                    messageGroups.firstOrNull { it.id == current.id } ?: current
+                } ?: MessageGroup(id = 0, title = "")
+            },
+            modifier = Modifier
+                .align(Alignment.BottomRight)
+                .padding(20.dp)
+        ) {
+            Icon(
+                lephonoActionIcon(if (openGroup == null) "add" else "edit"),
+                contentDescription = stringResource(
+                    if (openGroup == null) R.string.b3_new_message_group
+                    else R.string.edit_group
+                )
+            )
+        }
+    }
     }
 
     if (showBubbleStyle) {
@@ -486,6 +534,11 @@ fun MessagesScreen(
                                 MessageGroups.setMember(
                                     context, g.id, target.address, !inside
                                 )
+                                ActivityLogStore.record(
+                                    context, ActivityLog.MESSAGE_GROUP, g.title,
+                                    route = ActivityLog.ROUTE_MESSAGES_GROUPS,
+                                    arg = g.id.toString(), number = target.address
+                                )
                                 metaTick++
                                 grouping = null
                             }) {
@@ -494,8 +547,10 @@ fun MessagesScreen(
                         }
                     }
                     TextButton(onClick = {
-                        newGroupTitle = ""
-                        creatingGroup = true
+                        editingGroup = MessageGroup(
+                            id = 0, title = "",
+                            addresses = setOf(Phones.normalize(target.address))
+                        )
                         grouping = null
                     }) { Text(stringResource(R.string.b3_new_message_group)) }
                 }
@@ -508,71 +563,48 @@ fun MessagesScreen(
         )
     }
 
-    if (creatingGroup) {
-        AlertDialog(
-            onDismissRequest = { creatingGroup = false },
-            title = { Text(stringResource(R.string.b3_new_message_group)) },
-            text = {
-                Column {
-                    Text(
-                        stringResource(R.string.b3_message_groups_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = newGroupTitle,
-                        onValueChange = { newGroupTitle = it },
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.b3_group_name)) }
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newGroupTitle.isNotBlank(),
-                    onClick = {
-                        MessageGroups.create(context, newGroupTitle)
-                        creatingGroup = false
-                        metaTick++
-                    }
-                ) { Text(stringResource(R.string.b3_create)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { creatingGroup = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
+    editingGroup?.let { initial ->
+        val candidates = remember(threads, contacts) {
+            val seen = HashSet<String>()
+            val out = ArrayList<Pair<String, String>>()
+            fun offer(address: String, label: String) {
+                val norm = Phones.normalize(address)
+                if (norm.isEmpty()) return
+                val tail = Phones.tail(norm)
+                val key = if (tail.length >= 7) tail else norm
+                if (seen.add(key)) out.add(norm to label)
             }
-        )
-    }
-
-    val renaming = renamingGroup
-    if (renaming != null) {
-        AlertDialog(
-            onDismissRequest = { renamingGroup = null },
-            title = { Text(stringResource(R.string.b3_rename)) },
-            text = {
-                OutlinedTextField(
-                    value = renameGroupTitle,
-                    onValueChange = { renameGroupTitle = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.b3_group_name)) }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = renameGroupTitle.isNotBlank(),
-                    onClick = {
-                        MessageGroups.rename(context, renaming.id, renameGroupTitle)
-                        renamingGroup = null
-                        metaTick++
+            for (t in threads) {
+                offer(t.address, model.nameFor(t.address) ?: Phones.format(t.address))
+            }
+            for (c in contacts) {
+                c.primary?.let { offer(it.number, c.name) }
+            }
+            out.sortedBy { it.second.lowercase() }
+        }
+        MessageGroupEditorDialog(
+            initial = initial,
+            candidates = candidates,
+            onDismiss = { editingGroup = null },
+            onSave = { saved ->
+                val stored = MessageGroups.saveGroup(context, saved)
+                if (stored != null) {
+                    if (initial.backgroundImage.isNotBlank() &&
+                        initial.backgroundImage != stored.backgroundImage
+                    ) {
+                        GroupImages.delete(context, initial.backgroundImage)
                     }
-                ) { Text(stringResource(R.string.b3_rename)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingGroup = null }) {
-                    Text(stringResource(R.string.cancel))
+                    ActivityLogStore.record(
+                        context, ActivityLog.MESSAGE_GROUP, stored.title,
+                        subtitle = stored.addresses.size.toString() + " " +
+                            context.getString(R.string.members),
+                        route = ActivityLog.ROUTE_MESSAGES_GROUPS,
+                        arg = stored.id.toString()
+                    )
+                    if (openGroup?.id == stored.id) openGroup = stored
+                    metaTick++
                 }
+                editingGroup = null
             }
         )
     }
@@ -592,6 +624,13 @@ fun MessagesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     MessageGroups.delete(context, deleting.id)
+                    GroupImages.delete(context, deleting.backgroundImage)
+                    ActivityLogStore.record(
+                        context, ActivityLog.MESSAGE_GROUP, deleting.title,
+                        subtitle = context.getString(R.string.delete),
+                        route = ActivityLog.ROUTE_MESSAGES_GROUPS,
+                        arg = deleting.id.toString()
+                    )
                     deletingGroup = null
                     openGroup = null
                     metaTick++
@@ -604,6 +643,232 @@ fun MessagesScreen(
             }
         )
     }
+}
+
+/**
+ * Create/edit a message group in one place: name, background (colour
+ * and/or image) and members. Independent of Contact Groups — saving here
+ * only ever writes [MessageGroups]. Members are conversation addresses;
+ * candidates come from existing threads and contacts, de-duplicated.
+ */
+@Composable
+private fun MessageGroupEditorDialog(
+    initial: MessageGroup,
+    candidates: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+    onSave: (MessageGroup) -> Unit
+) {
+    val context = LocalContext.current
+    var title by remember(initial.id) { mutableStateOf(initial.title) }
+    var colour by remember(initial.id) {
+        mutableStateOf(initial.backgroundColorArgb)
+    }
+    var image by remember(initial.id) { mutableStateOf(initial.backgroundImage) }
+    var members by remember(initial.id) {
+        mutableStateOf(
+            initial.addresses.map { Phones.normalize(it) }
+                .filter { it.isNotEmpty() }.toSet()
+        )
+    }
+    var memberQuery by remember { mutableStateOf("") }
+    // Image picked during this edit; deleted again if the edit is cancelled
+    // so cancelled picks never leave orphan files behind.
+    var pickedImage by remember { mutableStateOf<String?>(null) }
+    val imageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val saved = GroupImages.save(context, uri)
+            if (saved != null) {
+                pickedImage?.let { GroupImages.delete(context, it) }
+                pickedImage = saved
+                image = saved
+            }
+        }
+    }
+    fun cancel() {
+        pickedImage?.let { GroupImages.delete(context, it) }
+        onDismiss()
+    }
+    val visibleCandidates = remember(candidates, memberQuery, members) {
+        val q = memberQuery.trim()
+        val selected = candidates.filter { (address, _) ->
+            members.any { Phones.tail(it) == Phones.tail(address) }
+        }
+        val rest = candidates.filter { candidate ->
+            candidate !in selected &&
+                (q.isBlank() ||
+                    candidate.second.contains(q, ignoreCase = true) ||
+                    candidate.first.contains(q))
+        }
+        (selected + rest).take(80)
+    }
+
+    AlertDialog(
+        onDismissRequest = { cancel() },
+        title = {
+            Text(
+                stringResource(
+                    if (initial.id == 0L) R.string.b3_new_message_group
+                    else R.string.edit_group
+                )
+            )
+        },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    stringResource(R.string.b3_message_groups_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.b3_group_name)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    stringResource(R.string.message_group_background),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ColourSwatches(selected = colour) { colour = it }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (image.isNotBlank()) {
+                        com.lephono.bisto.ui.PhotoAvatar(
+                            photoUri = image,
+                            initials = title.take(1).ifBlank { "?" },
+                            colour = if (colour != 0) Color(colour)
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            size = 44
+                        )
+                    }
+                    TextButton(onClick = {
+                        imageLauncher.launch(arrayOf("image/*"))
+                    }) {
+                        Text(
+                            stringResource(
+                                if (image.isBlank()) {
+                                    R.string.message_group_background_image
+                                } else {
+                                    R.string.call_background_change
+                                }
+                            )
+                        )
+                    }
+                    if (image.isNotBlank()) {
+                        TextButton(onClick = {
+                            pickedImage?.let {
+                                GroupImages.delete(context, it)
+                                pickedImage = null
+                            }
+                            image = ""
+                        }) { Text(stringResource(R.string.message_group_background_none)) }
+                    }
+                }
+                Text(
+                    stringResource(R.string.members) + " (" + members.size + ")",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = memberQuery,
+                    onValueChange = { memberQuery = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.search_contacts)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (visibleCandidates.isEmpty()) {
+                    Text(
+                        stringResource(R.string.contact_picker_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                visibleCandidates.forEach { (address, label) ->
+                    val inside = members.any {
+                        Phones.tail(it) == Phones.tail(address)
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                members = if (inside) {
+                                    members.filter {
+                                        Phones.tail(it) != Phones.tail(address)
+                                    }.toSet()
+                                } else {
+                                    members + address
+                                }
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                Phones.format(address),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = inside,
+                            onCheckedChange = { checked ->
+                                members = if (checked) {
+                                    members + address
+                                } else {
+                                    members.filter {
+                                        Phones.tail(it) != Phones.tail(address)
+                                    }.toSet()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = title.isNotBlank(),
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            title = title.trim(),
+                            addresses = members,
+                            backgroundColorArgb = colour,
+                            backgroundImage = image
+                        )
+                    )
+                }
+            ) {
+                Text(
+                    stringResource(
+                        if (initial.id == 0L) R.string.b3_create else R.string.save
+                    )
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { cancel() }) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
 }
 
 /** Start of today / this week (Monday) / this month, or 0 for "any time". */
@@ -805,7 +1070,10 @@ private fun readableOn(bg: Color): Color {
 }
 
 @Composable
-private fun SearchHitRow(message: SmsMessage, name: String?, onClick: () -> Unit) {
+private fun SearchHitRow(
+    message: SmsMessage, name: String?, blocked: Boolean = false,
+    onClick: () -> Unit
+) {
     val display = name ?: Phones.format(message.address)
     Column(
         modifier = Modifier
@@ -818,9 +1086,13 @@ private fun SearchHitRow(message: SmsMessage, name: String?, onClick: () -> Unit
                 display,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                overflow = TextOverflow.Ellipsis
             )
+            if (blocked) {
+                Spacer(Modifier.size(8.dp))
+                BlockedLabel()
+            }
+            Spacer(Modifier.weight(1f))
             Text(
                 localizeDigits(
                     Format.dayLabel(message.date) + " " + Format.time(message.date),
@@ -840,20 +1112,28 @@ private fun SearchHitRow(message: SmsMessage, name: String?, onClick: () -> Unit
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MsgFolderCard(
     title: String,
     count: Int,
     image: String?,
-    onClick: () -> Unit
+    backgroundColorArgb: Int = 0,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
 ) {
+    val background = if (backgroundColorArgb != 0) {
+        Color(backgroundColorArgb)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     androidx.compose.material3.Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(18.dp),
         colors = androidx.compose.material3.CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = background
         )
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -899,6 +1179,7 @@ private fun MsgFolderCard(
 private fun ThreadRow(
     thread: SmsThread,
     name: String?,
+    blocked: Boolean = false,
     meta: ConversationMeta.Meta = ConversationMeta.Meta(),
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
@@ -930,7 +1211,16 @@ private fun ThreadRow(
         }
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(display, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    display, style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (blocked) {
+                    Spacer(Modifier.size(8.dp))
+                    BlockedLabel()
+                }
+            }
             Text(
                 thread.snippet,
                 style = MaterialTheme.typography.bodySmall,
@@ -1022,7 +1312,16 @@ fun ThreadScreen(
                 Spacer(Modifier.size(8.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    if (com.lephono.bisto.data.BlocklistRepo.matches(
+                            address, model.blocked.collectAsState().value
+                        )
+                    ) {
+                        Spacer(Modifier.size(8.dp))
+                        BlockedLabel()
+                    }
+                }
                 Text(
                     text = if (model.smsRoleHeld.collectAsState().value) {
                         stringResource(R.string.sms_role_held)
@@ -1131,6 +1430,13 @@ fun ThreadScreen(
                             status = if (ok) null else context.getString(R.string.send_failed)
                             if (ok) {
                                 draft = ""
+                                ActivityLogStore.record(
+                                    context, ActivityLog.MESSAGE, title,
+                                    subtitle = text.take(80),
+                                    route = ActivityLog.ROUTE_THREAD,
+                                    arg = threadId.toString(), number = address,
+                                    threadId = threadId
+                                )
                                 scope.launch { messages = model.messages(threadId) }
                             }
                         }

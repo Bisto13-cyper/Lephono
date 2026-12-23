@@ -59,12 +59,15 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.Relations
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ContactMeta
 import com.lephono.bisto.platform.Dialer
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import com.lephono.bisto.ui.lephonoActionIcon
 
 /** Localised wording for a relation kind (custom keeps the user's label). */
@@ -90,6 +93,16 @@ fun relationKindLabel(kind: String, label: String = ""): String =
     }
 
 private const val MAX_NODES = 80
+
+/** One curved edge's screen geometry, shared by canvas and labels. */
+private data class GraphEdgeGeom(
+    val edge: Relations.Edge,
+    val start: Offset,
+    val control: Offset,
+    val end: Offset,
+    val mid: Offset,
+    val angle: Float
+)
 
 /**
  * Batch 4 (spec §6): interactive directed relationship graph. Nodes are the
@@ -153,6 +166,7 @@ fun RelationshipGraphScreen(
     val positions = remember { mutableStateMapOf<String, Relations.Point>() }
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var fittedFor by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(nodeKeys, shownEdges) {
         val missing = nodeKeys.filter { it !in positions }
         if (missing.isNotEmpty()) {
@@ -179,27 +193,6 @@ fun RelationshipGraphScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.rg_title),
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    stringResource(R.string.rg_arrow_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Button(onClick = { creatingFrom = null; creating = true }) {
-                Icon(lephonoActionIcon("add"), contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.rg_add_relation))
-            }
-        }
         if (involved.size > MAX_NODES) {
             Text(
                 stringResource(R.string.rg_capped, MAX_NODES, involved.size),
@@ -256,7 +249,7 @@ fun RelationshipGraphScreen(
         if (nodeKeys.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    stringResource(R.string.rg_empty),
+                    stringResource(R.string.graph_empty_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -268,8 +261,13 @@ fun RelationshipGraphScreen(
                 val density = LocalDensity.current
                 val widthPx = with(density) { maxWidth.toPx() }
                 val heightPx = with(density) { maxHeight.toPx() }
+                val widthDp = maxWidth.value
+                val heightDp = maxHeight.value
                 val centre = Offset(widthPx / 2f, heightPx / 2f)
                 val unitPx = with(density) { 1.dp.toPx() }
+                val lod = Relations.lodFor(scale, nodeKeys.size)
+                val nodeDp = Relations.nodeSizeDp(scale)
+                val nodeR = nodeDp / 2f * unitPx
 
                 fun screenPos(key: String): Offset? {
                     val p = positions[key] ?: return null
@@ -277,10 +275,52 @@ fun RelationshipGraphScreen(
                         p.x * scale * unitPx, p.y * scale * unitPx
                     )
                 }
+                fun inViewport(pos: Offset, margin: Float = 110f): Boolean {
+                    val m = margin * unitPx
+                    return pos.x in -m..(widthPx + m) &&
+                        pos.y in -m..(heightPx + m)
+                }
+                fun clampPan(candidate: Offset): Offset {
+                    // Never lose the graph entirely off-screen.
+                    val limitX = widthPx * 0.9f
+                    val limitY = heightPx * 0.9f
+                    return Offset(
+                        candidate.x.coerceIn(-limitX, limitX),
+                        candidate.y.coerceIn(-limitY, limitY)
+                    )
+                }
+                fun fitToView() {
+                    val view = Relations.fitViewport(
+                        positions.values.toList(), widthDp, heightDp
+                    )
+                    scale = view.scale
+                    pan = Offset(view.panX * unitPx, view.panY * unitPx)
+                }
+                fun zoomAbout(factor: Float, anchor: Offset) {
+                    val old = scale
+                    val next = (old * factor).coerceIn(0.2f, 3.5f)
+                    if (next == old) return
+                    // Keep the graph point under the anchor fixed.
+                    val ratio = next / old
+                    pan = clampPan(
+                        anchor - centre - (anchor - centre - pan) * ratio
+                    )
+                    scale = next
+                }
 
-                // Centre on search-focus only (not on every drag of the
-                // focused node). A just-added node gets its position from
-                // the layout effect, so wait briefly for it to appear.
+                // First layout for a new node set fits the whole graph in
+                // view instead of opening zoomed into its centre.
+                LaunchedEffect(nodeSet, positions.size, widthDp, heightDp) {
+                    if (positions.isNotEmpty() &&
+                        positions.keys.containsAll(nodeSet) &&
+                        fittedFor != nodeSet
+                    ) {
+                        fittedFor = nodeSet
+                        fitToView()
+                    }
+                }
+
+                // Centre on search-focus only (not on every drag).
                 LaunchedEffect(focusTick) {
                     if (focusTick == 0) return@LaunchedEffect
                     val key = focusedKey ?: return@LaunchedEffect
@@ -293,106 +333,182 @@ fun RelationshipGraphScreen(
                     }
                     val point = p ?: return@LaunchedEffect
                     if (scale < 1f) scale = 1f
-                    pan = Offset(
-                        -point.x * scale * unitPx, -point.y * scale * unitPx
+                    pan = clampPan(
+                        Offset(
+                            -point.x * scale * unitPx,
+                            -point.y * scale * unitPx
+                        )
                     )
                 }
 
                 val arrowColour = MaterialTheme.colorScheme.primary
                 val labelColour = MaterialTheme.colorScheme.onSurfaceVariant
+                val pairKeys = shownEdges.map { it.fromKey to it.toKey }.toSet()
+
+                // Edge geometry shared by the canvas and the labels:
+                // reciprocal pairs bow apart as quadratic curves so both
+                // arrows and both labels stay readable; long edges bow
+                // slightly too instead of crossing node labels dead-on.
+                val geoms = shownEdges.mapNotNull { edge ->
+                    val a = screenPos(edge.fromKey) ?: return@mapNotNull null
+                    val b = screenPos(edge.toKey) ?: return@mapNotNull null
+                    if (!inViewport(a, 220f) && !inViewport(b, 220f)) {
+                        return@mapNotNull null
+                    }
+                    val angle = atan2(b.y - a.y, b.x - a.x)
+                    val dist = sqrt(
+                        (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)
+                    )
+                    val reciprocal = (edge.toKey to edge.fromKey) in pairKeys
+                    val bow = when {
+                        reciprocal -> (dist * 0.16f)
+                            .coerceIn(18f * unitPx, 64f * unitPx)
+                        dist > 340f * unitPx -> dist * 0.06f
+                        else -> 0f
+                    }
+                    val perp = Offset(-sin(angle), cos(angle))
+                    val dir = Offset(cos(angle), sin(angle))
+                    val start = a + dir * (nodeR + 3f * unitPx)
+                    val end = b - dir * (nodeR + 5f * unitPx)
+                    val control = (start + end) / 2f + perp * bow * 2f
+                    val mid = (start + control * 2f + end) / 4f
+                    GraphEdgeGeom(edge, start, control, end, mid, angle)
+                }
+
                 Box(
-                    Modifier.fillMaxSize().pointerInput(Unit) {
-                        detectTransformGestures { _, panChange, zoomChange, _ ->
-                            scale = (scale * zoomChange).coerceIn(0.25f, 3f)
-                            pan += panChange
+                    Modifier.fillMaxSize().pointerInput(widthPx, heightPx) {
+                        detectTransformGestures { centroid, panChange, zoomChange, _ ->
+                            if (zoomChange != 1f) {
+                                zoomAbout(zoomChange, centroid)
+                            }
+                            pan = clampPan(pan + panChange)
                         }
                     }
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
-                        val pairKeys = shownEdges
-                            .map { it.fromKey to it.toKey }.toSet()
-                        for (edge in shownEdges) {
-                            val a = screenPos(edge.fromKey) ?: continue
-                            val b = screenPos(edge.toKey) ?: continue
-                            val angle = atan2(b.y - a.y, b.x - a.x)
-                            // Reciprocal pairs bow apart so both arrows and
-                            // both labels stay readable.
-                            val bow = if ((edge.toKey to edge.fromKey) in pairKeys) {
-                                16f * unitPx * scale
-                            } else 0f
-                            val perp = Offset(-sin(angle), cos(angle)) * bow
-                            val nodeR = 30f * unitPx
-                            val start = a + Offset(cos(angle), sin(angle)) * nodeR + perp
-                            val end = b - Offset(cos(angle), sin(angle)) * nodeR + perp
-                            drawLine(arrowColour, start, end, strokeWidth = 2f * unitPx)
-                            val head = 9f * unitPx
-                            val left = end + Offset(
-                                cos(angle + 2.75f), sin(angle + 2.75f)
-                            ) * head
-                            val right = end + Offset(
-                                cos(angle - 2.75f), sin(angle - 2.75f)
-                            ) * head
+                        val stroke = (1.6f + scale * 0.7f)
+                            .coerceIn(1.4f, 3.4f) * unitPx
+                        for (geom in geoms) {
+                            val focusedEdge = geom.edge.fromKey == focusedKey ||
+                                geom.edge.toKey == focusedKey
+                            val colour = if (focusedEdge) {
+                                arrowColour
+                            } else {
+                                arrowColour.copy(alpha = 0.55f)
+                            }
                             drawPath(
                                 Path().apply {
-                                    moveTo(end.x, end.y)
-                                    lineTo(left.x, left.y)
-                                    lineTo(right.x, right.y)
-                                    close()
+                                    moveTo(geom.start.x, geom.start.y)
+                                    quadraticBezierTo(
+                                        geom.control.x, geom.control.y,
+                                        geom.end.x, geom.end.y
+                                    )
                                 },
-                                arrowColour
+                                colour,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = if (focusedEdge) stroke * 1.5f else stroke,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                )
                             )
+                            if (lod != Relations.Lod.OVERVIEW || focusedEdge) {
+                                // Arrowhead along the curve's end tangent.
+                                val tangent = atan2(
+                                    geom.end.y - geom.control.y,
+                                    geom.end.x - geom.control.x
+                                )
+                                val head = (7f + scale * 2.5f)
+                                    .coerceIn(7f, 13f) * unitPx
+                                val left = geom.end + Offset(
+                                    cos(tangent + 2.75f), sin(tangent + 2.75f)
+                                ) * head
+                                val right = geom.end + Offset(
+                                    cos(tangent - 2.75f), sin(tangent - 2.75f)
+                                ) * head
+                                drawPath(
+                                    Path().apply {
+                                        moveTo(geom.end.x, geom.end.y)
+                                        lineTo(left.x, left.y)
+                                        lineTo(right.x, right.y)
+                                        close()
+                                    },
+                                    colour
+                                )
+                            }
                         }
                     }
-                    // Tappable arrow labels at each arrow's midpoint.
-                    val pairKeys = shownEdges.map { it.fromKey to it.toKey }.toSet()
-                    for (edge in shownEdges) {
-                        val a = screenPos(edge.fromKey) ?: continue
-                        val b = screenPos(edge.toKey) ?: continue
-                        val angle = atan2(b.y - a.y, b.x - a.x)
-                        val bow = if ((edge.toKey to edge.fromKey) in pairKeys) {
-                            16f * unitPx * scale
-                        } else 0f
-                        val mid = (a + b) / 2f +
-                            Offset(-sin(angle), cos(angle)) * bow
+                    // Edge labels: hidden in overview (except the focused
+                    // node's), de-overlapped, viewport-culled, still tappable.
+                    val labelGeoms = geoms.filter { geom ->
+                        val focusedEdge = geom.edge.fromKey == focusedKey ||
+                            geom.edge.toKey == focusedKey
+                        inViewport(geom.mid, 60f) &&
+                            (lod != Relations.Lod.OVERVIEW || focusedEdge)
+                    }
+                    val labelCentres = remember(labelGeoms, scale, pan) {
+                        Relations.placeLabels(
+                            labelGeoms.map {
+                                Relations.Point(
+                                    it.mid.x / unitPx, it.mid.y / unitPx
+                                ) to it.angle
+                            }
+                        )
+                    }
+                    labelGeoms.forEachIndexed { index, geom ->
+                        val centreDp = labelCentres.getOrNull(index)
+                            ?: return@forEachIndexed
+                        val labelX = centreDp.x * unitPx
+                        val labelY = centreDp.y * unitPx
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.94f),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .offset {
                                     IntOffset(
-                                        (mid.x - 34f * unitPx).roundToInt(),
-                                        (mid.y - 12f * unitPx).roundToInt()
+                                        (labelX - 38f * unitPx).roundToInt(),
+                                        (labelY - 12f * unitPx).roundToInt()
                                     )
                                 }
-                                .clickable { editing = edge }
+                                .width(76.dp)
+                                .clickable { editing = geom.edge }
                         ) {
                             Text(
-                                relationKindLabel(edge.kind, edge.label),
+                                relationKindLabel(geom.edge.kind, geom.edge.label),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = labelColour,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(
                                     horizontal = 6.dp, vertical = 2.dp
                                 )
                             )
                         }
                     }
-                    // Nodes: drag to move, tap for info/actions.
+                    // Nodes: drag to move, tap for info/actions. Names are
+                    // LOD-gated so an overview stays a clean map.
                     for (key in nodeKeys) {
                         val contact = byKey[key] ?: continue
                         val pos = screenPos(key) ?: continue
                         val focused = key == focusedKey
+                        if (!inViewport(pos) && !focused) continue
+                        val showName = when (lod) {
+                            Relations.Lod.OVERVIEW -> focused
+                            Relations.Lod.NORMAL ->
+                                focused || (degree[key] ?: 0) >= 2 ||
+                                    nodeKeys.size <= 18
+                            Relations.Lod.DETAIL -> true
+                        }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .offset {
                                     IntOffset(
-                                        (pos.x - 42f * unitPx).roundToInt(),
-                                        (pos.y - 34f * unitPx).roundToInt()
+                                        (pos.x - 48f * unitPx).roundToInt(),
+                                        (pos.y - nodeR).roundToInt()
                                     )
                                 }
-                                .width(84.dp)
+                                .width(96.dp)
                                 .pointerInput(key, scale) {
                                     detectDragGestures { change, drag ->
                                         change.consume()
@@ -410,36 +526,41 @@ fun RelationshipGraphScreen(
                                 }
                         ) {
                             Box(
-                                Modifier.size(56.dp).clip(CircleShape)
-                                    .background(
-                                        colourFor(contact, styles)
-                                    ),
+                                Modifier.size(nodeDp.dp).clip(CircleShape)
+                                    .background(colourFor(contact, styles)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     contact.initials,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = if (nodeDp < 44f) {
+                                        MaterialTheme.typography.labelLarge
+                                    } else {
+                                        MaterialTheme.typography.titleMedium
+                                    },
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                             }
-                            Surface(
-                                color = if (focused) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    contact.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(
-                                        horizontal = 4.dp, vertical = 1.dp
+                            if (showName) {
+                                Surface(
+                                    color = if (focused) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                            .copy(alpha = 0.92f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        contact.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(
+                                            horizontal = 4.dp, vertical = 1.dp
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -458,22 +579,23 @@ fun RelationshipGraphScreen(
                             positions.putAll(
                                 Relations.forceLayout(nodeKeys, shownEdges)
                             )
+                            fitToView()
                         },
                         label = { Text(stringResource(R.string.rg_auto_layout)) }
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { scale = (scale * 1.25f).coerceAtMost(3f) },
+                        onClick = { zoomAbout(1.3f, centre) },
                         label = { Text(stringResource(R.string.rg_zoom_in)) }
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { scale = (scale / 1.25f).coerceAtLeast(0.25f) },
+                        onClick = { zoomAbout(1f / 1.3f, centre) },
                         label = { Text(stringResource(R.string.rg_zoom_out)) }
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { scale = 1f; pan = Offset.Zero; focusedKey = null },
+                        onClick = { focusedKey = null; fitToView() },
                         label = { Text(stringResource(R.string.rg_reset_view)) }
                     )
                 }
@@ -609,7 +731,16 @@ fun RelationshipGraphScreen(
                         from.name
                     )
                 )
-                if (ok) creating = false
+                if (ok) {
+                    creating = false
+                    ActivityLogStore.record(
+                        context, ActivityLog.RELATIONSHIP,
+                        from.name + " \u2192 " + to.name,
+                        route = ActivityLog.ROUTE_CONTACT,
+                        arg = from.lookupKey, contactId = from.id,
+                        number = from.primary?.number ?: ""
+                    )
+                }
             },
             onDelete = null
         )
@@ -638,7 +769,16 @@ fun RelationshipGraphScreen(
                             newFrom.name
                         )
                     )
-                    if (ok) editing = null
+                    if (ok) {
+                        editing = null
+                        ActivityLogStore.record(
+                            context, ActivityLog.RELATIONSHIP,
+                            newFrom.name + " \u2192 " + newTo.name,
+                            route = ActivityLog.ROUTE_CONTACT,
+                            arg = newFrom.lookupKey, contactId = newFrom.id,
+                            number = newFrom.primary?.number ?: ""
+                        )
+                    }
                 },
                 onDelete = {
                     if (report(ContactMeta.removeRelation(context, edge))) {

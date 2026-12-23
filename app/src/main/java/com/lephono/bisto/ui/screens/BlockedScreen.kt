@@ -38,6 +38,7 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.data.BlocklistRepo
 import com.lephono.bisto.data.Db
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
@@ -49,9 +50,10 @@ import com.lephono.bisto.ui.lephonoActionIcon
 /**
  * Blocked-numbers management: manual entry (number or SMS sender ID), the full
  * list with unblock per row, and unblock-all. One list drives call screening,
- * SMS dropping, Recent hiding and dial refusal (see BlocklistRepo).
+ * SMS dropping and dial refusal (see BlocklistRepo). Blocked numbers stay
+ * visible elsewhere with a rectangular Blocked label beside them.
  *
- * Wired from Recent (onOpenBlocked) and embedded in Settings.
+ * Shown as the Blocked tab in Contacts and embedded in Settings.
  */
 @Composable
 fun BlockedScreen(model: AppModel, onBack: () -> Unit) {
@@ -178,12 +180,16 @@ fun BlockedSection(model: AppModel, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = name ?: localizeDigits(
-                            Phones.format(entry.number), arabicDigits
-                        ),
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = name ?: localizeDigits(
+                                Phones.format(entry.number), arabicDigits
+                            ),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        BlockedLabel()
+                    }
                     val detail = buildString {
                         if (name != null) {
                             append(localizeDigits(Phones.format(entry.number), arabicDigits))

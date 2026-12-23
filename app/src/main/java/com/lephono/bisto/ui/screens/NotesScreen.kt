@@ -29,6 +29,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,8 +41,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.Contact
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.NotesStore
+import com.lephono.bisto.ui.ContactPickerDialog
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.lephonoActionIcon
 
@@ -50,12 +57,26 @@ import com.lephono.bisto.ui.lephonoActionIcon
  * this store is [NotesStore] only.
  */
 @Composable
-fun NotesScreen() {
+fun NotesScreen(
+    model: AppModel? = null,
+    openNoteId: String? = null,
+    onOpenNoteConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
+    val contacts = model?.contacts?.collectAsState()?.value ?: emptyList()
     var notes by remember { mutableStateOf(NotesStore.all(context)) }
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<NotesStore.Note?>(null) }
     var deleting by remember { mutableStateOf<NotesStore.Note?>(null) }
+    // Add flow: pick the contact first, then write the associated note.
+    var pickingContact by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openNoteId) {
+        val id = openNoteId ?: return@LaunchedEffect
+        notes = NotesStore.all(context)
+        editing = notes.firstOrNull { it.id == id }
+        onOpenNoteConsumed()
+    }
 
     val visible = remember(notes, query) { NotesStore.filter(notes, query) }
 
@@ -123,7 +144,7 @@ fun NotesScreen() {
             }
         }
         FloatingActionButton(
-            onClick = { editing = NotesStore.newNote() },
+            onClick = { pickingContact = true },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
@@ -135,12 +156,42 @@ fun NotesScreen() {
         }
     }
 
+    if (pickingContact) {
+        ContactPickerDialog(
+            contacts = contacts,
+            title = stringResource(R.string.notes_choose_contact),
+            allowNone = true,
+            noneLabel = stringResource(R.string.notes_no_contact),
+            onPick = { contact ->
+                pickingContact = false
+                val fresh = NotesStore.newNote()
+                editing = if (contact == null) {
+                    fresh
+                } else {
+                    NotesStore.associated(
+                        fresh, contact.lookupKey, contact.name,
+                        contact.primary?.number ?: ""
+                    )
+                }
+            },
+            onDismiss = { pickingContact = false }
+        )
+    }
+
     editing?.let { note ->
         NoteEditorDialog(
             note = note,
+            contacts = contacts,
             onDismiss = { editing = null },
             onSave = { saved ->
                 notes = NotesStore.upsert(context, saved)
+                ActivityLogStore.record(
+                    context, ActivityLog.NOTE,
+                    saved.title.ifBlank { saved.body.take(60) },
+                    subtitle = saved.contactName,
+                    route = ActivityLog.ROUTE_NOTE, arg = saved.id,
+                    number = saved.number
+                )
                 editing = null
             },
             onDelete = {
@@ -158,6 +209,13 @@ fun NotesScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     notes = NotesStore.delete(context, note.id)
+                    ActivityLogStore.record(
+                        context, ActivityLog.NOTE,
+                        note.title.ifBlank { note.body.take(60) },
+                        subtitle = context.getString(R.string.delete),
+                        route = ActivityLog.ROUTE_NOTE, arg = note.id,
+                        number = note.number
+                    )
                     deleting = null
                 }) { Text(stringResource(R.string.delete)) }
             },
@@ -235,7 +293,8 @@ internal fun NoteEditorDialog(
     note: NotesStore.Note,
     onDismiss: () -> Unit,
     onSave: (NotesStore.Note) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    contacts: List<Contact> = emptyList()
 ) {
     val context = LocalContext.current
     val isNew = note.title.isBlank() && note.body.isBlank() &&
@@ -243,8 +302,12 @@ internal fun NoteEditorDialog(
     var title by remember(note.id) { mutableStateOf(note.title) }
     var body by remember(note.id) { mutableStateOf(note.body) }
     var pinned by remember(note.id) { mutableStateOf(note.pinned) }
+    var contactLookupKey by remember(note.id) {
+        mutableStateOf(note.contactLookupKey)
+    }
     var contactName by remember(note.id) { mutableStateOf(note.contactName) }
     var number by remember(note.id) { mutableStateOf(note.number) }
+    var picking by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -277,20 +340,51 @@ internal fun NoteEditorDialog(
                         .heightIn(min = 120.dp),
                     label = { Text(stringResource(R.string.notes_body_hint)) }
                 )
-                OutlinedTextField(
-                    value = contactName,
-                    onValueChange = { contactName = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.notes_linked_name_hint)) },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = number,
-                    onValueChange = { number = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.notes_linked_number_hint)) },
-                    singleLine = true
-                )
+                // Contact association is a reference picked from Contacts,
+                // not free text, so it can never drift or duplicate.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.notes_linked_contact),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            listOf(contactName, number)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" \u00b7 ")
+                                .ifBlank {
+                                    stringResource(R.string.notes_no_contact)
+                                },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    TextButton(onClick = { picking = true }) {
+                        Text(
+                            stringResource(
+                                if (contactLookupKey.isBlank() &&
+                                    contactName.isBlank()
+                                ) {
+                                    R.string.notes_choose_contact
+                                } else {
+                                    R.string.notes_change_contact
+                                }
+                            )
+                        )
+                    }
+                    if (contactLookupKey.isNotBlank() ||
+                        contactName.isNotBlank() || number.isNotBlank()
+                    ) {
+                        TextButton(onClick = {
+                            contactLookupKey = ""
+                            contactName = ""
+                            number = ""
+                        }) { Text(stringResource(R.string.notes_unlink_contact)) }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -349,13 +443,14 @@ internal fun NoteEditorDialog(
                 enabled = title.isNotBlank() || body.isNotBlank(),
                 onClick = {
                     onSave(
-                        note.copy(
-                            title = title.trim(),
-                            body = body.trim(),
-                            pinned = pinned,
-                            contactName = contactName.trim(),
-                            number = number.trim(),
-                            updatedAt = System.currentTimeMillis()
+                        NotesStore.associated(
+                            note.copy(
+                                title = title.trim(),
+                                body = body.trim(),
+                                pinned = pinned,
+                                updatedAt = System.currentTimeMillis()
+                            ),
+                            contactLookupKey, contactName, number
                         )
                     )
                 }
@@ -367,4 +462,19 @@ internal fun NoteEditorDialog(
             }
         }
     )
+    if (picking) {
+        ContactPickerDialog(
+            contacts = contacts,
+            title = stringResource(R.string.notes_choose_contact),
+            allowNone = true,
+            noneLabel = stringResource(R.string.notes_no_contact),
+            onPick = { contact ->
+                picking = false
+                contactLookupKey = contact?.lookupKey ?: ""
+                contactName = contact?.name ?: ""
+                number = contact?.primary?.number ?: ""
+            },
+            onDismiss = { picking = false }
+        )
+    }
 }

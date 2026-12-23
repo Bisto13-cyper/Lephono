@@ -54,6 +54,7 @@ import com.lephono.bisto.data.RecentActivityLog
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.LinkifiedText
@@ -265,11 +266,19 @@ fun CallDetailsScreen(
                 overflow = TextOverflow.Ellipsis
             )
             if (knownContact) {
-                Text(
-                    localizeDigits(Phones.format(call.number), arabic),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        localizeDigits(Phones.format(call.number), arabic),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (isBlocked) {
+                        Spacer(Modifier.size(8.dp))
+                        BlockedLabel()
+                    }
+                }
+            } else if (isBlocked) {
+                BlockedLabel()
             } else {
                 Text(
                     stringResource(R.string.call_unknown),

@@ -74,6 +74,13 @@ import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.ui.BirthdayField
+import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.FieldTagChips
+import com.lephono.bisto.ui.FieldTagSelector
+import com.lephono.bisto.ui.birthdayLabel
+import com.lephono.bisto.ui.retargetFieldAttachments
+import com.lephono.bisto.ui.stagedTag
+import com.lephono.bisto.ui.toggleFieldAttachment
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.ContactQrDialog
 import com.lephono.bisto.ui.DiscardChangesDialog
@@ -148,7 +155,7 @@ private data class EditorSnapshot(
     val ringtoneUri: String?,
     val ringtoneTitle: String?,
     val tagIds: Set<String>,
-    val fieldTagValues: Map<String, String>,
+    val fieldAttachments: List<ContactTags.FieldTag>,
     val myGroupIds: Set<Long>,
     val stagedNewGroups: List<String>,
     val systemGroupIds: Set<Long>,
@@ -254,13 +261,19 @@ private fun ContactDetailContent(
     var selectedTagIds by remember(lookupKey) {
         mutableStateOf(ContactTags.idsFor(context, lookupKey))
     }
-    // Batch 10: phone/email tags pinned to one number/address.
-    var fieldTagValues by remember(lookupKey) {
+    // 1.9.14: tags attached to individual numbers/addresses. Legacy
+    // contact-level phone/email tags migrate onto the first field here.
+    var fieldAttachments by remember(lookupKey) {
         mutableStateOf(
-            ContactTags.fieldTagsFor(context, lookupKey)
-                .associate { it.tagId to it.value }
+            ContactTags.migrateLegacyFieldTags(
+                context, lookupKey,
+                contact.numbers.map { it.number },
+                contact.emails.map { it.address }
+            )
         )
     }
+    // View Mode is the default; the pencil opens the existing Edit Mode.
+    var editMode by remember(lookupKey) { mutableStateOf(false) }
     var myGroupIds by remember(lookupKey) { mutableStateOf<Set<Long>>(emptySet()) }
     var stagedNewGroups by remember(lookupKey) {
         mutableStateOf<List<String>>(emptyList())
@@ -334,7 +347,7 @@ private fun ContactDetailContent(
         ringtoneUri = ringtoneUri,
         ringtoneTitle = ringtoneTitle,
         tagIds = selectedTagIds,
-        fieldTagValues = fieldTagValues,
+        fieldAttachments = fieldAttachments,
         myGroupIds = myGroupIds,
         stagedNewGroups = stagedNewGroups,
         systemGroupIds = systemGroupIds,
@@ -592,21 +605,26 @@ private fun ContactDetailContent(
                     PhotoLoader.invalidate(contact.photoUri)
                 }
                 val tagIdMap = ContactTags.resolveStagedMapped(
-                    context, lookupKey, selectedTagIds
+                    context, lookupKey,
+                    selectedTagIds + fieldAttachments.map { it.tagId }
                 )
-                resolvedTagIds = tagIdMap.values.toSet()
+                val resolvedAttachments = fieldAttachments.mapNotNull { a ->
+                    tagIdMap[a.tagId]?.let { resolved ->
+                        ContactTags.FieldTag(resolved, a.kind, a.value)
+                    }
+                }
+                resolvedTagIds = tagIdMap.values.toSet() +
+                    resolvedAttachments.map { it.tagId }
                 ContactTags.setFor(context, lookupKey, resolvedTagIds)
                 ContactTags.setFieldTags(
+                    context, lookupKey, resolvedAttachments
+                )
+                // Legacy rule: a phone/email tag with no field chosen
+                // lands on the first number/address instead of vanishing.
+                ContactTags.migrateLegacyFieldTags(
                     context, lookupKey,
-                    fieldTagValues.entries.mapNotNull { (tagId, value) ->
-                        val resolved = tagIdMap[tagId] ?: return@mapNotNull null
-                        val tag = ContactTags.allForContact(context, lookupKey)
-                            .firstOrNull { it.id == resolved }
-                            ?: return@mapNotNull null
-                        val kind = com.lephono.bisto.core.TagDefs
-                            .fieldKind(tag.category) ?: return@mapNotNull null
-                        ContactTags.FieldTag(resolved, kind, value)
-                    }
+                    phoneRows.map { it.number },
+                    emailRows.map { it.address }
                 )
                 if (staged.systemGroupIds != base.systemGroupIds) {
                     if (!ContactsWriter.setSystemGroups(
@@ -700,8 +718,7 @@ private fun ContactDetailContent(
             localBirthday = newLocalBirthday
             selectedTagIds = resolvedTagIds
             allTags = ContactTags.allForContact(context, lookupKey)
-            fieldTagValues = ContactTags.fieldTagsFor(context, lookupKey)
-                .associate { it.tagId to it.value }
+            fieldAttachments = ContactTags.fieldTagsFor(context, lookupKey)
             myGroupIds = finalMyGroupIds
             stagedNewGroups = emptyList()
             groupsTouched = true
@@ -722,6 +739,7 @@ private fun ContactDetailContent(
             } else {
                 baseline = snapshot()
                 savedFlash = true
+                editMode = false
                 android.widget.Toast.makeText(
                     context,
                     if (photoLocal) R.string.c19_photo_saved_local
@@ -741,6 +759,37 @@ private fun ContactDetailContent(
     }
     val primaryNumber = phoneRows.firstOrNull { it.number.isNotBlank() }?.number
     val selectedTags = allTags.filter { it.id in selectedTagIds }
+    // Header chips are contact-level tags; phone/email tags attached to a
+    // field show beside that field instead. A legacy phone/email tag with
+    // no field to attach to still shows here (legacy read).
+    val headerTags = selectedTags.filter { tag ->
+        !com.lephono.bisto.core.TagDefs.isFieldCategory(tag.category) ||
+            fieldAttachments.none { it.tagId == tag.id }
+    }
+
+    /** Tags to show beside one field, legacy first-field tags included. */
+    fun tagsBeside(kind: String, value: String, firstFilled: Boolean):
+        List<ContactTags.Tag> {
+        val attached = fieldAttachments.filter {
+            it.kind == kind &&
+                com.lephono.bisto.core.TagDefs.fieldMatches(kind, it.value, value)
+        }.map { it.tagId }.toSet()
+        val legacy = if (firstFilled) {
+            selectedTags.filter { tag ->
+                com.lephono.bisto.core.TagDefs.fieldKind(tag.category) == kind &&
+                    fieldAttachments.none { it.tagId == tag.id }
+            }.map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
+        return allTags.filter { it.id in attached || it.id in legacy }
+    }
+
+    fun isBlockedNumber(number: String): Boolean =
+        com.lephono.bisto.data.BlocklistRepo.matches(number, blockedNow)
+
+    // Back from a clean Edit Mode returns to View Mode.
+    BackHandler(enabled = editMode && !dirty && !saving) { editMode = false }
 
     Column(
         Modifier
@@ -754,7 +803,10 @@ private fun ContactDetailContent(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { requestExit(onBack) }) {
+            IconButton(onClick = {
+                if (editMode && !dirty) editMode = false
+                else requestExit(onBack)
+            }) {
                 Icon(
                     lephonoActionIcon("back"),
                     contentDescription = stringResource(R.string.back)
@@ -773,11 +825,23 @@ private fun ContactDetailContent(
                     )
                 }
             }
-            TextButton(enabled = canSave, onClick = { save() }) {
-                Text(
-                    if (saving) stringResource(R.string.saving)
-                    else stringResource(R.string.save)
-                )
+            if (editMode) {
+                TextButton(enabled = canSave, onClick = { save() }) {
+                    Text(
+                        if (saving) stringResource(R.string.saving)
+                        else stringResource(R.string.save)
+                    )
+                }
+            } else {
+                // Pencil: View Mode -> Edit Mode (all fields).
+                IconButton(onClick = { editMode = true }) {
+                    Icon(
+                        lephonoActionIcon("edit"),
+                        contentDescription = stringResource(
+                            R.string.v1914_edit_contact
+                        )
+                    )
+                }
             }
         }
 
@@ -791,7 +855,7 @@ private fun ContactDetailContent(
                 Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(Modifier.clickable {
+                Box(Modifier.clickable(enabled = editMode) {
                     photoLauncher.launch(arrayOf("image/*"))
                 }) {
                     PhotoAvatar(
@@ -803,7 +867,7 @@ private fun ContactDetailContent(
                         size = 116
                     )
                 }
-                Row {
+                if (editMode) Row {
                     TextButton(onClick = {
                         photoLauncher.launch(arrayOf("image/*"))
                     }) {
@@ -830,16 +894,22 @@ private fun ContactDetailContent(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
-                primaryNumber?.let {
-                    Text(
-                        localizeDigits(Phones.format(it), arabicDigits),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                primaryNumber?.let { number ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            localizeDigits(Phones.format(number), arabicDigits),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isBlockedNumber(number)) {
+                            Spacer(Modifier.size(8.dp))
+                            BlockedLabel()
+                        }
+                    }
                 }
-                if (selectedTags.isNotEmpty()) {
+                if (headerTags.isNotEmpty()) {
                     Spacer(Modifier.size(10.dp))
-                    TagChips(selectedTags, fieldTagValues)
+                    TagChips(headerTags)
                 }
             }
         }
@@ -864,13 +934,8 @@ private fun ContactDetailContent(
             }
             QuickAction(
                 icon = lephonoActionIcon("edit"),
-                label = stringResource(R.string.rename_contact)
-            ) {
-                try {
-                    nameFocus.requestFocus()
-                } catch (t: Throwable) {
-                }
-            }
+                label = stringResource(R.string.v1914_edit_contact)
+            ) { editMode = true }
             QuickAction(
                 icon = lephonoActionIcon("share"),
                 label = stringResource(R.string.share_contact)
@@ -897,8 +962,7 @@ private fun ContactDetailContent(
                 label = { Text("Telegram") }
             )
             primaryNumber?.let { number ->
-                val normalized = Phones.normalize(number)
-                val isBlocked = blockedNow.contains(normalized)
+                val isBlocked = isBlockedNumber(number)
                 AssistChip(
                     onClick = {
                         if (isBlocked) model.unblock(number) else model.block(number)
@@ -922,6 +986,395 @@ private fun ContactDetailContent(
         }
         Spacer(Modifier.size(10.dp))
 
+
+        if (!editMode) {
+            // ---- View Mode (default): only filled, actionable fields ----
+            val filledPhones = phoneRows.filter { it.number.isNotBlank() }
+            if (filledPhones.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.numbers),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    filledPhones.forEachIndexed { index, row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        localizeDigits(
+                                            Phones.format(row.number), arabicDigits
+                                        ),
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    if (isBlockedNumber(row.number)) {
+                                        Spacer(Modifier.size(8.dp))
+                                        BlockedLabel()
+                                    }
+                                }
+                                val typeLabel = if (
+                                    row.type == ContactsContract.CommonDataKinds
+                                        .Phone.TYPE_CUSTOM && row.label.isNotBlank()
+                                ) {
+                                    row.label
+                                } else {
+                                    PHONE_TYPE_OPTIONS.firstOrNull {
+                                        it.first == row.type
+                                    }?.let { stringResource(it.second) }
+                                }
+                                if (!typeLabel.isNullOrBlank()) {
+                                    Text(
+                                        typeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                                FieldTagChips(
+                                    tagsBeside(
+                                        com.lephono.bisto.core.TagDefs.PHONE,
+                                        row.number, index == 0
+                                    )
+                                )
+                            }
+                            IconButton(onClick = { onCall(row.number) }) {
+                                Icon(
+                                    lephonoActionIcon("call"),
+                                    contentDescription = stringResource(R.string.call)
+                                )
+                            }
+                            IconButton(onClick = {
+                                com.lephono.bisto.platform.SmsCompose
+                                    .open(context, row.number)
+                            }) {
+                                Icon(
+                                    lephonoActionIcon("send"),
+                                    contentDescription = stringResource(
+                                        R.string.send_a_message
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val filledEmails = emailRows.filter { it.address.isNotBlank() }
+            if (filledEmails.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.c18_emails),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    filledEmails.forEachIndexed { index, row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    row.address,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                val typeLabel = if (
+                                    row.type == ContactsContract.CommonDataKinds
+                                        .Email.TYPE_CUSTOM && row.label.isNotBlank()
+                                ) {
+                                    row.label
+                                } else {
+                                    EMAIL_TYPE_OPTIONS.firstOrNull {
+                                        it.first == row.type
+                                    }?.let { stringResource(it.second) }
+                                }
+                                if (!typeLabel.isNullOrBlank()) {
+                                    Text(
+                                        typeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                                FieldTagChips(
+                                    tagsBeside(
+                                        com.lephono.bisto.core.TagDefs.EMAIL,
+                                        row.address, index == 0
+                                    )
+                                )
+                            }
+                            if (row.address.contains("@")) {
+                                IconButton(onClick = {
+                                    sendEmail(context, row.address)
+                                }) {
+                                    Icon(
+                                        lephonoActionIcon("mail"),
+                                        contentDescription = stringResource(
+                                            R.string.c18_send_email
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (birthday.isNotBlank()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.birthday),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        birthdayLabel(birthday) ?: birthday,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+            val filledLinks = linkRows.filter { it.url.isNotBlank() }
+            if (filledLinks.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.links),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    filledLinks.forEach { row ->
+                        Text(
+                            row.url,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(enabled = Links.isOpenable(row.url)) {
+                                    openLink(context, row.url)
+                                }
+                                .padding(vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+            val filledFields = customFields.filter {
+                it.label.isNotBlank() && it.value.isNotBlank()
+            }
+            if (filledFields.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.c18_custom_fields),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    filledFields.forEach { field ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(
+                                    enabled = Links.isOpenable(field.value)
+                                ) { openLink(context, field.value) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                field.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                field.value,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+                }
+            }
+            val incomingRelations = remember(lookupKey, metaSaved) {
+                ContactMeta.incomingRelations(context, lookupKey)
+            }
+            if (relations.isNotEmpty() || incomingRelations.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.c18_relations),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    relations.forEach { relation ->
+                        val target = allContacts.firstOrNull {
+                            it.lookupKey == relation.lookupKey
+                        }
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = target != null) {
+                                    target?.let { onOpenRelated(it.id) }
+                                }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Text(
+                                target?.name ?: relation.nameSnapshot,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                relationLabel(relation),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    incomingRelations.forEach { (fromKey, relation) ->
+                        val source = allContacts.firstOrNull {
+                            it.lookupKey == fromKey
+                        }
+                        if (source != null &&
+                            relations.none { it.lookupKey == fromKey }
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clickable { onOpenRelated(source.id) }
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Text(
+                                    source.name,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    relationKindLabel(
+                                        com.lephono.bisto.core.Relations
+                                            .inverseKind(relation.kind),
+                                        relation.inverseLabel
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (customReminders.isNotEmpty() ||
+                (birthdayReminder && birthday.isNotBlank())
+            ) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.c18_reminders),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    customReminders.sortedBy { it.triggerAt }.forEach { reminder ->
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(
+                                reminder.title,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                Format.dayLabel(reminder.triggerAt) + " · " +
+                                    Format.time(reminder.triggerAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (birthdayReminder && birthday.isNotBlank()) {
+                        Text(
+                            stringResource(R.string.c18_birthday_reminder),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+            if (note.isNotBlank()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.notes),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    LinkifiedText(
+                        text = note,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            }
+            val joinedGroups = myGroups.filter { it.id in myGroupIds }
+                .map { it.title } + stagedNewGroups +
+                systemGroups.filter { it.id in systemGroupIds }
+                    .map { it.title + " · " + groupSourceLabel(it) }
+            if (joinedGroups.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.groups),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        joinedGroups.forEach { title ->
+                            FilterChip(
+                                selected = true,
+                                onClick = { },
+                                label = { Text(title) }
+                            )
+                        }
+                    }
+                }
+            }
+            if (history.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.c18_history),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    history.take(60).forEach { item ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    stringResource(
+                                        when (item.title) {
+                                            "incoming" -> R.string.c18_call_incoming
+                                            "outgoing" -> R.string.c18_call_outgoing
+                                            "missed" -> R.string.c18_call_missed
+                                            "rejected" -> R.string.c18_call_rejected
+                                            "sms_in" -> R.string.c18_sms_in
+                                            "sms_out" -> R.string.c18_sms_out
+                                            "note" -> R.string.c18_note
+                                            else -> R.string.c18_call_generic
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (item.date > 0) {
+                                    Text(
+                                        Format.dayLabel(item.date) + " · " +
+                                            Format.time(item.date),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (item.body.isNotBlank()) {
+                                Text(
+                                    item.body,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+        // ---- Edit Mode: the existing staged editor, all fields ----
         // ---- Inline staged editor: Add appends a row, never a popup ----
         SectionCard {
             OutlinedTextField(
@@ -956,6 +1409,11 @@ private fun ContactDetailContent(
                     OutlinedTextField(
                         value = row.number,
                         onValueChange = { v ->
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.PHONE,
+                                row.number, v
+                            )
                             phoneRows = phoneRows.toMutableList()
                                 .also { it[index] = row.copy(number = v) }
                         },
@@ -967,12 +1425,21 @@ private fun ContactDetailContent(
                         modifier = Modifier.weight(1f)
                             .focusRequester(phoneFocus[index])
                     )
+                    if (row.number.isNotBlank() && isBlockedNumber(row.number)) {
+                        Spacer(Modifier.size(8.dp))
+                        BlockedLabel()
+                    }
                     if (row.number.isNotBlank()) {
                         IconButton(onClick = { onCall(row.number) }) {
                             Icon(lephonoActionIcon("call"), contentDescription = null)
                         }
                     }
                     IconButton(onClick = {
+                        fieldAttachments = retargetFieldAttachments(
+                            fieldAttachments,
+                            com.lephono.bisto.core.TagDefs.PHONE,
+                            row.number, ""
+                        )
                         phoneRows = phoneRows.toMutableList()
                             .also { it.removeAt(index) }
                     }) {
@@ -1004,6 +1471,54 @@ private fun ContactDetailContent(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     )
                 }
+                FieldTagSelector(
+                    tags = allTags,
+                    kind = com.lephono.bisto.core.TagDefs.PHONE,
+                    value = row.number,
+                    attachments = fieldAttachments,
+                    onToggle = { tagId ->
+                        val kind = com.lephono.bisto.core.TagDefs.PHONE
+                        val wasAttached = fieldAttachments.any {
+                            it.tagId == tagId && it.kind == kind &&
+                                com.lephono.bisto.core.TagDefs.fieldMatches(
+                                    kind, it.value, row.number
+                                )
+                        }
+                        fieldAttachments = toggleFieldAttachment(
+                            fieldAttachments, tagId, kind, row.number
+                        )
+                        val tag = allTags.firstOrNull { it.id == tagId }
+                        selectedTagIds = if (
+                            wasAttached && tag != null &&
+                            com.lephono.bisto.core.TagDefs
+                                .isFieldCategory(tag.category) &&
+                            fieldAttachments.none { it.tagId == tagId }
+                        ) selectedTagIds - tagId else selectedTagIds + tagId
+                    },
+                    onCreateTag = { tagName, global ->
+                        val category = com.lephono.bisto.core.TagDefs.PHONE
+                        val existing = allTags.firstOrNull {
+                            it.local == !global &&
+                                com.lephono.bisto.core.TagDefs.sameDefinition(
+                                    it.category, it.name, category, tagName
+                                )
+                        }
+                        val tag = existing ?: stagedTag(tagName, category, global)
+                            .also { allTags = allTags + it }
+                        selectedTagIds = selectedTagIds + tag.id
+                        if (fieldAttachments.none {
+                                it.tagId == tag.id && it.kind == category &&
+                                    com.lephono.bisto.core.TagDefs.fieldMatches(
+                                        category, it.value, row.number
+                                    )
+                            }
+                        ) {
+                            fieldAttachments = toggleFieldAttachment(
+                                fieldAttachments, tag.id, category, row.number
+                            )
+                        }
+                    }
+                )
             }
             TextButton(onClick = {
                 phoneRows = phoneRows + PhoneDraft(
@@ -1041,6 +1556,11 @@ private fun ContactDetailContent(
                     OutlinedTextField(
                         value = row.address,
                         onValueChange = { v ->
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.EMAIL,
+                                row.address, v
+                            )
                             emailRows = emailRows.toMutableList()
                                 .also { it[index] = row.copy(address = v) }
                         },
@@ -1063,6 +1583,11 @@ private fun ContactDetailContent(
                         }
                     }
                     IconButton(onClick = {
+                        fieldAttachments = retargetFieldAttachments(
+                            fieldAttachments,
+                            com.lephono.bisto.core.TagDefs.EMAIL,
+                            row.address, ""
+                        )
                         emailRows = emailRows.toMutableList()
                             .also { it.removeAt(index) }
                     }) {
@@ -1094,6 +1619,54 @@ private fun ContactDetailContent(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     )
                 }
+                FieldTagSelector(
+                    tags = allTags,
+                    kind = com.lephono.bisto.core.TagDefs.EMAIL,
+                    value = row.address,
+                    attachments = fieldAttachments,
+                    onToggle = { tagId ->
+                        val kind = com.lephono.bisto.core.TagDefs.EMAIL
+                        val wasAttached = fieldAttachments.any {
+                            it.tagId == tagId && it.kind == kind &&
+                                com.lephono.bisto.core.TagDefs.fieldMatches(
+                                    kind, it.value, row.address
+                                )
+                        }
+                        fieldAttachments = toggleFieldAttachment(
+                            fieldAttachments, tagId, kind, row.address
+                        )
+                        val tag = allTags.firstOrNull { it.id == tagId }
+                        selectedTagIds = if (
+                            wasAttached && tag != null &&
+                            com.lephono.bisto.core.TagDefs
+                                .isFieldCategory(tag.category) &&
+                            fieldAttachments.none { it.tagId == tagId }
+                        ) selectedTagIds - tagId else selectedTagIds + tagId
+                    },
+                    onCreateTag = { tagName, global ->
+                        val category = com.lephono.bisto.core.TagDefs.EMAIL
+                        val existing = allTags.firstOrNull {
+                            it.local == !global &&
+                                com.lephono.bisto.core.TagDefs.sameDefinition(
+                                    it.category, it.name, category, tagName
+                                )
+                        }
+                        val tag = existing ?: stagedTag(tagName, category, global)
+                            .also { allTags = allTags + it }
+                        selectedTagIds = selectedTagIds + tag.id
+                        if (fieldAttachments.none {
+                                it.tagId == tag.id && it.kind == category &&
+                                    com.lephono.bisto.core.TagDefs.fieldMatches(
+                                        category, it.value, row.address
+                                    )
+                            }
+                        ) {
+                            fieldAttachments = toggleFieldAttachment(
+                                fieldAttachments, tag.id, category, row.address
+                            )
+                        }
+                    }
+                )
             }
             TextButton(onClick = {
                 emailRows = emailRows + EmailDraft(
@@ -1131,7 +1704,8 @@ private fun ContactDetailContent(
                         selectedTagIds + id
                     }
                     if (id !in selectedTagIds) {
-                        fieldTagValues = fieldTagValues - id
+                        fieldAttachments =
+                            fieldAttachments.filter { it.tagId != id }
                     }
                 },
                 onAddNewTag = { tagName, category, global ->
@@ -1161,16 +1735,7 @@ private fun ContactDetailContent(
                         selectedTagIds = selectedTagIds + staged.id
                     }
                 },
-                phones = phoneRows.map { it.number },
-                emails = emailRows.map { it.address },
-                fieldValues = fieldTagValues,
-                onFieldValue = { tagId, value ->
-                    fieldTagValues = if (value == null) {
-                        fieldTagValues - tagId
-                    } else {
-                        fieldTagValues + (tagId to value)
-                    }
-                }
+                contactLevelOnly = true
             )
         }
 
@@ -1841,6 +2406,8 @@ private fun ContactDetailContent(
             )
         }
 
+        }
+
         if (saveError != null) {
             Text(
                 saveError ?: "",
@@ -2044,13 +2611,19 @@ private fun ContactDetailContent(
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.weight(1f)
                             )
-                            candidate.primary?.let {
-                                Text(
-                                    Phones.format(it.number),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
+                            candidate.primary?.let { primary ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        Phones.format(primary.number),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                    if (isBlockedNumber(primary.number)) {
+                                        Spacer(Modifier.size(8.dp))
+                                        BlockedLabel()
+                                    }
+                                }
                             }
                         }
                     }

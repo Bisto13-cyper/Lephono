@@ -421,17 +421,11 @@ object ContactTags {
             if (lookupKey.isBlank()) continue
             val mapped = fields.map { it.copy(tagId = remap[it.tagId] ?: it.tagId) }
             val existing = fieldTagsFor(context, lookupKey)
-            setFieldTags(
-                context, lookupKey,
-                (existing + mapped).distinctBy { it.tagId }
-            )
+            setFieldTags(context, lookupKey, existing + mapped)
             // Field tags imply the assignment exists.
             val ids = idsFor(context, lookupKey) + mapped.map { it.tagId }
             setFor(context, lookupKey, ids)
-            setFieldTags(
-                context, lookupKey,
-                (existing + mapped).distinctBy { it.tagId }
-            )
+            setFieldTags(context, lookupKey, existing + mapped)
         }
         return added
     }
@@ -477,12 +471,16 @@ object ContactTags {
         return array.toString()
     }
 
-    /** Replace one contact's field attachments (ids already resolved). */
+    /**
+     * Replace one contact's field attachments (ids already resolved).
+     * De-duplication is per attachment, so the same tag can label several
+     * numbers/addresses of one contact independently.
+     */
     fun setFieldTags(context: Context, lookupKey: String, fields: List<FieldTag>) {
         val clean = fields.filter {
             it.tagId.isNotBlank() && it.value.isNotBlank() &&
                 (it.kind == TagDefs.PHONE || it.kind == TagDefs.EMAIL)
-        }.distinctBy { it.tagId }
+        }.distinctBy { TagDefs.attachmentKey(it.tagId, it.kind, it.value) }
         val editor = prefs(context).edit()
         if (clean.isEmpty()) {
             editor.remove(PREFIX_FIELD + lookupKey)
@@ -490,6 +488,43 @@ object ContactTags {
             editor.putString(PREFIX_FIELD + lookupKey, encodeFieldTags(clean))
         }
         editor.apply()
+    }
+
+    /**
+     * Migrate legacy contact-level phone/email tags onto the first field
+     * (see [TagDefs.legacyFieldAttachments]) and return the contact's full
+     * attachment list. Idempotent; tags with no field to land on stay as
+     * legacy contact-level assignments.
+     */
+    fun migrateLegacyFieldTags(
+        context: Context,
+        lookupKey: String,
+        phones: List<String>,
+        emails: List<String>
+    ): List<FieldTag> {
+        if (lookupKey.isBlank()) return emptyList()
+        val existing = fieldTagsFor(context, lookupKey)
+        val assigned = tagsFor(context, lookupKey).map { it.id to it.category }
+        val additions = TagDefs.legacyFieldAttachments(
+            assigned,
+            existing.map { TagDefs.FieldAttachment(it.tagId, it.kind, it.value) },
+            phones, emails
+        ).map { FieldTag(it.tagId, it.kind, it.value) }
+        if (additions.isEmpty()) return existing
+        val merged = existing + additions
+        setFieldTags(context, lookupKey, merged)
+        return fieldTagsFor(context, lookupKey)
+    }
+
+    /** Tags attached to one specific field value, in definition order. */
+    fun tagsForField(
+        context: Context, lookupKey: String, kind: String, value: String
+    ): List<Tag> {
+        val ids = fieldTagsFor(context, lookupKey)
+            .filter { it.kind == kind && TagDefs.fieldMatches(kind, it.value, value) }
+            .map { it.tagId }.toSet()
+        if (ids.isEmpty()) return emptyList()
+        return allForContact(context, lookupKey).filter { it.id in ids }
     }
 
     /**

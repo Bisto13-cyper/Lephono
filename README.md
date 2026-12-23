@@ -7,6 +7,20 @@ device.
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
 No network permission is requested at all.
 
+## 1.9.15-debug
+
+Post-delivery change request (18 items): Blocked label + Blocked tab in
+Contacts (removed from Recent); field-level tags per phone/email;
+contact View Mode vs Edit Mode; group members + show/hide in group
+settings; graph zoom LOD/readability, top Add/notes removed; Phone
+History (calls + USSD, tap restores input only); Recent Activities tab;
+Messages groups with + button; Notes Add via contact picker; in-call
+note Save fixed (persists to Notes with contact context); independent
+Family Tree; dialpad entry cursor/selection/long-press clear; theme
+editing only in Theme Manager; backup only in Backup Manager; About at
+Settings bottom; Speed Dial dedicated screen; Bubble Style honesty
+(allowEmbedded, real system allowance, Standard fallback explained).
+
 ## 1.9.14-debug
 
 USSD FAILURE -1 fix, layered: supplementary-service MMI and

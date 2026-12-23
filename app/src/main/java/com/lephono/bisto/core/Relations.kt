@@ -248,7 +248,7 @@ object Relations {
         val sorted = keys.distinct().sorted()
         if (sorted.isEmpty()) return emptyMap()
         if (sorted.size == 1) return mapOf(sorted[0] to Point(0f, 0f))
-        val radius = max(150f, sorted.size * 34f)
+        val radius = max(190f, sorted.size * 46f)
         return sorted.mapIndexed { i, key ->
             val angle = 2.0 * PI * i / sorted.size - PI / 2.0
             key to Point(
@@ -275,7 +275,7 @@ object Relations {
             .filter { it.fromKey in pos && it.toKey in pos && it.fromKey != it.toKey }
             .map { it.fromKey to it.toKey }
             .distinctBy { setOf(it.first, it.second) }
-        val restLength = 190f
+        val restLength = if (sorted.size > 24) 250f else 220f
         repeat(iterations) { step ->
             val cooling = 1f - step.toFloat() / iterations
             val force = sorted.associateWith { Point(0f, 0f) }.toMutableMap()
@@ -285,7 +285,7 @@ object Relations {
                 var dx = a.x - b.x; var dy = a.y - b.y
                 var dist = sqrt(dx * dx + dy * dy)
                 if (dist < 1f) { dx = 1f; dy = 0f; dist = 1f }
-                val push = min(90000f / (dist * dist), 24f) * cooling
+                val push = min(150000f / (dist * dist), 30f) * cooling
                 val fx = dx / dist * push; val fy = dy / dist * push
                 force[sorted[i]] = force.getValue(sorted[i]).let {
                     Point(it.x + fx, it.y + fy)
@@ -313,6 +313,120 @@ object Relations {
                 )
             }
         }
+        separate(pos, sorted, minDistance = 150f)
         return pos
+    }
+
+    /**
+     * Push overlapping nodes apart until every pair is at least
+     * [minDistance] graph units apart (bounded passes, deterministic), so
+     * names under nodes never sit on top of each other after auto-layout.
+     */
+    fun separate(
+        pos: MutableMap<String, Point>,
+        keys: List<String>,
+        minDistance: Float = 150f,
+        passes: Int = 60
+    ) {
+        repeat(passes) {
+            var moved = false
+            for (i in keys.indices) for (j in i + 1 until keys.size) {
+                val a = pos[keys[i]] ?: continue
+                val b = pos[keys[j]] ?: continue
+                var dx = b.x - a.x
+                var dy = b.y - a.y
+                var dist = sqrt(dx * dx + dy * dy)
+                if (dist >= minDistance) continue
+                if (dist < 1f) { dx = 1f; dy = 0f; dist = 1f }
+                val shift = (minDistance - dist) / 2f
+                val ux = dx / dist; val uy = dy / dist
+                pos[keys[i]] = Point(a.x - ux * shift, a.y - uy * shift)
+                pos[keys[j]] = Point(b.x + ux * shift, b.y + uy * shift)
+                moved = true
+            }
+            if (!moved) return
+        }
+    }
+
+    // ---- Viewport / level of detail (graph units <-> screen dp) ----
+
+    /** What is worth drawing at a given zoom, so dense graphs stay readable. */
+    enum class Lod { OVERVIEW, NORMAL, DETAIL }
+
+    fun lodFor(scale: Float, nodeCount: Int): Lod = when {
+        scale < 0.55f || (scale < 0.8f && nodeCount > 28) -> Lod.OVERVIEW
+        scale > 1.35f -> Lod.DETAIL
+        else -> Lod.NORMAL
+    }
+
+    /** Node diameter in dp: grows gently with zoom, never huge or tiny. */
+    fun nodeSizeDp(scale: Float): Float =
+        (56f * sqrt(scale.coerceIn(0.2f, 3.5f))).coerceIn(34f, 76f)
+
+    data class Viewport(val scale: Float, val panX: Float, val panY: Float)
+
+    /**
+     * Scale + pan that fit [positions] inside a viewport of
+     * [widthDp] x [heightDp] (screen = centre + pan + point * scale),
+     * with [paddingDp] breathing room. Empty/single-node graphs centre.
+     */
+    fun fitViewport(
+        positions: Collection<Point>,
+        widthDp: Float,
+        heightDp: Float,
+        paddingDp: Float = 70f,
+        minScale: Float = 0.2f,
+        maxScale: Float = 1.6f
+    ): Viewport {
+        if (positions.isEmpty() || widthDp <= 0f || heightDp <= 0f) {
+            return Viewport(1f, 0f, 0f)
+        }
+        val minX = positions.minOf { it.x }; val maxX = positions.maxOf { it.x }
+        val minY = positions.minOf { it.y }; val maxY = positions.maxOf { it.y }
+        val spanX = max(maxX - minX, 1f); val spanY = max(maxY - minY, 1f)
+        val scale = min(
+            (widthDp - paddingDp * 2f).coerceAtLeast(80f) / spanX,
+            (heightDp - paddingDp * 2f).coerceAtLeast(80f) / spanY
+        ).coerceIn(minScale, maxScale)
+        val centreX = (minX + maxX) / 2f
+        val centreY = (minY + maxY) / 2f
+        return Viewport(scale, -centreX * scale, -centreY * scale)
+    }
+
+    /**
+     * Greedy edge-label de-overlap: labels are placed in input order; a
+     * label that would collide with an already-placed one is nudged
+     * perpendicular to its edge (alternating sides, growing steps) until
+     * clear or out of tries. [candidates] are (midpoint, edge angle).
+     * Returns the placed centre per candidate, same order.
+     */
+    fun placeLabels(
+        candidates: List<Pair<Point, Float>>,
+        labelWidth: Float = 76f,
+        labelHeight: Float = 26f
+    ): List<Point> {
+        val placed = ArrayList<Point>(candidates.size)
+        for ((mid, angle) in candidates) {
+            val perpX = -sin(angle); val perpY = cos(angle)
+            var chosen = mid
+            var step = 0
+            while (step <= 8) {
+                val offset = when {
+                    step == 0 -> 0f
+                    step % 2 == 1 -> (step + 1) / 2 * (labelHeight + 6f)
+                    else -> -(step / 2) * (labelHeight + 6f)
+                }
+                val trial = Point(mid.x + perpX * offset, mid.y + perpY * offset)
+                val collides = placed.any { other ->
+                    kotlin.math.abs(other.x - trial.x) < labelWidth &&
+                        kotlin.math.abs(other.y - trial.y) < labelHeight
+                }
+                chosen = trial
+                if (!collides) break
+                step++
+            }
+            placed.add(chosen)
+        }
+        return placed
     }
 }

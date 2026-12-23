@@ -61,7 +61,10 @@ import com.lephono.bisto.ui.screens.BlockedScreen
 import com.lephono.bisto.ui.screens.CodesScreen
 import com.lephono.bisto.ui.screens.ContactDetailScreen
 import com.lephono.bisto.ui.screens.ContactEditScreen
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.ui.screens.ContactsScreen
+import com.lephono.bisto.ui.screens.FamilyTreeScreen
 import com.lephono.bisto.ui.screens.MessagesScreen
 import com.lephono.bisto.ui.screens.NotesScreen
 import com.lephono.bisto.ui.screens.PhoneScreen
@@ -191,6 +194,16 @@ private fun AppRoot(
     var addingContact by remember { mutableStateOf(false) }
     var showCodes by remember { mutableStateOf(false) }
     var showBlocked by remember { mutableStateOf(false) }
+    var showFamilyTree by remember { mutableStateOf(false) }
+    var openNoteId by remember { mutableStateOf<String?>(null) }
+    var phonePrefill by remember { mutableStateOf(dialPrefill) }
+    var phonePrefillTick by remember { mutableStateOf(0) }
+    LaunchedEffect(dialPrefill) {
+        if (dialPrefill != null) {
+            phonePrefill = dialPrefill
+            phonePrefillTick++
+        }
+    }
     // Saveable so a language change (which recreates the activity) lands back
     // on the settings screen instead of dropping to the Phone tab.
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -208,7 +221,7 @@ private fun AppRoot(
     }
     val scope = rememberCoroutineScope()
     val overlayOpen = openContact != null || openThread != null || showCodes ||
-        showSettings || addingContact || showBlocked
+        showSettings || addingContact || showBlocked || showFamilyTree
     fun goToTab(target: Tab, animate: Boolean) {
         tab = target
         if (animate && !overlayOpen) {
@@ -285,6 +298,33 @@ private fun AppRoot(
         }
         onNavConsumed()
     }
+    LaunchedEffect(openContact) {
+        val id = openContact ?: return@LaunchedEffect
+        val contact = model.contacts.value.firstOrNull { it.id == id }
+            ?: return@LaunchedEffect
+        ActivityLogStore.record(
+            context, ActivityLog.CONTACT, contact.name,
+            subtitle = contact.primary?.number ?: "",
+            route = ActivityLog.ROUTE_CONTACT, arg = contact.lookupKey,
+            number = contact.primary?.number ?: "", contactId = contact.id
+        )
+    }
+    LaunchedEffect(showCodes, showSettings) {
+        if (showCodes) {
+            ActivityLogStore.record(
+                context, ActivityLog.CODES,
+                context.getString(R.string.important_codes),
+                route = ActivityLog.ROUTE_CODES
+            )
+        }
+        if (showSettings) {
+            ActivityLogStore.record(
+                context, ActivityLog.SETTINGS,
+                context.getString(R.string.tab_settings),
+                route = ActivityLog.ROUTE_SETTINGS
+            )
+        }
+    }
     LaunchedEffect(tab) {
         when (tab) {
             Tab.Contacts -> model.refreshContacts()
@@ -299,6 +339,12 @@ private fun AppRoot(
     var simChoiceFor by remember { mutableStateOf<String?>(null) }
 
     fun placeResolved(number: String, subId: Int?) {
+        // App-wide activity: revisiting opens call details, never redials.
+        ActivityLogStore.record(
+            context, ActivityLog.CALL,
+            model.nameFor(number) ?: number,
+            route = ActivityLog.ROUTE_CALL_DETAILS, number = number
+        )
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
@@ -357,9 +403,10 @@ private fun AppRoot(
 
     BackHandler(
         enabled = openContact != null || openThread != null || showCodes || showSettings ||
-            addingContact || showBlocked
+            addingContact || showBlocked || showFamilyTree
     ) {
         when {
+            showFamilyTree -> showFamilyTree = false
             showBlocked -> showBlocked = false
             addingContact -> addingContact = false
             openContact != null -> openContact = null
@@ -398,7 +445,7 @@ private fun AppRoot(
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 Tab.values().forEach { t ->
                     val tabSelected = tab == t && openContact == null && openThread == null &&
-                        !showCodes && !showSettings && !showBlocked
+                        !showCodes && !showSettings && !showBlocked && !showFamilyTree
                     // Batch 9: selected/unselected style + tint from the
                     // icon state mode (contrast/classic/uniform) and the
                     // owner's fill colour (0 = inherit the accent).
@@ -426,6 +473,7 @@ private fun AppRoot(
                             showCodes = false
                             showSettings = false
                             showBlocked = false
+                            showFamilyTree = false
                             goToTab(t, animate)
                         },
                         icon = {
@@ -468,6 +516,15 @@ private fun AppRoot(
                     title = openThread!!.second,
                     address = openThread!!.third,
                     onBack = { openThread = null }
+                )
+
+                showFamilyTree -> FamilyTreeScreen(
+                    model = model,
+                    onBack = { showFamilyTree = false },
+                    onOpenContact = { id ->
+                        showFamilyTree = false
+                        openContact = id
+                    }
                 )
 
                 showBlocked -> BlockedScreen(model = model, onBack = { showBlocked = false })
@@ -528,6 +585,14 @@ private fun AppRoot(
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f)
                         )
+                        IconButton(onClick = { showFamilyTree = true }) {
+                            Icon(
+                                lephonoActionIcon("person_hair"),
+                                contentDescription = stringResource(
+                                    R.string.family_tree_title
+                                )
+                            )
+                        }
                         IconButton(onClick = {
                             settingsSection = when {
                                 tab == Tab.Contacts && contactsGroups -> "groups"
@@ -568,12 +633,15 @@ private fun AppRoot(
                         ) {
                             Box(Modifier.fillMaxSize())
                         } else when (pageTab) {
-                            Tab.Phone -> PhoneScreen(
+                            Tab.Phone -> androidx.compose.runtime.key(
+                                phonePrefillTick
+                            ) {
+                                PhoneScreen(
                                 model = model,
                                 useArabicDigits = settings.arabicDigits,
                                 onOpenCodes = { showCodes = true },
                                 onCallNumber = { call(it) },
-                                initialNumber = dialPrefill ?: "",
+                                initialNumber = phonePrefill ?: "",
                                 onCallNumberOnLine = { n, sub -> call(n, sub) },
                                 roleHeld = roleHeld,
                                 roleAvailable = roleAvailable,
@@ -586,7 +654,8 @@ private fun AppRoot(
                                 favourites = model.contacts.collectAsState().value.filter { it.starred }.take(10),
                                 speedDial = settings.speedDial,
                                 voicemail = model.voicemailNumber
-                            )
+                                )
+                            }
 
                             Tab.Contacts -> if (contactsGranted) {
                                 ContactsScreen(
@@ -639,7 +708,26 @@ private fun AppRoot(
                                     model = model,
                                     onOpenCodes = { showCodes = true },
                                     onCall = { call(it) },
-                                    onOpenBlocked = { showBlocked = true }
+                                    onOpenBlocked = { showBlocked = true },
+                                    onOpenContact = { openContact = it },
+                                    onOpenThread = { id, title, address ->
+                                        openThread = Triple(id, title, address)
+                                    },
+                                    onOpenNote = { noteId ->
+                                        openNoteId = noteId
+                                        goToTab(Tab.Notes, animate = true)
+                                    },
+                                    onOpenMessagesGroups = {
+                                        messagesGroups = true
+                                        goToTab(Tab.Messages, animate = true)
+                                    },
+                                    onOpenFamilyTree = { showFamilyTree = true },
+                                    onOpenPhoneInput = { text ->
+                                        phonePrefill = text
+                                        phonePrefillTick++
+                                        goToTab(Tab.Phone, animate = true)
+                                    },
+                                    onOpenSettings = { showSettings = true }
                                 )
                             } else {
                                 PermissionCard(
@@ -657,7 +745,11 @@ private fun AppRoot(
                                 )
                             }
 
-                            Tab.Notes -> NotesScreen()
+                            Tab.Notes -> NotesScreen(
+                                model = model,
+                                openNoteId = openNoteId,
+                                onOpenNoteConsumed = { openNoteId = null }
+                            )
                         }
                     }
                 }

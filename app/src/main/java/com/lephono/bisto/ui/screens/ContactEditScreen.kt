@@ -61,7 +61,11 @@ import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.DiscardChangesDialog
 import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
 import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
+import com.lephono.bisto.ui.FieldTagSelector
 import com.lephono.bisto.ui.TagSelector
+import com.lephono.bisto.ui.retargetFieldAttachments
+import com.lephono.bisto.ui.stagedTag
+import com.lephono.bisto.ui.toggleFieldAttachment
 import com.lephono.bisto.ui.TypeChipsRow
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.groupSourceLabel
@@ -134,8 +138,9 @@ fun ContactEditScreen(
     // 1.9 tags: existing definitions plus any invented inline, staged until Save.
     var allTags by remember { mutableStateOf(ContactTags.all(context)) }
     var selectedTagIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var fieldTagValues by remember {
-        mutableStateOf<Map<String, String>>(emptyMap())
+    // 1.9.14: tags attached to individual numbers/addresses.
+    var fieldAttachments by remember {
+        mutableStateOf<List<ContactTags.FieldTag>>(emptyList())
     }
     var confirmingDiscard by remember { mutableStateOf(false) }
     // Inline rows: Add appends a blank editable row and focuses it.
@@ -224,7 +229,7 @@ fun ContactEditScreen(
         chosenAccount.toString(), customFields.toString(),
         hiddenContact.toString(), birthdayReminder.toString(),
         ringtoneUri ?: "", selectedTagIds.toString(),
-        fieldTagValues.toString()
+        fieldAttachments.toString()
     ).joinToString("|")
     val initialFingerprint = remember { fingerprint }
     val dirty = fingerprint != initialFingerprint
@@ -267,34 +272,33 @@ fun ContactEditScreen(
                                 // persisted now, at Save.
                                 val tagIdMap =
                                     ContactTags.resolveStagedMapped(
-                                        context, lookupKey, selectedTagIds
+                                        context, lookupKey,
+                                        selectedTagIds +
+                                            fieldAttachments.map { it.tagId }
                                     )
-                                ContactTags.setFor(
-                                    context, lookupKey,
-                                    tagIdMap.values.toSet()
-                                )
-                                ContactTags.setFieldTags(
-                                    context, lookupKey,
-                                    fieldTagValues.entries
-                                        .mapNotNull { (tagId, value) ->
-                                            val resolved = tagIdMap[tagId]
-                                                ?: return@mapNotNull null
-                                            val tag = ContactTags
-                                                .allForContact(
-                                                    context, lookupKey
-                                                )
-                                                .firstOrNull {
-                                                    it.id == resolved
-                                                }
-                                                ?: return@mapNotNull null
-                                            val kind = com.lephono.bisto
-                                                .core.TagDefs
-                                                .fieldKind(tag.category)
-                                                ?: return@mapNotNull null
+                                val resolvedAttachments =
+                                    fieldAttachments.mapNotNull { a ->
+                                        tagIdMap[a.tagId]?.let { resolved ->
                                             ContactTags.FieldTag(
-                                                resolved, kind, value
+                                                resolved, a.kind, a.value
                                             )
                                         }
+                                    }
+                                ContactTags.setFor(
+                                    context, lookupKey,
+                                    tagIdMap.values.toSet() +
+                                        resolvedAttachments.map { it.tagId }
+                                )
+                                ContactTags.setFieldTags(
+                                    context, lookupKey, resolvedAttachments
+                                )
+                                // A phone/email tag created at contact
+                                // level with no field chosen lands on the
+                                // first number/address (legacy rule).
+                                ContactTags.migrateLegacyFieldTags(
+                                    context, lookupKey,
+                                    phones.map { it.number },
+                                    emails.map { it.address }
                                 )
                                 for (groupId in myGroupIds) {
                                     model.setMember(groupId, lookupKey, true)
@@ -464,6 +468,11 @@ fun ContactEditScreen(
                     OutlinedTextField(
                         value = phone.number,
                         onValueChange = { v ->
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.PHONE,
+                                phone.number, v
+                            )
                             phones = phones.toMutableList()
                                 .also { it[index] = phone.copy(number = v) }
                         },
@@ -475,6 +484,11 @@ fun ContactEditScreen(
                     )
                     if (phones.size > 1) {
                         IconButton(onClick = {
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.PHONE,
+                                phone.number, ""
+                            )
                             phones = phones.toMutableList().also { it.removeAt(index) }
                         }) {
                             Icon(lephonoActionIcon("close"), contentDescription = stringResource(R.string.delete))
@@ -499,6 +513,63 @@ fun ContactEditScreen(
                         stringResource(R.string.label_label)
                     )
                 }
+                FieldTagSelector(
+                    tags = allTags,
+                    kind = com.lephono.bisto.core.TagDefs.PHONE,
+                    value = phone.number,
+                    attachments = fieldAttachments,
+                    onToggle = { tagId ->
+                        val wasAttached = fieldAttachments.any {
+                            it.tagId == tagId &&
+                                it.kind == com.lephono.bisto.core.TagDefs.PHONE &&
+                                com.lephono.bisto.core.TagDefs.fieldMatches(
+                                    com.lephono.bisto.core.TagDefs.PHONE,
+                                    it.value, phone.number
+                                )
+                        }
+                        fieldAttachments = toggleFieldAttachment(
+                            fieldAttachments, tagId,
+                            com.lephono.bisto.core.TagDefs.PHONE, phone.number
+                        )
+                        val tag = allTags.firstOrNull { it.id == tagId }
+                        selectedTagIds = if (
+                            wasAttached && tag != null &&
+                            com.lephono.bisto.core.TagDefs
+                                .isFieldCategory(tag.category) &&
+                            fieldAttachments.none { it.tagId == tagId }
+                        ) {
+                            // Detached from its last field: a phone/email
+                            // tag does not linger at contact level.
+                            selectedTagIds - tagId
+                        } else {
+                            selectedTagIds + tagId
+                        }
+                    },
+                    onCreateTag = { tagName, global ->
+                        val category = com.lephono.bisto.core.TagDefs.PHONE
+                        val existing = allTags.firstOrNull {
+                            it.local == !global &&
+                                com.lephono.bisto.core.TagDefs.sameDefinition(
+                                    it.category, it.name, category, tagName
+                                )
+                        }
+                        val tag = existing ?: stagedTag(tagName, category, global)
+                            .also { allTags = allTags + it }
+                        selectedTagIds = selectedTagIds + tag.id
+                        if (fieldAttachments.none {
+                                it.tagId == tag.id &&
+                                    it.kind == category &&
+                                    com.lephono.bisto.core.TagDefs.fieldMatches(
+                                        category, it.value, phone.number
+                                    )
+                            }
+                        ) {
+                            fieldAttachments = toggleFieldAttachment(
+                                fieldAttachments, tag.id, category, phone.number
+                            )
+                        }
+                    }
+                )
             }
             TextButton(onClick = {
                 phones = phones + ContactsWriter.PhoneEntry("")
@@ -533,6 +604,11 @@ fun ContactEditScreen(
                     OutlinedTextField(
                         value = email.address,
                         onValueChange = { v ->
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.EMAIL,
+                                email.address, v
+                            )
                             emails = emails.toMutableList()
                                 .also { it[index] = email.copy(address = v) }
                         },
@@ -544,6 +620,11 @@ fun ContactEditScreen(
                     )
                     if (emails.size > 1) {
                         IconButton(onClick = {
+                            fieldAttachments = retargetFieldAttachments(
+                                fieldAttachments,
+                                com.lephono.bisto.core.TagDefs.EMAIL,
+                                email.address, ""
+                            )
                             emails = emails.toMutableList().also { it.removeAt(index) }
                         }) {
                             Icon(lephonoActionIcon("close"), contentDescription = stringResource(R.string.delete))
@@ -568,6 +649,63 @@ fun ContactEditScreen(
                         stringResource(R.string.label_label)
                     )
                 }
+                FieldTagSelector(
+                    tags = allTags,
+                    kind = com.lephono.bisto.core.TagDefs.EMAIL,
+                    value = email.address,
+                    attachments = fieldAttachments,
+                    onToggle = { tagId ->
+                        val wasAttached = fieldAttachments.any {
+                            it.tagId == tagId &&
+                                it.kind == com.lephono.bisto.core.TagDefs.EMAIL &&
+                                com.lephono.bisto.core.TagDefs.fieldMatches(
+                                    com.lephono.bisto.core.TagDefs.EMAIL,
+                                    it.value, email.address
+                                )
+                        }
+                        fieldAttachments = toggleFieldAttachment(
+                            fieldAttachments, tagId,
+                            com.lephono.bisto.core.TagDefs.EMAIL, email.address
+                        )
+                        val tag = allTags.firstOrNull { it.id == tagId }
+                        selectedTagIds = if (
+                            wasAttached && tag != null &&
+                            com.lephono.bisto.core.TagDefs
+                                .isFieldCategory(tag.category) &&
+                            fieldAttachments.none { it.tagId == tagId }
+                        ) {
+                            // Detached from its last field: a phone/email
+                            // tag does not linger at contact level.
+                            selectedTagIds - tagId
+                        } else {
+                            selectedTagIds + tagId
+                        }
+                    },
+                    onCreateTag = { tagName, global ->
+                        val category = com.lephono.bisto.core.TagDefs.EMAIL
+                        val existing = allTags.firstOrNull {
+                            it.local == !global &&
+                                com.lephono.bisto.core.TagDefs.sameDefinition(
+                                    it.category, it.name, category, tagName
+                                )
+                        }
+                        val tag = existing ?: stagedTag(tagName, category, global)
+                            .also { allTags = allTags + it }
+                        selectedTagIds = selectedTagIds + tag.id
+                        if (fieldAttachments.none {
+                                it.tagId == tag.id &&
+                                    it.kind == category &&
+                                    com.lephono.bisto.core.TagDefs.fieldMatches(
+                                        category, it.value, email.address
+                                    )
+                            }
+                        ) {
+                            fieldAttachments = toggleFieldAttachment(
+                                fieldAttachments, tag.id, category, email.address
+                            )
+                        }
+                    }
+                )
             }
             TextButton(onClick = {
                 emails = emails + ContactsWriter.EmailEntry("")
@@ -868,7 +1006,8 @@ fun ContactEditScreen(
                         selectedTagIds + id
                     }
                     if (id !in selectedTagIds) {
-                        fieldTagValues = fieldTagValues - id
+                        fieldAttachments =
+                            fieldAttachments.filter { it.tagId != id }
                     }
                 },
                 onAddNewTag = { name, category, global ->
@@ -898,16 +1037,7 @@ fun ContactEditScreen(
                         selectedTagIds = selectedTagIds + staged.id
                     }
                 },
-                phones = phones.map { it.number },
-                emails = emails.map { it.address },
-                fieldValues = fieldTagValues,
-                onFieldValue = { tagId, value ->
-                    fieldTagValues = if (value == null) {
-                        fieldTagValues - tagId
-                    } else {
-                        fieldTagValues + (tagId to value)
-                    }
-                }
+                contactLevelOnly = true
             )
         }
 
