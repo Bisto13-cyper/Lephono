@@ -205,6 +205,18 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
     val route = audioState?.route ?: CallAudioState.ROUTE_EARPIECE
     val muted = audioState?.isMuted == true
     val config = remember(primary?.contactLookupKey) { CallScreenPrefs.load(context) }
+    // Recording feature gate (Batch C item 9): when the owner turned
+    // microphone-side recording off, no Record button is offered.
+    val recordingAllowed = remember {
+        try {
+            com.lephono.bisto.data.Prefs(context).load()
+                .featureEnabled(
+                    com.lephono.bisto.core.Settings.FEATURE_CALL_RECORDING
+                )
+        } catch (t: Throwable) {
+            true
+        }
+    }
 
     LaunchedEffect(snapshots.isNotEmpty()) {
         if (snapshots.isNotEmpty()) seenCall = true
@@ -959,7 +971,7 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                         .contains(CallAudioState.ROUTE_BLUETOOTH) ||
                         LephonoInCallService.bluetoothDevices().isNotEmpty()
                 val grid = buildList {
-                    if (config.showRecord) {
+                    if (config.showRecord && recordingAllowed) {
                         add(
                             GridItem(
                                 glyph = CallGlyph.RECORD,

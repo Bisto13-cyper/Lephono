@@ -301,6 +301,30 @@ object ContactMeta {
     }
 
     /**
+     * Restore a whole relation-edge snapshot (graph undo/redo, Batch A).
+     * Only relation lists are rewritten; every other meta field of each
+     * touched contact is loaded fresh and written back untouched, so an
+     * undo can never clobber notes, reminders or custom fields edited
+     * since the snapshot. Contacts absent from [snapshot] lose their
+     * relation list only if they currently have one in the snapshot's
+     * key union — keys outside both maps are never touched.
+     */
+    fun restoreRelationEdges(
+        context: Context,
+        snapshot: Map<String, List<com.lephono.bisto.core.Relations.Edge>>
+    ) {
+        val current = relationEdges(context)
+        for (key in current.keys + snapshot.keys) {
+            val wanted = snapshot[key].orEmpty()
+            if (current[key].orEmpty() != wanted) {
+                update(context, key) { meta ->
+                    meta.copy(relations = wanted.map { it.toRelation() })
+                }
+            }
+        }
+    }
+
+    /**
      * Reconcile pair halves after the staged contact-detail save: relations
      * removed there lose their reverse half, reciprocal relations added or
      * changed there gain/refresh theirs. Runs after the owner's own meta is

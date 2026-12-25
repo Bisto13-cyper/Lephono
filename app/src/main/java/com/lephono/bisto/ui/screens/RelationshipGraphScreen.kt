@@ -94,6 +94,22 @@ fun relationKindLabel(kind: String, label: String = ""): String =
 
 private const val MAX_NODES = 80
 
+/** Undo/redo snapshot: stored edges plus node positions at that moment. */
+private data class GraphSnapshot(
+    val edges: Map<String, List<Relations.Edge>>,
+    val positions: Map<String, Relations.Point>
+)
+
+/** Exact pre-focus view, restored by the focus top bar's X. */
+private data class GraphViewSnapshot(
+    val positions: Map<String, Relations.Point>,
+    val scale: Float,
+    val pan: Offset,
+    val extraKeys: Set<String>,
+    val focusedKey: String?,
+    val query: String
+)
+
 /** One curved edge's screen geometry, shared by canvas and labels. */
 private data class GraphEdgeGeom(
     val edge: Relations.Edge,
@@ -111,6 +127,12 @@ private data class GraphEdgeGeom(
  * label, nodes drag freely, the canvas pans/zooms, and relationships are
  * created/edited/deleted here through the same ContactMeta store the
  * contact detail screen uses — one relation system, no second copy.
+ *
+ * Batch A: tapping a person (or Search & Focus) enters focus mode — that
+ * person and their direct relations only — with a top bar naming them and
+ * an X that restores the exact pre-focus view (positions, pan, zoom).
+ * Relation create/edit/delete, node drags and auto-layout are undoable;
+ * pan/zoom keep working in and out of focus.
  */
 @Composable
 fun RelationshipGraphScreen(
@@ -137,7 +159,8 @@ fun RelationshipGraphScreen(
     }
 
     var focusedKey by remember { mutableStateOf<String?>(null) }
-    var focusTick by remember { mutableStateOf(0) }
+    var focusModeKey by remember { mutableStateOf<String?>(null) }
+    var preFocus by remember { mutableStateOf<GraphViewSnapshot?>(null) }
     var extraKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val involved = remember(allEdges, byKey) {
         Relations.involvedKeys(edgesBySource).filter { it in byKey }
@@ -150,7 +173,7 @@ fun RelationshipGraphScreen(
         }
         counts
     }
-    val nodeKeys = remember(involved, degree, extraKeys, byKey) {
+    val baseNodeKeys = remember(involved, degree, extraKeys, byKey) {
         val ranked = involved.sortedWith(
             compareByDescending<String> { degree[it] ?: 0 }
                 .thenBy { byKey[it]?.name?.lowercase() ?: it }
@@ -158,9 +181,15 @@ fun RelationshipGraphScreen(
         (ranked.take(MAX_NODES) + extraKeys.filter { it in byKey })
             .distinct()
     }
+    // Focus mode: the person + direct relations only, uncapped.
+    val focus = remember(focusModeKey, allEdges, byKey) {
+        focusModeKey?.let { Relations.focus(allEdges, it, byKey.keys) }
+    }
+    val nodeKeys = focus?.nodeKeys ?: baseNodeKeys
     val nodeSet = remember(nodeKeys) { nodeKeys.toSet() }
-    val shownEdges = remember(allEdges, nodeSet) {
-        allEdges.filter { it.fromKey in nodeSet && it.toKey in nodeSet }
+    val shownEdges = remember(allEdges, nodeSet, focus) {
+        focus?.edges
+            ?: allEdges.filter { it.fromKey in nodeSet && it.toKey in nodeSet }
     }
 
     val positions = remember { mutableStateMapOf<String, Relations.Point>() }
@@ -187,13 +216,171 @@ fun RelationshipGraphScreen(
     var creating by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<Relations.Problem?>(null) }
 
-    fun report(result: Relations.Result): Boolean = when (result) {
-        is Relations.Result.Ok -> { tick++; true }
-        is Relations.Result.Failed -> { problem = result.problem; false }
+    // ---- Undo/redo + focus mode (Batch A) --------------------------------
+    val history = remember { Relations.History<GraphSnapshot>() }
+    var historyTick by remember { mutableStateOf(0) }
+
+    fun snapshotGraph(): GraphSnapshot = GraphSnapshot(
+        edges = edgesBySource.mapValues { it.value.toList() },
+        positions = positions.toMap()
+    )
+
+    fun pushHistory() {
+        history.push(snapshotGraph())
+        historyTick++
+    }
+
+    fun restoreGraph(snapshot: GraphSnapshot) {
+        ContactMeta.restoreRelationEdges(context, snapshot.edges)
+        positions.clear()
+        positions.putAll(snapshot.positions)
+        tick++
+        historyTick++
+    }
+
+    fun undoGraph() {
+        history.undo(snapshotGraph())?.let { restoreGraph(it) }
+    }
+
+    fun redoGraph() {
+        history.redo(snapshotGraph())?.let { restoreGraph(it) }
+    }
+
+    /** Run a relation edit, recording the pre-edit state only on success. */
+    fun applyGraphEdit(op: () -> Relations.Result): Boolean {
+        val before = snapshotGraph()
+        return when (val result = op()) {
+            is Relations.Result.Ok -> {
+                history.push(before)
+                historyTick++
+                tick++
+                true
+            }
+            is Relations.Result.Failed -> {
+                problem = result.problem
+                false
+            }
+        }
+    }
+
+    fun enterFocus(key: String) {
+        if (focusModeKey == null) {
+            // First focus only: switching person inside focus keeps the
+            // original pre-focus view for the X to restore exactly.
+            preFocus = GraphViewSnapshot(
+                positions = positions.toMap(),
+                scale = scale,
+                pan = pan,
+                extraKeys = extraKeys,
+                focusedKey = focusedKey,
+                query = query
+            )
+        }
+        focusModeKey = key
+        focusedKey = key
+        infoKey = null
+        query = ""
+    }
+
+    fun exitFocus() {
+        val snapshot = preFocus
+        focusModeKey = null
+        preFocus = null
+        if (snapshot == null) {
+            focusedKey = null
+            return
+        }
+        positions.clear()
+        positions.putAll(snapshot.positions)
+        scale = snapshot.scale
+        pan = snapshot.pan
+        extraKeys = snapshot.extraKeys
+        focusedKey = snapshot.focusedKey
+        query = snapshot.query
+        // Mark the restored node set as already fitted so the fit effect
+        // cannot override the exact pan/zoom being restored.
+        val ranked = involved.sortedWith(
+            compareByDescending<String> { degree[it] ?: 0 }
+                .thenBy { byKey[it]?.name?.lowercase() ?: it }
+        )
+        fittedFor = (ranked.take(MAX_NODES) +
+            snapshot.extraKeys.filter { it in byKey }).distinct().toSet()
+    }
+
+    // Focused person deleted/hidden while focused: leave focus cleanly.
+    LaunchedEffect(focusModeKey, byKey) {
+        val key = focusModeKey
+        if (key != null && contacts.isNotEmpty() && key !in byKey) {
+            exitFocus()
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (involved.size > MAX_NODES) {
+        val focusContact = focusModeKey?.let { byKey[it] }
+        if (focusContact != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            focusContact.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            stringResource(
+                                R.string.rg_direct_relations,
+                                ((focus?.nodeKeys?.size ?: 1) - 1)
+                                    .coerceAtLeast(0)
+                            ) + " · " + stringResource(R.string.rg_focus_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { exitFocus() }) {
+                        Icon(
+                            lephonoActionIcon("close"),
+                            contentDescription = stringResource(
+                                R.string.rg_exit_focus
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // historyTick read so chip enabled state recomposes on change.
+            val canUndo = historyTick >= 0 && history.canUndo
+            val canRedo = historyTick >= 0 && history.canRedo
+            FilterChip(
+                selected = false,
+                enabled = canUndo,
+                onClick = { undoGraph() },
+                label = { Text(stringResource(R.string.undo)) }
+            )
+            FilterChip(
+                selected = false,
+                enabled = canRedo,
+                onClick = { redoGraph() },
+                label = { Text(stringResource(R.string.rg_redo)) }
+            )
+        }
+        if (focusModeKey == null && involved.size > MAX_NODES) {
             Text(
                 stringResource(R.string.rg_capped, MAX_NODES, involved.size),
                 style = MaterialTheme.typography.bodySmall,
@@ -226,10 +413,7 @@ fun RelationshipGraphScreen(
                 results.forEach { candidate ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            extraKeys = extraKeys + candidate.lookupKey
-                            focusedKey = candidate.lookupKey
-                            focusTick++
-                            query = ""
+                            enterFocus(candidate.lookupKey)
                         }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -240,7 +424,13 @@ fun RelationshipGraphScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(Modifier.width(8.dp))
                         }
+                        Text(
+                            stringResource(R.string.rg_focus),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -318,27 +508,6 @@ fun RelationshipGraphScreen(
                         fittedFor = nodeSet
                         fitToView()
                     }
-                }
-
-                // Centre on search-focus only (not on every drag).
-                LaunchedEffect(focusTick) {
-                    if (focusTick == 0) return@LaunchedEffect
-                    val key = focusedKey ?: return@LaunchedEffect
-                    var p = positions[key]
-                    var tries = 0
-                    while (p == null && tries < 20) {
-                        kotlinx.coroutines.delay(50)
-                        p = positions[key]
-                        tries++
-                    }
-                    val point = p ?: return@LaunchedEffect
-                    if (scale < 1f) scale = 1f
-                    pan = clampPan(
-                        Offset(
-                            -point.x * scale * unitPx,
-                            -point.y * scale * unitPx
-                        )
-                    )
                 }
 
                 val arrowColour = MaterialTheme.colorScheme.primary
@@ -492,7 +661,7 @@ fun RelationshipGraphScreen(
                         val pos = screenPos(key) ?: continue
                         val focused = key == focusedKey
                         if (!inViewport(pos) && !focused) continue
-                        val showName = when (lod) {
+                        val showName = focusModeKey != null || when (lod) {
                             Relations.Lod.OVERVIEW -> focused
                             Relations.Lod.NORMAL ->
                                 focused || (degree[key] ?: 0) >= 2 ||
@@ -510,7 +679,9 @@ fun RelationshipGraphScreen(
                                 }
                                 .width(96.dp)
                                 .pointerInput(key, scale) {
-                                    detectDragGestures { change, drag ->
+                                    detectDragGestures(
+                                        onDragStart = { pushHistory() }
+                                    ) { change, drag ->
                                         change.consume()
                                         val current = positions[key]
                                             ?: Relations.Point(0f, 0f)
@@ -521,8 +692,12 @@ fun RelationshipGraphScreen(
                                     }
                                 }
                                 .clickable {
-                                    focusedKey = key
-                                    infoKey = key
+                                    if (key == focusModeKey) {
+                                        // Already focused: details/actions.
+                                        infoKey = key
+                                    } else {
+                                        enterFocus(key)
+                                    }
                                 }
                         ) {
                             Box(
@@ -575,7 +750,8 @@ fun RelationshipGraphScreen(
                     FilterChip(
                         selected = false,
                         onClick = {
-                            positions.clear()
+                            pushHistory()
+                            nodeKeys.forEach { positions.remove(it) }
                             positions.putAll(
                                 Relations.forceLayout(nodeKeys, shownEdges)
                             )
@@ -595,7 +771,10 @@ fun RelationshipGraphScreen(
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { focusedKey = null; fitToView() },
+                        onClick = {
+                            if (focusModeKey == null) focusedKey = null
+                            fitToView()
+                        },
                         label = { Text(stringResource(R.string.rg_reset_view)) }
                     )
                 }
@@ -721,7 +900,7 @@ fun RelationshipGraphScreen(
             initialEdge = null,
             onDismiss = { creating = false },
             onSave = { from, to, kind, label, mode, inverseLabel ->
-                val ok = report(
+                val ok = applyGraphEdit {
                     ContactMeta.addRelation(
                         context,
                         Relations.Edge(
@@ -730,7 +909,7 @@ fun RelationshipGraphScreen(
                         ),
                         from.name
                     )
-                )
+                }
                 if (ok) {
                     creating = false
                     ActivityLogStore.record(
@@ -759,7 +938,7 @@ fun RelationshipGraphScreen(
                 initialEdge = edge,
                 onDismiss = { editing = null },
                 onSave = { newFrom, newTo, kind, label, mode, inverseLabel ->
-                    val ok = report(
+                    val ok = applyGraphEdit {
                         ContactMeta.editRelation(
                             context, edge,
                             Relations.Edge(
@@ -768,7 +947,7 @@ fun RelationshipGraphScreen(
                             ),
                             newFrom.name
                         )
-                    )
+                    }
                     if (ok) {
                         editing = null
                         ActivityLogStore.record(
@@ -781,7 +960,10 @@ fun RelationshipGraphScreen(
                     }
                 },
                 onDelete = {
-                    if (report(ContactMeta.removeRelation(context, edge))) {
+                    if (applyGraphEdit {
+                            ContactMeta.removeRelation(context, edge)
+                        }
+                    ) {
                         editing = null
                     }
                 }

@@ -23,6 +23,22 @@ class CallLogRepo(private val context: Context) {
         return emptyList()
     }
 
+    /**
+     * Clear History (Batch C item 13): delete every row of the system
+     * call log and nothing else — contacts, messages, call notes,
+     * recordings and the app activity log are not touched. Returns the
+     * number of rows the provider says it deleted, or -1 when it
+     * refused (missing WRITE_CALL_LOG, not the default dialer on OEM
+     * builds that gate writes, provider error). Callers must report -1
+     * honestly and refresh either way; a 0 with a non-empty log is
+     * also a failure the caller names, never a silent success.
+     */
+    fun clearHistory(): Int = try {
+        context.contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null)
+    } catch (t: Throwable) {
+        -1
+    }
+
     /** Null when the provider rejects this projection (unknown column). */
     private fun query(projection: Array<String>, limit: Int): List<CallRow>? {
         val out = ArrayList<CallRow>(limit)

@@ -1,6 +1,7 @@
 package com.lephono.bisto
 
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.TreeBuilder
 import com.lephono.bisto.core.SimIdentity
 import com.lephono.bisto.data.Backup
 import com.lephono.bisto.data.ContactTags
@@ -107,5 +108,62 @@ class BackupRoundTripTest {
         assertTrue(restored.notes.isEmpty)
         assertTrue(restored.sims.isEmpty)
         assertTrue(Backup.SECTION_TAGS !in restored.sectionsPresent)
+    }
+
+    @Test
+    fun treesAndMessageDraftsRoundTripV5() {
+        var workspace = (TreeBuilder.createTree(
+            TreeBuilder.Workspace(), "t1", "Family",
+            TreeBuilder.Node("root", "me", "Me", "0100", TreeBuilder.SELF)
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.addRelationship(
+            workspace, "custom:mentor", "Mentor", false
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.addNode(
+            workspace, "t1", "root", TreeBuilder.Slot.LEFT,
+            TreeBuilder.Node("wife", "wife-key", "Wife", "0101", "wife")
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.addNode(
+            workspace, "t1", "wife", TreeBuilder.Slot.CHILD,
+            TreeBuilder.Node("kid", "kid-key", "Kid", "0102", "son")
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.createTree(
+            workspace, "t2", "Work",
+            TreeBuilder.Node("me2", "me", "Me", "0100", TreeBuilder.SELF)
+        ) as TreeBuilder.Result.Ok).workspace
+        val drafts = mapOf("t:42" to "hello draft", "a:0100" to "second")
+
+        val text = Backup.exportFull(
+            settings = Settings(),
+            styles = emptyMap(),
+            groups = emptyList(),
+            membership = emptyMap(),
+            contacts = emptyList(),
+            messages = emptyList(),
+            blocklist = emptyList(),
+            trees = workspace,
+            messageDrafts = drafts
+        )
+        assertTrue(text.contains("\"version\": 5"))
+        val restored = Backup.parse(text)
+        assertTrue(Backup.SECTION_TREES in restored.sectionsPresent)
+        assertTrue(Backup.SECTION_MESSAGES in restored.sectionsPresent)
+        assertEquals(
+            TreeBuilder.ensureDefaults(workspace), restored.trees
+        )
+        assertEquals(drafts, restored.messageDrafts)
+    }
+
+    @Test
+    fun oldV4BackupParsesWithTreesAndDraftsAbsent() {
+        val v4 = """
+            {"format":"lephono-backup","version":4,
+             "sections":["settings","messages"],
+             "settings":{},"styles":[],"groups":[],"messages":[]}
+        """.trimIndent()
+        val restored = Backup.parse(v4)
+        assertEquals(null, restored.trees)
+        assertTrue(restored.messageDrafts.isEmpty())
+        assertTrue(Backup.SECTION_TREES !in restored.sectionsPresent)
     }
 }

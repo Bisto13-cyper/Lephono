@@ -228,5 +228,12 @@ data class LineInfo(
     val carrier: String,
     val number: String,
     /** SHA-256 hex of the ICCID when the OS exposes it, else "" (Batch 5). */
-    val iccidHash: String = ""
+    val iccidHash: String = "",
+    /** Batch D: OS says this subscription is an embedded SIM (eSIM). */
+    val isEmbedded: Boolean = false,
+    /**
+     * Batch D: current data network label from the OS ("2G".."5G"/"LTE"),
+     * "" when unknown/no permission. A momentary radio fact, not stored.
+     */
+    val networkLabel: String = ""
 )

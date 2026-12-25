@@ -239,6 +239,69 @@ object Relations {
         return out
     }
 
+    // ---- Focus mode + edit history (Batch A) -----------------------------
+
+    /** The focused person, their direct relations, and only those edges. */
+    data class Focus(val nodeKeys: List<String>, val edges: List<Edge>)
+
+    /**
+     * Direct-relations-only view of [focusKey]: the person plus everyone
+     * with an edge to or from them (both directions count), restricted to
+     * [visibleKeys], and only the edges touching the focused person — an
+     * edge between two neighbours is not a direct relation of the focus.
+     * Neighbours keep first-seen edge order so the view is stable.
+     */
+    fun focus(
+        edges: List<Edge>,
+        focusKey: String,
+        visibleKeys: Set<String>
+    ): Focus {
+        if (focusKey !in visibleKeys) return Focus(emptyList(), emptyList())
+        val direct = edges.filter {
+            (it.fromKey == focusKey && it.toKey in visibleKeys) ||
+                (it.toKey == focusKey && it.fromKey in visibleKeys)
+        }
+        val neighbours = LinkedHashSet<String>()
+        for (edge in direct) {
+            neighbours.add(if (edge.fromKey == focusKey) edge.toKey else edge.fromKey)
+        }
+        return Focus(listOf(focusKey) + neighbours, direct)
+    }
+
+    /**
+     * Bounded undo/redo stacks over immutable graph snapshots. The caller
+     * pushes the state *before* an edit; [undo]/[redo] swap the current
+     * state with the top of the opposite stack. A fresh edit clears redo.
+     */
+    class History<T>(private val limit: Int = 50) {
+        private val undoStack = ArrayDeque<T>()
+        private val redoStack = ArrayDeque<T>()
+
+        val canUndo: Boolean get() = undoStack.isNotEmpty()
+        val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+        /** Record [stateBeforeEdit]; any redo future is discarded. */
+        fun push(stateBeforeEdit: T) {
+            undoStack.addLast(stateBeforeEdit)
+            while (undoStack.size > limit) undoStack.removeFirst()
+            redoStack.clear()
+        }
+
+        /** State to restore, or null when there is nothing to undo. */
+        fun undo(current: T): T? {
+            val previous = undoStack.removeLastOrNull() ?: return null
+            redoStack.addLast(current)
+            return previous
+        }
+
+        /** State to re-apply, or null when there is nothing to redo. */
+        fun redo(current: T): T? {
+            val next = redoStack.removeLastOrNull() ?: return null
+            undoStack.addLast(current)
+            return next
+        }
+    }
+
     // ---- Layout (deterministic; positions in graph units) ----
 
     data class Point(val x: Float, val y: Float)

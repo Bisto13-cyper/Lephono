@@ -62,6 +62,30 @@ object DialpadInput {
     /** Long-press delete: clear the whole input. */
     fun clear(): State = State("", 0, 0)
 
+    /**
+     * Clipboard text reduced to what the dialpad can hold, for paste at
+     * the cursor (replacing any selection via [insert]): digits (Arabic
+     * digits normalised), `*` and `#` for codes, and a `+` only when it
+     * leads. Spaces, dashes and letters are dropped, so pasting
+     * "+20 100-123" or "call *100# now" lands as a dialable string.
+     * Capped so a huge clipboard cannot wedge the entry field.
+     */
+    fun sanitizedPaste(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        val out = StringBuilder()
+        for (c in text.trim()) {
+            when {
+                c in '0'..'9' -> out.append(c)
+                c in '٠'..'٩' -> out.append('0' + (c - '٠'))
+                c in '۰'..'۹' -> out.append('0' + (c - '۰'))
+                c == '*' || c == '#' -> out.append(c)
+                c == '+' && out.isEmpty() -> out.append(c)
+            }
+            if (out.length >= 32) break
+        }
+        return out.toString()
+    }
+
     // ---- Display formatting with an exact offset map ----
 
     /**

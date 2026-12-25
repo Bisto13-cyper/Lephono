@@ -110,6 +110,7 @@ import com.lephono.bisto.platform.SmsBubbles
 import com.lephono.bisto.platform.Ussd
 import com.lephono.bisto.platform.ScreeningPrefs
 import com.lephono.bisto.ui.CallEndButton
+import com.lephono.bisto.ui.CsvImportExportActions
 import com.lephono.bisto.ui.CallScreenBackground
 import com.lephono.bisto.ui.IncomingStylePreview
 import com.lephono.bisto.ui.Accents
@@ -325,7 +326,11 @@ private fun SettingsCategoryScreen(
                     HorizontalDivider()
                     ManagerNavRow(R.string.c19_tags, R.string.settings_tags_summary) { onOpenManager("tags") }
                     HorizontalDivider()
+                    ManagerNavRow(R.string.tb_settings_tree, R.string.tb_settings_tree_summary) { onOpenManager("tree") }
+                    HorizontalDivider()
                     ManagerNavRow(R.string.b3_import_export, R.string.import_export_summary) { onOpenManager("importexport") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.section_theme_scoped_body) { onOpenManager("theme:contacts") }
                 }
                 "phone" -> {
                     ManagerNavRow(R.string.settings_phone_general, R.string.settings_phone_general_summary) { onOpenManager("phonegeneral") }
@@ -347,6 +352,8 @@ private fun SettingsCategoryScreen(
                     ManagerNavRow(R.string.s18_sim_title, R.string.settings_sim_summary) { onOpenManager("sim") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.b6_ussd_settings_title, R.string.settings_ussd_summary) { onOpenManager("ussd") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.section_theme_scoped_body) { onOpenManager("theme:phone") }
                 }
                 "messages" -> {
                     // 1.9.20: every Messages setting is its own tap row
@@ -371,16 +378,22 @@ private fun SettingsCategoryScreen(
                         if (index > 0) HorizontalDivider()
                         ManagerNavRow(title, summary) { onOpenManager(key) }
                     }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.section_theme_scoped_body) { onOpenManager("theme:messages") }
                 }
                 "recent" -> {
                     ManagerNavRow(R.string.blocked_list, R.string.settings_blocked_summary) { onOpenManager("blockedsettings") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.settings_recent_general, R.string.settings_recent_general_summary) { onOpenManager("recentgeneral") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.section_theme_scoped_body) { onOpenManager("theme:recent") }
                 }
                 "notes" -> {
                     ManagerNavRow(R.string.settings_notes_general, R.string.settings_cat_notes_summary) { onOpenManager("notesgeneral") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.b7_memory_title, R.string.settings_memory_summary) { onOpenManager("memory") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.s18_theme_title, R.string.section_theme_scoped_body) { onOpenManager("theme:notes") }
                 }
                 else -> {
                     ManagerNavRow(R.string.settings_app_general, R.string.settings_app_general_summary) { onOpenManager("appgeneral") }
@@ -388,11 +401,19 @@ private fun SettingsCategoryScreen(
                     ManagerNavRow(R.string.s18_theme_title, R.string.s18_theme_body) { onOpenManager("theme") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.s18_backup_title, R.string.s18_backup_body) { onOpenManager("backup") }
+                    // Default-role setting is visible only while a role
+                    // is not held (item 8), checked live on open/resume.
+                    val roleTick = rememberResumeTick()
+                    val anyRoleMissing = remember(roleTick) {
+                        !Role.isDialer(context) || !Role.isDefaultSms(context) ||
+                            !Role.isCallScreeningActive(context)
+                    }
                     listOf(
                         "permissions", "defaults", "notifications", "storage",
                         "memory", "icons", "diagnostics", "features",
                         "experimental", "applock"
-                    ).forEach { key ->
+                    ).filter { it != "defaults" || anyRoleMissing }
+                        .forEach { key ->
                         HorizontalDivider()
                         ManagerNavRow(
                             titleRes = MANAGERS.firstOrNull { it.first == key }?.second
@@ -424,6 +445,27 @@ private fun SettingsCategoryScreen(
  * Used where a feature's editing lives only in its manager/dedicated
  * screen (items 14/15/17) so the group itself holds no controls.
  */
+/**
+ * Live-check tick (Batch C item 8): increments every time the app
+ * resumes, so role/permission state is re-read from Android when the
+ * owner comes back from system settings instead of trusting a stale
+ * value. Reading state never requests anything.
+ */
+@Composable
+private fun rememberResumeTick(): Int {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) tick++
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    return tick
+}
+
 @Composable
 private fun ManagerNavRow(
     titleRes: Int,
@@ -919,7 +961,7 @@ private fun TabThemeRow(tabKey: String, settings: Settings, onPick: (String?) ->
         FilterChip(
             selected = settings.tabThemes[tabKey] == null,
             onClick = { onPick(null) },
-            label = { Text(stringResource(R.string.follow_app)) }
+            label = { Text(stringResource(R.string.app_theme)) }
         )
         Settings.THEMES.forEach { t ->
             FilterChip(
@@ -963,6 +1005,7 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "experimental" to R.string.s18_exp_title,
     "applock" to R.string.s18_lock_title,
     "tags" to R.string.c19_tags,
+    "tree" to R.string.tb_settings_tree,
     "groupvisibility" to R.string.l19_hide_groups,
     "importexport" to R.string.b3_import_export,
     "appgeneral" to R.string.settings_app_general,
@@ -1011,7 +1054,8 @@ private fun ManagerScreen(
     onBack: () -> Unit
 ) {
     val titleRes = MANAGERS.firstOrNull { it.first == manager }?.second
-        ?: R.string.s18_managers
+        ?: if (manager.startsWith("theme:")) R.string.s18_theme_title
+        else R.string.s18_managers
     Column(
         Modifier
             .fillMaxSize()
@@ -1039,12 +1083,13 @@ private fun ManagerScreen(
             "theme" -> ThemeManager(settings, set)
             "icons" -> IconManager(settings, set)
             "backup" -> BackupManager(model, settings)
-            "speeddial" -> SpeedDialManager(settings, set)
+            "speeddial" -> SpeedDialManager(model, settings, set)
             "diagnostics" -> DiagnosticsManager()
             "features" -> FeatureTogglesManager(settings, set)
             "experimental" -> ExperimentalManager(settings, set)
             "applock" -> AppLockManager(settings, set)
             "tags" -> TagsManager()
+            "tree" -> TreeSettingsManager()
             "groupvisibility" -> GroupVisibilityManager(model)
             "importexport" -> ImportExportManager(model)
             "appgeneral" -> AppGeneralManager(settings, set)
@@ -1053,7 +1098,7 @@ private fun ManagerScreen(
             "phonegeneral" -> PhoneGeneralManager(model, settings, set, onRequestRole)
             "smsrole" -> SmsRoleManager(model, onRequestSmsRole)
             "gestures" -> GesturesManager(settings, set)
-            "recording" -> RecordingManager()
+            "recording" -> RecordingManager(settings, set)
             "postcall" -> PostCallManager(settings, set)
             "callscreen" -> CallScreenSection(onOpenBlocked = onOpenBlocked)
             "screening" -> ScreeningManager(onRequestScreeningRole)
@@ -1076,6 +1121,12 @@ private fun ManagerScreen(
             "recentgeneral" -> RecentGeneralManager(model, settings, set)
             "notesgeneral" -> NotesGeneralManager(onOpenManager)
             "about" -> AboutManager()
+            else -> if (manager.startsWith("theme:")) {
+                ThemeManager(
+                    settings, set,
+                    scopedSection = manager.removePrefix("theme:")
+                )
+            }
         }
         Spacer(Modifier.size(30.dp))
     }
@@ -1308,8 +1359,9 @@ SectionCard {
 /**
  * Import/Export (1.9.17): dedicated sub-screen inside Settings.
  * The Contacts settings group holds only a tappable row; the VCF export/
- * import actions (system picker; Google Drive is chosen inside that same
- * picker — Lephono has no INTERNET permission), the explanatory notes,
+ * import actions (system picker; Google Drive chosen inside that same
+ * picker is not Drive sign-in — signed-in Drive backup is Backup
+ * Manager's Drive card), the explanatory notes,
  * status and the duplicate-confirmation dialog all live here. Import
  * parses first and asks before writing; nothing is overwritten.
  * Back returns to Settings (ManagerScreen / BackHandler).
@@ -1380,9 +1432,9 @@ private fun ImportExportManager(model: AppModel) {
         }
     }
     // Batch 3 (spec §5): Import/Export is the last area in Contacts
-    // settings. VCF/vCard via the system picker; Google Drive is
-    // chosen inside that same picker (Lephono has no INTERNET
-    // permission and no direct Drive access — the picker text below
+    // settings. VCF/vCard via the system picker; Google Drive chosen
+    // inside that same picker is not Drive sign-in (Batch D signed-in
+    // Drive backup lives in Backup Manager — the picker text below
     // says so). Import parses first and asks before writing.
     SectionCard {
         Text(
@@ -1407,6 +1459,13 @@ private fun ImportExportManager(model: AppModel) {
             }) {
             Text(stringResource(R.string.b3_import_contacts))
         }
+        Spacer(Modifier.size(6.dp))
+        CsvImportExportActions(
+            model = model,
+            exportContacts = model.contacts.collectAsState().value,
+            compact = false,
+            onStatus = { status = it }
+        )
         Spacer(Modifier.size(6.dp))
         Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
             Text(stringResource(R.string.b3_export_drive))
@@ -1670,59 +1729,66 @@ private fun PhoneGeneralManager(model: AppModel, settings: Settings, set: ((Sett
     val roleHeld = model.roleHeld.collectAsState().value
     val roleAvailable = model.roleAvailable.collectAsState().value
     var showDiag by remember { mutableStateOf(false) }
+    // Live check on open/resume (item 8); never auto-requests the role.
+    val resumeTick = rememberResumeTick()
+    androidx.compose.runtime.LaunchedEffect(resumeTick) { model.refreshRole() }
 SectionCard {
     Text(
         stringResource(R.string.settings_phone),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary
     )
-    Spacer(Modifier.size(6.dp))
-    Text(
-        text = if (roleHeld) stringResource(R.string.role_held)
-        else stringResource(R.string.role_not_held),
-        style = MaterialTheme.typography.bodyLarge
-    )
-    Text(
-        stringResource(R.string.role_explain),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Spacer(Modifier.size(10.dp))
+    // Default-role setting: visible only while the role is NOT held
+    // (item 8). Once Lephono is the phone app this whole block is gone.
     if (!roleHeld) {
-        if (roleAvailable) {
-            Button(onClick = onRequestRole) {
-                Text(stringResource(R.string.role_request))
-            }
-        } else {
-            Text(
-                stringResource(R.string.role_not_available),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-    }
-    Spacer(Modifier.size(6.dp))
-    Text(
-        stringResource(R.string.diag_check),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.clickable { showDiag = !showDiag }
-    )
-    if (showDiag) {
-        val report = com.lephono.bisto.platform.Role.diagnose(context)
         Spacer(Modifier.size(6.dp))
         Text(
-            stringResource(R.string.diag_note),
+            text = if (roleHeld) stringResource(R.string.role_held)
+            else stringResource(R.string.role_not_held),
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Text(
+            stringResource(R.string.role_explain),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        DiagLine(R.string.diag_available, report.available)
-        DiagLine(R.string.diag_held, report.held)
-        DiagLine(R.string.diag_handles_dial, report.handlesDial)
-        DiagLine(R.string.diag_incall, report.hasInCallService)
-        DiagLine(R.string.diag_call_perm, report.callPermission)
-        DiagLine(R.string.diag_phone_state, report.phoneStatePermission)
-        DiagLine(R.string.diag_call_log, report.callLogPermission)
+        Spacer(Modifier.size(10.dp))
+        if (!roleHeld) {
+            if (roleAvailable) {
+                Button(onClick = onRequestRole) {
+                    Text(stringResource(R.string.role_request))
+                }
+            } else {
+                Text(
+                    stringResource(R.string.role_not_available),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.diag_check),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable { showDiag = !showDiag }
+        )
+        if (showDiag) {
+            val report = com.lephono.bisto.platform.Role.diagnose(context)
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(R.string.diag_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            DiagLine(R.string.diag_available, report.available)
+            DiagLine(R.string.diag_held, report.held)
+            DiagLine(R.string.diag_handles_dial, report.handlesDial)
+            DiagLine(R.string.diag_incall, report.hasInCallService)
+            DiagLine(R.string.diag_call_perm, report.callPermission)
+            DiagLine(R.string.diag_phone_state, report.phoneStatePermission)
+            DiagLine(R.string.diag_call_log, report.callLogPermission)
+        }
     }
     Spacer(Modifier.size(4.dp))
     SettingsRow(
@@ -1742,6 +1808,8 @@ private fun SmsRoleManager(model: AppModel, onRequestSmsRole: () -> Unit) {
     val context = LocalContext.current
     val smsHeld = model.smsRoleHeld.collectAsState().value
     val smsAvailable = model.smsRoleAvailable.collectAsState().value
+    val resumeTick = rememberResumeTick()
+    androidx.compose.runtime.LaunchedEffect(resumeTick) { model.refreshRole() }
 SectionCard {
     Text(
         stringResource(R.string.sms_role),
@@ -1821,21 +1889,76 @@ SectionCard {
 }
 
 @Composable
-private fun RecordingManager() {
+private fun RecordingManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
     val context = LocalContext.current
-SectionCard {
-    Text(
-        stringResource(R.string.recording_title),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary
-    )
-    Spacer(Modifier.size(6.dp))
-    Text(
-        stringResource(R.string.recording_body),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-}
+    val resumeTick = rememberResumeTick()
+    val micGranted = remember(resumeTick) {
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    SectionCard {
+        Text(
+            stringResource(R.string.recording_title),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.recording_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(10.dp))
+        // Honest status (Batch C item 9): mic-side only, no fake
+        // full-call recording, and no stock-dialer delegation button —
+        // Android exposes no public API for it, so it is stated, not
+        // simulated.
+        Text(
+            stringResource(R.string.recording_mic_only_status),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.recording_stock_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(
+                if (micGranted) R.string.recording_permission_granted
+                else R.string.recording_permission_missing
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(R.string.recording_legal),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+        Spacer(Modifier.size(6.dp))
+        SettingsRow(
+            title = stringResource(R.string.recording_enable),
+            trailing = {
+                Switch(
+                    checked = settings.featureEnabled(
+                        Settings.FEATURE_CALL_RECORDING
+                    ),
+                    onCheckedChange = { v ->
+                        set {
+                            it.copy(
+                                featureToggles = it.featureToggles +
+                                    (Settings.FEATURE_CALL_RECORDING to v)
+                            )
+                        }
+                    }
+                )
+            }
+        )
+    }
 }
 
 @Composable
@@ -2718,6 +2841,74 @@ SectionCard {
             )
         }
     )
+    // Clear History (item 13): call log only, confirmed, honest failure.
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearStatus by remember { mutableStateOf<String?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    val clearScope = rememberCoroutineScope()
+    Spacer(Modifier.size(8.dp))
+    Button(
+        onClick = { confirmClear = true },
+        enabled = !clearing &&
+            model.calls.collectAsState().value.isNotEmpty()
+    ) {
+        Text(stringResource(R.string.clear_call_history))
+    }
+    if (clearStatus != null) {
+        Spacer(Modifier.size(6.dp))
+        Text(
+            clearStatus ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { if (!clearing) confirmClear = false },
+            title = { Text(stringResource(R.string.clear_call_history)) },
+            text = { Text(stringResource(R.string.clear_call_history_body)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !clearing,
+                    onClick = {
+                        clearing = true
+                        val hadCalls = model.calls.value.isNotEmpty()
+                        clearScope.launch {
+                            val deleted = withContext(Dispatchers.IO) {
+                                com.lephono.bisto.data.CallLogRepo(context)
+                                    .clearHistory()
+                            }
+                            clearing = false
+                            confirmClear = false
+                            model.refreshCalls()
+                            clearStatus = if (
+                                deleted > 0 || (deleted == 0 && !hadCalls)
+                            ) {
+                                context.getString(
+                                    R.string.clear_call_history_done, deleted
+                                )
+                            } else {
+                                context.getString(
+                                    R.string.clear_call_history_failed
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.clear_call_history),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !clearing,
+                    onClick = { confirmClear = false }
+                ) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
     SettingsRow(
         title = stringResource(R.string.missed_reminder),
         subtitle = stringResource(R.string.missed_reminder_body),
@@ -2817,6 +3008,44 @@ SectionCard {
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }
+}
+
+// ---- Tree settings (Batch B) --------------------------------------------------
+// Settings > Contacts > Tree: one tap row into the Relationship Manager
+// (default + custom relation types with repeatable flags), which edits
+// the same workspace the Tree Builder reads. Back from the Relationship
+// Manager returns here, then to Contacts settings.
+
+@Composable
+private fun TreeSettingsManager() {
+    var showRelationships by remember { mutableStateOf(false) }
+    BackHandler(enabled = showRelationships) { showRelationships = false }
+    if (showRelationships) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { showRelationships = false }) {
+                Icon(
+                    lephonoActionIcon("back"),
+                    contentDescription = stringResource(R.string.back)
+                )
+            }
+            Text(
+                stringResource(R.string.tb_rel_manager),
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+        RelationshipManagerScreen()
+    } else {
+        SectionCard {
+            ManagerTitle(R.string.tb_settings_tree)
+            ManagerBody(R.string.tb_settings_tree_summary)
+            ManagerNavRow(
+                R.string.tb_rel_manager, R.string.tb_settings_rel_summary
+            ) { showRelationships = true }
+        }
+    }
 }
 
 // ---- Tags Manager (1.9) -------------------------------------------------------
@@ -3219,6 +3448,10 @@ private fun DefaultsManager(
 ) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
+    // Live check on open and on resume (item 8): returning from Android's
+    // default-apps screen re-reads every role. Nothing auto-requests.
+    val resumeTick = rememberResumeTick()
+    androidx.compose.runtime.LaunchedEffect(resumeTick) { tick++ }
     val dialerHeld = remember(tick) { Role.isDialer(context) }
     val dialerAvailable = remember(tick) { Role.isAvailable(context) }
     val smsHeld = remember(tick) { Role.isDefaultSms(context) }
@@ -3245,22 +3478,33 @@ private fun DefaultsManager(
         ManagerTitle(R.string.s18_defaults_title)
         ManagerBody(R.string.s18_defaults_body)
 
-        DefaultRoleRow(
-            titleRes = R.string.s18_defaults_dialer,
-            held = dialerHeld,
-            available = dialerAvailable,
-            currentPackage = defaultDialerPkg,
-            onRequest = onRequestRole
-        )
-        DefaultRoleRow(
-            titleRes = R.string.s18_defaults_sms,
-            held = smsHeld,
-            available = smsAvailable,
-            currentPackage = defaultSmsPkg,
-            onRequest = onRequestSmsRole
-        )
+        // Only roles Lephono does NOT hold are shown (item 8).
+        if (!dialerHeld) {
+            DefaultRoleRow(
+                titleRes = R.string.s18_defaults_dialer,
+                held = dialerHeld,
+                available = dialerAvailable,
+                currentPackage = defaultDialerPkg,
+                onRequest = onRequestRole
+            )
+        }
+        if (!smsHeld) {
+            DefaultRoleRow(
+                titleRes = R.string.s18_defaults_sms,
+                held = smsHeld,
+                available = smsAvailable,
+                currentPackage = defaultSmsPkg,
+                onRequest = onRequestSmsRole
+            )
+        }
+        if (dialerHeld && smsHeld && screeningActive) {
+            Text(
+                stringResource(R.string.defaults_all_held),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
         // Screening can be active via the dialer role without holding its own.
-        SettingsRow(
+        if (!screeningActive) SettingsRow(
             title = stringResource(R.string.s18_defaults_screening),
             subtitle = stringResource(
                 when {
@@ -3812,15 +4056,156 @@ private fun StorageRow(labelRes: Int, value: String) {
 
 // ---- Theme Manager ------------------------------------------------------------------
 
+/**
+ * One section's theme editor (item 5), shared by the App Theme Manager
+ * and each section's own Theme Manager. Writes only [sectionKey]'s
+ * entries in tabThemes/sectionThemes, so sections are independent and
+ * remembered separately; picking App theme clears the section preset.
+ */
 @Composable
-private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+private fun SectionThemeEditor(
+    sectionKey: String,
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    TabThemeRow(sectionKey, settings) { v ->
+        set { st ->
+            st.copy(
+                tabThemes = if (v == null) st.tabThemes - sectionKey
+                else st.tabThemes + (sectionKey to v)
+            )
+        }
+    }
+    val override = settings.sectionThemes[sectionKey] ?: SectionThemeOverride()
+    fun updateOverride(next: SectionThemeOverride) {
+        set { st ->
+            st.copy(
+                sectionThemes = if (next.isEmpty) st.sectionThemes - sectionKey
+                else st.sectionThemes + (sectionKey to next)
+            )
+        }
+    }
+    ColorPickerField(
+        labelRes = R.string.s18_theme_background,
+        argb = override.background,
+        onPick = { c -> updateOverride(override.copy(background = c)) },
+        onClear = { updateOverride(override.copy(background = 0)) }
+    )
+    ColorPickerField(
+        labelRes = R.string.s18_theme_text,
+        argb = override.text,
+        onPick = { c -> updateOverride(override.copy(text = c)) },
+        onClear = { updateOverride(override.copy(text = 0)) }
+    )
+    ColorPickerField(
+        labelRes = R.string.accent,
+        argb = override.accent,
+        onPick = { c -> updateOverride(override.copy(accent = c)) },
+        onClear = { updateOverride(override.copy(accent = 0)) }
+    )
+    ColorPickerField(
+        labelRes = R.string.b8_shadow,
+        argb = override.shadow,
+        onPick = { c -> updateOverride(override.copy(shadow = c)) },
+        onClear = { updateOverride(override.copy(shadow = 0)) }
+    )
+    Spacer(Modifier.size(10.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            stringResource(R.string.b8_font_size),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            if (override.fontScale == 0f) {
+                stringResource(R.string.b8_inherit)
+            } else {
+                stringResource(
+                    R.string.b8_font_size_value,
+                    (override.fontScale * 100).toInt()
+                )
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+    Slider(
+        value = if (override.fontScale == 0f) {
+            ThemeEngine.clampFontScale(settings.fontScale)
+        } else {
+            override.fontScale
+        },
+        onValueChange = { v ->
+            updateOverride(
+                override.copy(fontScale = ThemeEngine.clampFontScale(v))
+            )
+        },
+        valueRange = ThemeEngine.FONT_SCALE_MIN..ThemeEngine.FONT_SCALE_MAX,
+        steps = 8
+    )
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = override.fontScale == 0f,
+            onClick = { updateOverride(override.copy(fontScale = 0f)) },
+            label = { Text(stringResource(R.string.b8_inherit)) }
+        )
+        FilterChip(
+            selected = override.fontStyle.isEmpty(),
+            onClick = { updateOverride(override.copy(fontStyle = "")) },
+            label = {
+                Text(
+                    stringResource(R.string.b8_font_style) + ": " +
+                        stringResource(R.string.b8_inherit)
+                )
+            }
+        )
+        Settings.FONT_STYLES.forEach { style ->
+            FilterChip(
+                selected = override.fontStyle == style,
+                onClick = { updateOverride(override.copy(fontStyle = style)) },
+                label = {
+                    Text(
+                        fontStyleLabel(style),
+                        fontFamily = lephonoFontFamily(style)
+                    )
+                }
+            )
+        }
+    }
+    Spacer(Modifier.size(8.dp))
+    TextButton(onClick = {
+        set { st ->
+            st.copy(
+                sectionThemes = st.sectionThemes - sectionKey,
+                tabThemes = st.tabThemes - sectionKey
+            )
+        }
+    }) {
+        Text(stringResource(R.string.b8_section_reset))
+    }
+}
+
+@Composable
+private fun ThemeManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit,
+    scopedSection: String? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var savedThemes by remember { mutableStateOf(SavedThemes.all(context)) }
     var themeStatus by remember { mutableStateOf<String?>(null) }
     var savingTheme by remember { mutableStateOf(false) }
     var exportingTheme by remember { mutableStateOf<SavedThemes.SavedTheme?>(null) }
-    var section by remember { mutableStateOf("contacts") }
+    var section by remember(scopedSection) {
+        mutableStateOf(scopedSection ?: "contacts")
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -3885,6 +4270,23 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
                 }
             }
         }
+    }
+
+    if (scopedSection != null) {
+        // Per-section Theme Manager (item 5): edits only this section.
+        // "App theme" removes the section choice so it follows the app
+        // again; every other section keeps its own remembered choice.
+        SectionCard {
+            ManagerTitle(R.string.s18_theme_title)
+            Text(
+                tabLabel(scopedSection),
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.size(6.dp))
+            ManagerBody(R.string.section_theme_scoped_body)
+            SectionThemeEditor(scopedSection, settings, set)
+        }
+        return
     }
 
     SectionCard {
@@ -4171,127 +4573,7 @@ private fun ThemeManager(settings: Settings, set: ((Settings) -> Settings) -> Un
             }
         }
         Spacer(Modifier.size(8.dp))
-        TabThemeRow(section, settings) { v ->
-            set { st ->
-                st.copy(
-                    tabThemes = if (v == null) st.tabThemes - section
-                    else st.tabThemes + (section to v)
-                )
-            }
-        }
-        val override = settings.sectionThemes[section] ?: SectionThemeOverride()
-        fun updateOverride(next: SectionThemeOverride) {
-            set { st ->
-                st.copy(
-                    sectionThemes = if (next.isEmpty) st.sectionThemes - section
-                    else st.sectionThemes + (section to next)
-                )
-            }
-        }
-        ColorPickerField(
-            labelRes = R.string.s18_theme_background,
-            argb = override.background,
-            onPick = { c -> updateOverride(override.copy(background = c)) },
-            onClear = { updateOverride(override.copy(background = 0)) }
-        )
-        ColorPickerField(
-            labelRes = R.string.s18_theme_text,
-            argb = override.text,
-            onPick = { c -> updateOverride(override.copy(text = c)) },
-            onClear = { updateOverride(override.copy(text = 0)) }
-        )
-        ColorPickerField(
-            labelRes = R.string.accent,
-            argb = override.accent,
-            onPick = { c -> updateOverride(override.copy(accent = c)) },
-            onClear = { updateOverride(override.copy(accent = 0)) }
-        )
-        ColorPickerField(
-            labelRes = R.string.b8_shadow,
-            argb = override.shadow,
-            onPick = { c -> updateOverride(override.copy(shadow = c)) },
-            onClear = { updateOverride(override.copy(shadow = 0)) }
-        )
-        Spacer(Modifier.size(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                stringResource(R.string.b8_font_size),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                if (override.fontScale == 0f) {
-                    stringResource(R.string.b8_inherit)
-                } else {
-                    stringResource(
-                        R.string.b8_font_size_value,
-                        (override.fontScale * 100).toInt()
-                    )
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Slider(
-            value = if (override.fontScale == 0f) {
-                ThemeEngine.clampFontScale(settings.fontScale)
-            } else {
-                override.fontScale
-            },
-            onValueChange = { v ->
-                updateOverride(
-                    override.copy(fontScale = ThemeEngine.clampFontScale(v))
-                )
-            },
-            valueRange = ThemeEngine.FONT_SCALE_MIN..ThemeEngine.FONT_SCALE_MAX,
-            steps = 8
-        )
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = override.fontScale == 0f,
-                onClick = { updateOverride(override.copy(fontScale = 0f)) },
-                label = { Text(stringResource(R.string.b8_inherit)) }
-            )
-            FilterChip(
-                selected = override.fontStyle.isEmpty(),
-                onClick = { updateOverride(override.copy(fontStyle = "")) },
-                label = {
-                    Text(
-                        stringResource(R.string.b8_font_style) + ": " +
-                            stringResource(R.string.b8_inherit)
-                    )
-                }
-            )
-            Settings.FONT_STYLES.forEach { style ->
-                FilterChip(
-                    selected = override.fontStyle == style,
-                    onClick = { updateOverride(override.copy(fontStyle = style)) },
-                    label = {
-                        Text(
-                            fontStyleLabel(style),
-                            fontFamily = lephonoFontFamily(style)
-                        )
-                    }
-                )
-            }
-        }
-        Spacer(Modifier.size(8.dp))
-        TextButton(onClick = {
-            set { st ->
-                st.copy(
-                    sectionThemes = st.sectionThemes - section,
-                    tabThemes = st.tabThemes - section
-                )
-            }
-        }) {
-            Text(stringResource(R.string.b8_section_reset))
-        }
+        SectionThemeEditor(section, settings, set)
 
         // ---- Saved themes (spec §11.3; also in Memory Management) ----
         Spacer(Modifier.size(18.dp))
@@ -4670,12 +4952,35 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
  * fields lives anywhere else.
  */
 @Composable
-private fun SpeedDialManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
+private fun SpeedDialManager(
+    model: AppModel,
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    val context = LocalContext.current
+    var pickerSlot by remember { mutableStateOf<String?>(null) }
+    var numberChoice by remember {
+        mutableStateOf<Pair<String, com.lephono.bisto.core.Contact>?>(null)
+    }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    fun put(slot: String, value: String) {
+        set { st ->
+            st.copy(
+                speedDial = com.lephono.bisto.core.SpeedDial
+                    .withSlot(st.speedDial, slot, value)
+            )
+        }
+    }
+
     SectionCard {
         ManagerTitle(R.string.speed_dial)
         ManagerBody(R.string.speed_dial_body)
-        for (d in 1..9) {
-            val key = d.toString()
+        // Nine slots, empty by default (item 7). Each slot: edit the
+        // number/USSD code, pick a person, tap to call/run, or clear.
+        // Every change persists immediately through Settings/Prefs.
+        for (slot in com.lephono.bisto.core.SpeedDial.SLOTS) {
+            val value = settings.speedDial[slot] ?: ""
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4683,26 +4988,158 @@ private fun SpeedDialManager(settings: Settings, set: ((Settings) -> Settings) -
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (settings.arabicDigits) com.lephono.bisto.ui.toArabicDigits(key) else key,
+                    if (settings.arabicDigits) {
+                        com.lephono.bisto.ui.toArabicDigits(slot)
+                    } else {
+                        slot
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.width(30.dp)
                 )
                 OutlinedTextField(
-                    value = settings.speedDial[key] ?: "",
-                    onValueChange = { v ->
-                        set { st ->
-                            st.copy(
-                                speedDial = if (v.isBlank()) st.speedDial - key
-                                else st.speedDial + (key to v)
-                            )
-                        }
-                    },
+                    value = value,
+                    onValueChange = { v -> put(slot, v) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.code_value)) }
+                    placeholder = { Text(stringResource(R.string.code_value)) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Phone
+                    )
+                )
+                IconButton(onClick = { pickerSlot = slot }) {
+                    Icon(
+                        lephonoTabIcon("contacts", settings.iconStyle, "person"),
+                        contentDescription = stringResource(
+                            R.string.speed_dial_pick_contact, slot
+                        )
+                    )
+                }
+                IconButton(
+                    enabled = value.isNotBlank(),
+                    onClick = {
+                        when (
+                            com.lephono.bisto.core.SpeedDial.actionFor(value)
+                        ) {
+                            com.lephono.bisto.core.SpeedDial.Action.USSD -> {
+                                val code = com.lephono.bisto.core.Phones
+                                    .ussdCode(value)
+                                if (code != null) {
+                                    status = context.getString(
+                                        R.string.speed_dial_ussd_sent, code
+                                    )
+                                    Ussd.send(context, code, null) { result ->
+                                        status = when (result) {
+                                            is Ussd.Result.Response ->
+                                                result.text
+                                            else -> context.getString(
+                                                R.string.ussd_failed
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            com.lephono.bisto.core.SpeedDial.Action.CALL ->
+                                com.lephono.bisto.platform.Dialer
+                                    .place(context, value)
+                            com.lephono.bisto.core.SpeedDial.Action.INVALID_CODE ->
+                                status = context.getString(
+                                    R.string.speed_dial_invalid
+                                )
+                            com.lephono.bisto.core.SpeedDial.Action.EMPTY ->
+                                status = context.getString(
+                                    R.string.speed_dial_unset, slot
+                                )
+                        }
+                    }
+                ) {
+                    Icon(
+                        lephonoActionIcon("call"),
+                        contentDescription = stringResource(
+                            R.string.speed_dial_tap_slot, slot
+                        )
+                    )
+                }
+                IconButton(
+                    enabled = value.isNotBlank(),
+                    onClick = { put(slot, "") }
+                ) {
+                    Icon(
+                        lephonoActionIcon("delete"),
+                        contentDescription = stringResource(
+                            R.string.speed_dial_clear_slot, slot
+                        )
+                    )
+                }
+            }
+            val who = if (value.isBlank()) {
+                null
+            } else {
+                model.nameFor(value)
+            }
+            if (who != null) {
+                Text(
+                    who,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 30.dp)
                 )
             }
         }
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    pickerSlot?.let { slot ->
+        com.lephono.bisto.ui.ContactPickerDialog(
+            contacts = model.contacts.collectAsState().value
+                .filter { it.numbers.isNotEmpty() },
+            title = stringResource(R.string.speed_dial_pick_contact, slot),
+            onPick = { contact ->
+                pickerSlot = null
+                if (contact != null) {
+                    if (contact.numbers.size > 1) {
+                        numberChoice = slot to contact
+                    } else {
+                        contact.primary?.let { put(slot, it.number) }
+                    }
+                }
+            },
+            onDismiss = { pickerSlot = null }
+        )
+    }
+    numberChoice?.let { (slot, contact) ->
+        AlertDialog(
+            onDismissRequest = { numberChoice = null },
+            title = { Text(contact.name) },
+            text = {
+                Column {
+                    contact.numbers.forEach { row ->
+                        TextButton(onClick = {
+                            put(slot, row.number)
+                            numberChoice = null
+                        }) {
+                            Text(
+                                listOf(row.label, row.number)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { numberChoice = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }
 
@@ -4720,6 +5157,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var restoreTags by remember { mutableStateOf(true) }
     var restoreNotes by remember { mutableStateOf(true) }
     var restoreSims by remember { mutableStateOf(true) }
+    var restoreTrees by remember { mutableStateOf(true) }
     var applying by remember { mutableStateOf(false) }
 
     val prefs = remember { Prefs(context) }
@@ -4762,7 +5200,16 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                     }
                     val restored = Backup.parse(text)
                     if (restored.isEmpty) {
-                        status = context.getString(R.string.backup_failed)
+                        // Batch D: say why — newer backup vs not a backup.
+                        status = context.getString(
+                            when (Backup.inspect(text)) {
+                                Backup.Inspection.TOO_NEW -> R.string.drive_too_new
+                                Backup.Inspection.NOT_A_BACKUP,
+                                Backup.Inspection.EMPTY ->
+                                    R.string.drive_not_importable
+                                Backup.Inspection.OK -> R.string.backup_failed
+                            }
+                        )
                         pendingRestore = null
                     } else {
                         pendingRestore = restored
@@ -4773,6 +5220,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         restoreTags = !restored.tags.isEmpty
                         restoreNotes = !restored.notes.isEmpty
                         restoreSims = !restored.sims.isEmpty
+                        restoreTrees = restored.trees?.trees?.isNotEmpty() == true
                         status = null
                     }
                 } catch (t: Throwable) {
@@ -4832,6 +5280,22 @@ private fun BackupManager(model: AppModel, settings: Settings) {
             style = MaterialTheme.typography.bodyMedium
         )
         ManagerBody(R.string.s18_backup_drive_body)
+    }
+
+    // Batch D item 6: real Drive sign-in backup/restore. A downloaded,
+    // integrity-checked backup lands in the same selective-restore
+    // checkboxes below as a file-picker restore.
+    DriveBackupSection(settings) { restored ->
+        pendingRestore = restored
+        restoreContacts = restored.contacts.isNotEmpty()
+        restoreMessages = restored.messages.isNotEmpty()
+        restoreSettings = restored.settings != null
+        restoreBlocklist = restored.blocklist.isNotEmpty()
+        restoreTags = !restored.tags.isEmpty
+        restoreNotes = !restored.notes.isEmpty
+        restoreSims = !restored.sims.isEmpty
+        restoreTrees = restored.trees?.trees?.isNotEmpty() == true
+        status = null
     }
 
     SectionCard {
@@ -4910,6 +5374,15 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 enabled = !pending.sims.isEmpty,
                 onChange = { restoreSims = it }
             )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.tb_backup_section_trees,
+                    pending.trees?.trees?.size ?: 0
+                ),
+                checked = restoreTrees,
+                enabled = pending.trees?.trees?.isNotEmpty() == true,
+                onChange = { restoreTrees = it }
+            )
             ManagerBody(R.string.s18_backup_messages_note)
             Button(
                 onClick = {
@@ -4928,7 +5401,8 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                             blocklist = restoreBlocklist,
                                             tags = restoreTags,
                                             notes = restoreNotes,
-                                            sims = restoreSims
+                                            sims = restoreSims,
+                                            trees = restoreTrees
                                         ),
                                         applySettings = { st ->
                                             model.updateSettings { st }

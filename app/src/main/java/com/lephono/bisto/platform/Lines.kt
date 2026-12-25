@@ -11,6 +11,8 @@ import android.telephony.SubscriptionManager
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.LineInfo
 import com.lephono.bisto.core.Phones
+import com.lephono.bisto.core.SimManualNumber
+import com.lephono.bisto.core.SimNetworkLabel
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.SimIdentities
 import java.security.MessageDigest
@@ -56,7 +58,13 @@ object Lines {
         val colourArgb: Int,
         /** Badge shape id from core.SimBadges (Batch 5 identity). */
         val shape: String = "circle",
-        val description: String = ""
+        val description: String = "",
+        /** Owner-pinned text badge (Batch D), "" = none. */
+        val badgeLabel: String = "",
+        /** Effective number: manual when set, else the OS number. */
+        val number: String = "",
+        /** True when [number] is the owner's manual entry, not the OS's. */
+        val numberIsManual: Boolean = false
     )
 
     // Slot colours, chosen to stay readable on the app's dark and light themes.
@@ -127,6 +135,25 @@ object Lines {
                 } catch (t: Throwable) {
                     ""
                 }
+                // Batch D item 10: what the OS actually reports — embedded
+                // SIM and the current data network type. Both are shown
+                // as detected facts in SIM Manager, separately from the
+                // owner's pinned badge label; unknown stays blank.
+                val isEmbedded = try {
+                    i.isEmbedded
+                } catch (t: Throwable) {
+                    false
+                }
+                val networkLabel = try {
+                    val tm = context.getSystemService(
+                        android.telephony.TelephonyManager::class.java
+                    )?.createForSubscriptionId(i.subscriptionId)
+                    @Suppress("MissingPermission")
+                    val type = tm?.dataNetworkType ?: 0
+                    SimNetworkLabel.of(type)
+                } catch (t: Throwable) {
+                    ""
+                }
                 out.add(
                     LineInfo(
                         subId = i.subscriptionId,
@@ -135,7 +162,9 @@ object Lines {
                             .ifBlank { shortLabelForSlot(i.simSlotIndex) },
                         carrier = carrier,
                         number = number,
-                        iccidHash = iccidHash
+                        iccidHash = iccidHash,
+                        isEmbedded = isEmbedded,
+                        networkLabel = networkLabel
                     )
                 )
             }
@@ -180,7 +209,14 @@ object Lines {
             colourArgb = identity?.badgeColor?.takeIf { it != 0 }
                 ?: colourFor(context, line.subId, line.slot),
             shape = identity?.badgeShape ?: "circle",
-            description = identity?.description.orEmpty()
+            description = identity?.description.orEmpty(),
+            badgeLabel = identity?.badgeLabel.orEmpty(),
+            number = SimManualNumber.effective(
+                identity?.manualNumber.orEmpty(), line.number
+            ).number,
+            numberIsManual = SimManualNumber.effective(
+                identity?.manualNumber.orEmpty(), line.number
+            ).source == SimManualNumber.Source.MANUAL
         )
     }
 

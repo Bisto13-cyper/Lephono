@@ -23,8 +23,10 @@ import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.SmartKind
 import com.lephono.bisto.core.SimIdentitiesCodec
 import com.lephono.bisto.core.SimIdentity
+import com.lephono.bisto.core.SimManualNumber
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.core.ThemeEngine
+import com.lephono.bisto.core.TreeBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -48,24 +50,32 @@ import java.util.Locale
  * from lephono_message_meta), conversation meta (pin/archive/colour,
  * bubble shape/default colour) and message groups. Group background
  * image files are not included, so restored groups keep colour only.
- * v1/v2/v3 files still restore; absent sections simply stay untouched.
+ * v5 (Batch B): + trees (every named Tree Builder tree, the active
+ * tree and the Relationship Manager definitions, as its own selective
+ * section) and message drafts (per-conversation composer drafts,
+ * carried with the messages section).
+ * v1/v2/v3/v4 files still restore; absent sections simply stay untouched.
  *
  * Deliberately never included: the codes vault (its key lives in the
  * Keystore and cannot leave the device), the app-lock PIN hash, call
  * history, contact photos, and the scheduled-backup folder URI.
  *
- * Google Drive: there is no Drive API/sign-in. Export/restore/scheduled
- * backup all go through the Storage Access Framework picker, where the
- * owner can pick a Drive file/folder; Lephono only ever gets access to
- * what was picked.
+ * Google Drive (Batch D): real Drive backup/restore lives in
+ * [DriveBackup] (Drive REST v3, drive.file scope, system account
+ * sign-in). The Storage Access Framework picker remains as the manual
+ * route — picking a Drive file/folder there is NOT Drive sign-in, and
+ * the UI labels the two routes separately.
  */
 object Backup {
 
+    /** Newest backup format this build can restore (v5, Batch B). */
+    const val FORMAT_VERSION = 5
+
     const val HEADER =
-        "Lephono backup v4. May contain: settings, per-contact colours and ring modes, " +
-            "groups and their members, contacts, messages, message/conversation " +
-            "meta and message groups, blocklist, tags, notes, " +
-            "call notes and callmarks, SIM identities. " +
+        "Lephono backup v5. May contain: settings, per-contact colours and ring modes, " +
+            "groups and their members, contacts, messages and message drafts, " +
+            "message/conversation meta and message groups, blocklist, tags, notes, " +
+            "call notes and callmarks, SIM identities, trees. " +
             "Does not contain: call history, contact photos, the codes vault, or the app-lock PIN."
 
     const val SECTION_CONTACTS = "contacts"
@@ -75,9 +85,10 @@ object Backup {
     const val SECTION_TAGS = "tags"
     const val SECTION_NOTES = "notes"
     const val SECTION_SIMS = "sims"
+    const val SECTION_TREES = "trees"
     val ALL_SECTIONS = setOf(
         SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST,
-        SECTION_TAGS, SECTION_NOTES, SECTION_SIMS
+        SECTION_TAGS, SECTION_NOTES, SECTION_SIMS, SECTION_TREES
     )
 
     data class BackupContact(
@@ -178,7 +189,8 @@ object Backup {
         val blocklist: Boolean = true,
         val tags: Boolean = true,
         val notes: Boolean = true,
-        val sims: Boolean = true
+        val sims: Boolean = true,
+        val trees: Boolean = true
     ) {
         fun includes(section: String): Boolean = when (section) {
             SECTION_CONTACTS -> contacts
@@ -188,6 +200,7 @@ object Backup {
             SECTION_TAGS -> tags
             SECTION_NOTES -> notes
             SECTION_SIMS -> sims
+            SECTION_TREES -> trees
             else -> false
         }
     }
@@ -205,15 +218,25 @@ object Backup {
         val messageMeta: BackupMessageMeta = BackupMessageMeta(),
         val conversationMeta: BackupConversationMeta = BackupConversationMeta(),
         val messageGroups: List<MessageGroup> = emptyList(),
+        /** Tree Builder workspace (v5); null when the file has no trees. */
+        val trees: TreeBuilder.Workspace? = null,
+        /** Message drafts by storage key (v5, with the messages section). */
+        val messageDrafts: Map<String, String> = emptyMap(),
         /** Sections actually present in the file (v1 files: settings only). */
-        val sectionsPresent: Set<String> = emptySet()
+        val sectionsPresent: Set<String> = emptySet(),
+        /** Backup format version from the file, 0 when absent/unknown. */
+        val version: Int = 0,
+        /** When the backup was exported (epoch ms), 0 when absent. */
+        val exportedAt: Long = 0L
     ) {
         val isEmpty: Boolean
             get() = settings == null && styles.isEmpty() && groups.isEmpty() &&
                 contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty() &&
                 tags.isEmpty && notes.isEmpty && sims.isEmpty &&
                 messageMeta.isEmpty && conversationMeta.isEmpty &&
-                messageGroups.isEmpty()
+                messageGroups.isEmpty() &&
+                (trees == null || trees.trees.isEmpty()) &&
+                messageDrafts.isEmpty()
     }
 
     data class Applied(
@@ -227,12 +250,45 @@ object Backup {
         val notesAdded: Int = 0,
         val simsApplied: Int = 0,
         val messageMetaApplied: Int = 0,
+        val treesApplied: Int = 0,
+        val draftsApplied: Int = 0,
         /** Restored identities no inserted SIM matched (kept, unmatched). */
         val simsUnmatched: List<String> = emptyList()
     ) {
         val anyApplied: Boolean
             get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
-                blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0
+                blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0 ||
+                treesApplied > 0 || draftsApplied > 0
+    }
+
+    /** Why a candidate backup file can or cannot be restored. */
+    enum class Inspection {
+        OK,
+        /** Not JSON, or not a Lephono backup at all. */
+        NOT_A_BACKUP,
+        /** Made by a newer Lephono; restoring it here could lose data. */
+        TOO_NEW,
+        /** Recognizable but carries no restorable section. */
+        EMPTY
+    }
+
+    /**
+     * Validate a candidate backup before offering restore (Batch D
+     * item 6: only importable backups are listed/applied). Integrity of
+     * the bytes themselves (SHA-256) is checked by the Drive layer;
+     * this checks format, version and that something restorable exists.
+     */
+    fun inspect(text: String): Inspection {
+        val root = try {
+            JSONObject(text)
+        } catch (t: Throwable) {
+            return Inspection.NOT_A_BACKUP
+        }
+        if (root.optString("format") != "lephono-backup") {
+            return Inspection.NOT_A_BACKUP
+        }
+        if (root.optInt("version", 1) > FORMAT_VERSION) return Inspection.TOO_NEW
+        return if (parse(text).isEmpty) Inspection.EMPTY else Inspection.OK
     }
 
     // ---- Export -------------------------------------------------------------
@@ -268,11 +324,13 @@ object Backup {
         sims: BackupSims = BackupSims(),
         messageMeta: BackupMessageMeta = BackupMessageMeta(),
         conversationMeta: BackupConversationMeta = BackupConversationMeta(),
-        messageGroups: List<MessageGroup> = emptyList()
+        messageGroups: List<MessageGroup> = emptyList(),
+        trees: TreeBuilder.Workspace? = null,
+        messageDrafts: Map<String, String> = emptyMap()
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
-        root.put("version", 4)
+        root.put("version", 5)
         root.put("note", HEADER)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("sections", JSONArray(sections.sorted()))
@@ -348,6 +406,15 @@ object Backup {
             if (messageGroups.isNotEmpty()) {
                 root.put("messageGroups", messageGroupsToJson(messageGroups))
             }
+            if (messageDrafts.isNotEmpty()) {
+                val drafts = JSONArray()
+                for ((key, text) in messageDrafts.toSortedMap()) {
+                    drafts.put(
+                        JSONObject().put("key", key).put("text", text)
+                    )
+                }
+                root.put("messageDrafts", drafts)
+            }
         }
 
         if (SECTION_BLOCKLIST in sections) {
@@ -357,6 +424,9 @@ object Backup {
         if (SECTION_TAGS in sections) root.put("tags", tagsToJson(tags))
         if (SECTION_NOTES in sections) root.put("notes", notesToJson(notes))
         if (SECTION_SIMS in sections) root.put("sims", simsToJson(sims))
+        if (SECTION_TREES in sections && trees != null) {
+            root.put("trees", TreeStore.toJson(trees))
+        }
         return root.toString(2)
     }
 
@@ -626,6 +696,18 @@ object Backup {
         } catch (t: Throwable) {
             emptyList()
         }
+        val trees = try {
+            TreeStore.load(
+                context, context.getString(R.string.family_tree_title)
+            )
+        } catch (t: Throwable) {
+            null
+        }
+        val messageDrafts = try {
+            MessageDrafts.all(context)
+        } catch (t: Throwable) {
+            emptyMap()
+        }
         return exportFull(
             settings = settings,
             styles = styles,
@@ -639,7 +721,9 @@ object Backup {
             sims = sims,
             messageMeta = messageMeta,
             conversationMeta = conversationMeta,
-            messageGroups = messageGroups
+            messageGroups = messageGroups,
+            trees = trees,
+            messageDrafts = messageDrafts
         )
     }
 
@@ -684,7 +768,11 @@ object Backup {
     fun parse(text: String): Restored {
         return try {
             val root = JSONObject(text)
-            if (root.optString("format") != "lephono-backup") {
+            if (root.optString("format") != "lephono-backup" ||
+                root.optInt("version", 1) > FORMAT_VERSION
+            ) {
+                // Wrong format, or a newer Lephono's backup: refuse whole
+                // rather than half-applying sections we may misread.
                 Restored(null, emptyList(), emptyList())
             } else {
                 val present = HashSet<String>()
@@ -698,8 +786,9 @@ object Backup {
                 if (root.has("tags")) present.add(SECTION_TAGS)
                 if (root.has("notes")) present.add(SECTION_NOTES)
                 if (root.has("sims")) present.add(SECTION_SIMS)
+                if (root.has("trees")) present.add(SECTION_TREES)
                 if (root.has("messageMeta") || root.has("conversationMeta") ||
-                    root.has("messageGroups")
+                    root.has("messageGroups") || root.has("messageDrafts")
                 ) {
                     present.add(SECTION_MESSAGES)
                 }
@@ -787,12 +876,34 @@ object Backup {
                         ?: BackupConversationMeta(),
                     messageGroups = root.optJSONArray("messageGroups")
                         ?.let { messageGroupsFromJson(it) } ?: emptyList(),
-                    sectionsPresent = present
+                    trees = root.optJSONObject("trees")
+                        ?.let { TreeStore.fromJson(it) },
+                    messageDrafts = messageDraftsFromJson(
+                        root.optJSONArray("messageDrafts")
+                    ),
+                    sectionsPresent = present,
+                    version = root.optInt("version", 1),
+                    exportedAt = root.optLong("exportedAt", 0L)
                 )
             }
         } catch (t: Throwable) {
             Restored(null, emptyList(), emptyList())
         }
+    }
+
+    private fun messageDraftsFromJson(
+        arr: JSONArray?
+    ): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        arr?.let {
+            for (i in 0 until it.length()) {
+                val o = it.optJSONObject(i) ?: continue
+                val key = o.optString("key")
+                val text = o.optString("text")
+                if (key.isNotBlank() && text.isNotEmpty()) out[key] = text
+            }
+        }
+        return out
     }
 
     private fun stringSet(arr: JSONArray?): Set<String> {
@@ -1082,6 +1193,8 @@ object Backup {
         var notesAdded = 0
         var simsApplied = 0
         var messageMetaApplied = 0
+        var treesApplied = 0
+        var draftsApplied = 0
         val simsUnmatched = ArrayList<String>()
         val db = Db(context.applicationContext)
 
@@ -1322,18 +1435,27 @@ object Backup {
                             candidate.iccidHash, candidate.carrier, candidate.number
                         ) != null
                     }
+                    // Batch D item 11: a manual number (or badge label)
+                    // already on this device is never blanked by a
+                    // restore whose copy lacks it.
+                    val existingIdentity = SimIdentities.all(context)
+                        .firstOrNull { it.key == identity.key }
+                        ?: line?.let { SimIdentities.forLine(context, it) }
+                    val merged = SimManualNumber.mergeRestored(
+                        existingIdentity, identity
+                    )
                     val toStore = if (line != null) {
-                        identity.copy(
+                        merged.copy(
                             subId = line.subId,
                             iccidHash = line.iccidHash.ifBlank { identity.iccidHash },
                             carrier = line.carrier.ifBlank { identity.carrier },
                             slotHistory = if (
                                 line.slot >= 0 &&
-                                identity.slotHistory.lastOrNull() != line.slot
+                                merged.slotHistory.lastOrNull() != line.slot
                             ) {
-                                identity.slotHistory + line.slot
+                                merged.slotHistory + line.slot
                             } else {
-                                identity.slotHistory
+                                merged.slotHistory
                             }
                         )
                     } else {
@@ -1344,7 +1466,7 @@ object Backup {
                                 identity.carrier.ifBlank { identity.key }
                             }
                         )
-                        identity
+                        merged
                     }
                     SimIdentities.put(context, toStore)
                     if (identity.isDefault) defaultKey = toStore.key
@@ -1367,6 +1489,29 @@ object Backup {
             }
         }
 
+        if (selection.messages && restored.messageDrafts.isNotEmpty()) {
+            try {
+                draftsApplied = MessageDrafts.restoreAll(
+                    context, restored.messageDrafts
+                )
+            } catch (t: Throwable) {
+            }
+        }
+
+        if (selection.trees && restored.trees != null &&
+            restored.trees.trees.isNotEmpty()
+        ) {
+            try {
+                val current = TreeStore.load(
+                    context, context.getString(R.string.family_tree_title)
+                )
+                val merged = TreeBuilder.merge(current, restored.trees)
+                TreeStore.save(context, merged)
+                treesApplied = restored.trees.trees.size
+            } catch (t: Throwable) {
+            }
+        }
+
         return Applied(
             contactsAdded = contactsAdded,
             contactsSkipped = contactsSkipped,
@@ -1378,6 +1523,8 @@ object Backup {
             notesAdded = notesAdded,
             simsApplied = simsApplied,
             messageMetaApplied = messageMetaApplied,
+            treesApplied = treesApplied,
+            draftsApplied = draftsApplied,
             simsUnmatched = simsUnmatched
         )
     }
@@ -1404,7 +1551,11 @@ object ScheduledBackup {
         val prefs = Prefs(context)
         val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pending = pendingIntent(context)
-        if (!prefs.scheduledBackupEnabled() || prefs.backupFolderUri() == null) {
+        // Batch D: the alarm also serves automatic Drive backup, which
+        // needs no SAF folder — either destination keeps it armed.
+        val safWanted = prefs.scheduledBackupEnabled() &&
+            prefs.backupFolderUri() != null
+        if (!safWanted && !prefs.driveAutoEnabled()) {
             try {
                 alarms.cancel(pending)
             } catch (t: Throwable) {
@@ -1412,7 +1563,13 @@ object ScheduledBackup {
             return
         }
         val intervalMs = prefs.scheduledBackupIntervalDays() * 24L * 60L * 60L * 1000L
-        val lastOk = prefs.lastBackupSuccessAt()
+        // Drive-only auto backup is due from its own last success, not
+        // from an unrelated (or absent) folder backup.
+        val lastOk = if (prefs.driveAutoEnabled() && !safWanted) {
+            prefs.lastDriveSuccessAt()
+        } else {
+            prefs.lastBackupSuccessAt()
+        }
         val next = if (lastOk > 0) {
             maxOf(System.currentTimeMillis() + 60_000L, lastOk + intervalMs)
         } else {
@@ -1441,8 +1598,32 @@ object ScheduledBackup {
      */
     fun runNow(context: Context, notifyOnFailure: Boolean = true): String? {
         val prefs = Prefs(context)
+        // Batch D: automatic Drive backup rides the same alarm/interval.
+        // It is attempted independently of the SAF folder and recorded
+        // separately; a Drive failure never masks a folder success (or
+        // the other way round) in the recorded state, but the returned
+        // error names whichever failed so the UI/notification is honest.
+        var driveError: String? = null
+        if (prefs.driveAutoEnabled()) {
+            driveError = try {
+                DriveBackup.backupNow(context, prefs.load())
+            } catch (t: Throwable) {
+                t.message ?: t.javaClass.simpleName
+            }
+            prefs.recordDriveResult(
+                success = driveError == null, error = driveError
+            )
+            if (driveError != null && notifyOnFailure) notifyFailure(context)
+        }
         val folderUri = prefs.backupFolderUri()
-            ?: return fail(context, prefs, "no folder chosen", notifyOnFailure)
+        if (folderUri == null) {
+            // Drive-only automatic backup is a complete configuration.
+            return if (prefs.driveAutoEnabled()) {
+                driveError
+            } else {
+                fail(context, prefs, "no folder chosen", notifyOnFailure)
+            }
+        }
         return try {
             val settings = prefs.load()
             val text = Backup.collectFull(context, settings)
@@ -1458,7 +1639,7 @@ object ScheduledBackup {
                 out.write(text.toByteArray(Charsets.UTF_8))
             } ?: return fail(context, prefs, "could not open backup file", notifyOnFailure)
             prefs.recordBackupResult(success = true)
-            null
+            driveError
         } catch (t: Throwable) {
             fail(context, prefs, t.message ?: t.javaClass.simpleName, notifyOnFailure)
         }

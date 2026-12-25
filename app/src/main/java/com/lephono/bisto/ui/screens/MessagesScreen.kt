@@ -96,7 +96,9 @@ import com.lephono.bisto.data.MessageGroups
 import com.lephono.bisto.data.MessageMetaStore
 import com.lephono.bisto.data.SmsEvents
 import com.lephono.bisto.data.SmsRepo
+import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.Lines
+import com.lephono.bisto.platform.Ussd
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsBubbles
 import com.lephono.bisto.platform.SmsSender
@@ -2914,12 +2916,28 @@ private fun smartKindLabelRes(kind: SmartKind): Int = when (kind) {
 
 /**
  * Tap actions for a recognized span. Nothing runs automatically: opening,
- * calling and emailing happen only from these explicit buttons, and USSD
- * is copy-only.
+ * calling and emailing happen only from these explicit buttons. Batch D
+ * item 12: a phone number asks first and offers the SIM to call with; a
+ * USSD code runs only from its explicit Run button, on the picked SIM,
+ * and only when it is a supported complete code (Phones.ussdCode, the
+ * same validator the dialer uses).
  */
 @Composable
 private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val simBadges = remember(span) {
+        if (span.kind == SmartKind.PHONE || span.kind == SmartKind.USSD) {
+            try {
+                Lines.badges(context)
+            } catch (t: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+    }
+    var ussdRunning by remember(span) { mutableStateOf(false) }
+    var ussdOutcome by remember(span) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(smartKindLabelRes(span.kind))) },
@@ -2949,27 +2967,58 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                         onDismiss()
                     }
                     SmartKind.PHONE -> {
-                        TextButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_DIAL,
-                                            Uri.parse("tel:" + span.normalized)
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                } catch (t: Throwable) {
-                                }
-                                onDismiss()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                stringResource(
-                                    R.string.mm_call_number, span.normalized
-                                ),
+                        // Confirm first, with the SIM choice explicit:
+                        // one button per inserted SIM (badge included),
+                        // plus system-choice when there is no SIM to pick.
+                        Text(
+                            stringResource(
+                                R.string.mm_call_confirm, span.normalized
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (simBadges.isEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    Dialer.place(context, span.normalized)
+                                    onDismiss()
+                                },
                                 modifier = Modifier.fillMaxWidth()
-                            )
+                            ) {
+                                Text(
+                                    stringResource(R.string.mm_call_auto_sim),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        simBadges.forEach { badge ->
+                            TextButton(
+                                onClick = {
+                                    Dialer.place(
+                                        context, span.normalized,
+                                        subId = badge.subId
+                                    )
+                                    onDismiss()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    com.lephono.bisto.ui.SimBadgePill(
+                                        badge.shape,
+                                        Color(badge.colourArgb),
+                                        badge.badgeLabel
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        stringResource(
+                                            R.string.mm_call_with_sim,
+                                            badge.shortLabel + " · " + badge.label
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                     SmartKind.EMAIL -> {
@@ -2998,10 +3047,87 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                     }
                     SmartKind.USSD -> {
                         Text(
-                            stringResource(R.string.mm_ussd_note),
+                            stringResource(R.string.mm_ussd_confirm_note),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        // Run only on this tap, only a supported complete
+                        // code, on the SIM the owner picks.
+                        val supported = Phones.ussdCode(span.normalized) != null
+                        if (supported && !ussdRunning) {
+                            if (simBadges.isEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        ussdRunning = true
+                                        ussdOutcome = null
+                                        Ussd.send(
+                                            context, span.normalized, null
+                                        ) { result ->
+                                            ussdRunning = false
+                                            ussdOutcome = ussdOutcomeText(
+                                                context, result
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            R.string.mm_ussd_run, span.normalized
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            simBadges.forEach { badge ->
+                                TextButton(
+                                    onClick = {
+                                        ussdRunning = true
+                                        ussdOutcome = null
+                                        Ussd.send(
+                                            context, span.normalized,
+                                            badge.subId
+                                        ) { result ->
+                                            ussdRunning = false
+                                            ussdOutcome = ussdOutcomeText(
+                                                context, result
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        com.lephono.bisto.ui.SimBadgePill(
+                                            badge.shape,
+                                            Color(badge.colourArgb),
+                                            badge.badgeLabel
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Text(
+                                            stringResource(
+                                                R.string.mm_ussd_run_with_sim,
+                                                badge.shortLabel + " · " +
+                                                    badge.label
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (ussdRunning) {
+                            Text(
+                                stringResource(R.string.mm_ussd_running),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        ussdOutcome?.let { outcome ->
+                            Spacer(Modifier.size(6.dp))
+                            Text(outcome, style = MaterialTheme.typography.bodyMedium)
+                        }
                         ActionRow(R.string.mm_copy_ussd) {
                             Share.copy(context, span.normalized)
                             toast(context, R.string.mm_copied)
@@ -3017,6 +3143,30 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                 Text(stringResource(R.string.close))
             }
         }
+    )
+}
+
+/** Batch D item 12: carrier reply / honest failure for a tapped USSD code. */
+private fun ussdOutcomeText(
+    context: android.content.Context,
+    result: Ussd.Result
+): String = when (result) {
+    is Ussd.Result.Response ->
+        if (result.text.isBlank()) {
+            context.getString(
+                R.string.mm_ussd_failed,
+                Ussd.diagnosisOf(result)?.let {
+                    ussdProblemMessage(context, it)
+                } ?: ""
+            )
+        } else {
+            context.getString(R.string.mm_ussd_result) + "\n" + result.text
+        }
+    Ussd.Result.HandedOff -> context.getString(R.string.mm_ussd_handed_off)
+    else -> context.getString(
+        R.string.mm_ussd_failed,
+        Ussd.diagnosisOf(result)?.let { ussdProblemMessage(context, it) }
+            ?: result.javaClass.simpleName
     )
 }
 

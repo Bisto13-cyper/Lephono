@@ -18,7 +18,10 @@ object ContactExtras {
         val birthday: String?,
         val websites: List<String>,
         val note: String = "",
-        val company: String = ""
+        val company: String = "",
+        val jobTitle: String = "",
+        val address: String = "",
+        val nickname: String = ""
     )
 
     /** One row of the detail-screen interaction timeline. */
@@ -40,17 +43,22 @@ object ContactExtras {
         var birthday: String? = null
         var note = ""
         var company = ""
+        var jobTitle = ""
+        var address = ""
+        var nickname = ""
         val sites = ArrayList<String>()
         try {
-            // Every kind below keeps its value in data1; data2 is the type.
-            // The old projection read Website.URL from the type column and
-            // took any Event (anniversary included) as the birthday.
+            // Most kinds below keep their value in data1; data2 is the type.
+            // Organisation title lives in data4. The old projection read
+            // Website.URL from the type column and took any Event
+            // (anniversary included) as the birthday.
             context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
                 arrayOf(
                     ContactsContract.Data.MIMETYPE,
                     ContactsContract.Data.DATA1,
-                    ContactsContract.Data.DATA2
+                    ContactsContract.Data.DATA2,
+                    ContactsContract.Data.DATA4
                 ),
                 "${ContactsContract.Data.CONTACT_ID} = ?",
                 arrayOf(contactId.toString()),
@@ -76,14 +84,144 @@ object ContactExtras {
                         }
                         ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
                             if (!value.isNullOrBlank()) company = value
+                            val title = c.getString(3)
+                            if (!title.isNullOrBlank()) jobTitle = title
+                        }
+                        ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
+                            if (!value.isNullOrBlank()) address = value
+                        }
+                        ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE -> {
+                            if (!value.isNullOrBlank()) nickname = value
                         }
                     }
                 }
             }
         } catch (t: Throwable) {
         }
-        return Extras(birthday, sites.distinct(), note, company)
+        return Extras(
+            birthday, sites.distinct(), note, company, jobTitle, address,
+            nickname
+        )
     }
+
+    /**
+     * Set one single-value field (note/company/job title/address/nickname)
+     * for CSV merge: update the existing Data row's column in place where
+     * possible — sibling columns (e.g. organisation title next to company)
+     * are preserved — and only insert a new row when no existing row can be
+     * updated. Nothing is deleted, so a refused write loses nothing.
+     */
+    private fun setSingleValue(
+        context: Context,
+        lookupKey: String,
+        mimeType: String,
+        column: String,
+        value: String,
+        insertExtras: ContentValues.() -> Unit = {}
+    ): Boolean {
+        val clean = value.trim()
+        val contactId = ContactsWriter.contactId(context, lookupKey)
+            ?: return false
+        val rowIds = ArrayList<Long>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data._ID),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND " +
+                    "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(contactId.toString(), mimeType),
+                null
+            )?.use { c -> while (c.moveToNext()) rowIds.add(c.getLong(0)) }
+        } catch (t: Throwable) {
+        }
+        var updatedAny = false
+        for (rowId in rowIds) {
+            try {
+                val uri = android.net.Uri.withAppendedPath(
+                    ContactsContract.Data.CONTENT_URI, rowId.toString()
+                )
+                val values = ContentValues().apply { put(column, clean) }
+                if (context.contentResolver.update(uri, values, null, null) > 0) {
+                    // Aggregated contacts can hold the field on several
+                    // raw contacts; update every writable row so the old
+                    // value cannot win on read-back.
+                    updatedAny = true
+                }
+            } catch (t: Throwable) {
+            }
+        }
+        if (updatedAny) return true
+        if (clean.isBlank()) return rowIds.isEmpty()
+        for (raw in ContactsWriter.rawContacts(context, lookupKey)) {
+            try {
+                val values = ContentValues().apply {
+                    put(ContactsContract.Data.RAW_CONTACT_ID, raw.id)
+                    put(ContactsContract.Data.MIMETYPE, mimeType)
+                    put(column, clean)
+                    insertExtras()
+                }
+                if (context.contentResolver.insert(
+                        ContactsContract.Data.CONTENT_URI, values
+                    ) != null
+                ) {
+                    return true
+                }
+            } catch (t: Throwable) {
+            }
+        }
+        return false
+    }
+
+    fun setNote(context: Context, lookupKey: String, note: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Note.NOTE, note
+        )
+
+    fun setCompany(context: Context, lookupKey: String, company: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.COMPANY, company
+        ) {
+            put(
+                ContactsContract.CommonDataKinds.Organization.TYPE,
+                ContactsContract.CommonDataKinds.Organization.TYPE_WORK
+            )
+        }
+
+    fun setJobTitle(context: Context, lookupKey: String, title: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.TITLE, title
+        ) {
+            put(
+                ContactsContract.CommonDataKinds.Organization.TYPE,
+                ContactsContract.CommonDataKinds.Organization.TYPE_WORK
+            )
+        }
+
+    fun setAddress(context: Context, lookupKey: String, address: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS,
+            address
+        ) {
+            put(
+                ContactsContract.CommonDataKinds.StructuredPostal.TYPE,
+                ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME
+            )
+        }
+
+    fun setNickname(context: Context, lookupKey: String, nickname: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Nickname.NAME, nickname
+        )
 
     /**
      * Write the birthday Event row, trying every raw contact (writable

@@ -236,6 +236,7 @@ fun loadCallSimCandidates(
                 .map { it.handle.id }
                 .toSet(),
             badgeShape = badge?.shape ?: identity?.badgeShape ?: "circle",
+            badgeLabel = badge?.badgeLabel ?: identity?.badgeLabel.orEmpty(),
             badgeColor = badge?.colourArgb ?: identity?.badgeColor ?: 0,
             current = true,
             identityKey = identity?.key.orEmpty()
@@ -276,10 +277,16 @@ fun CallSimBadge(
     result: com.lephono.bisto.core.CallSimResult?,
     modifier: Modifier = Modifier
 ) {
-    val label = result?.label
+    val baseLabel = result?.label
         ?: androidx.compose.ui.res.stringResource(
             com.lephono.bisto.R.string.sim_unknown_short
         )
+    // Batch D item 10: the owner's pinned badge label rides along.
+    val label = if (!result?.badgeLabel.isNullOrBlank()) {
+        "$baseLabel · ${result?.badgeLabel}"
+    } else {
+        baseLabel
+    }
     val colour = when {
         result == null -> Color(0xFF9AA2AE)
         result.badgeColor != 0 -> Color(result.badgeColor)
@@ -312,6 +319,41 @@ fun CallSimBadge(
             softWrap = false,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 110.dp)
+        )
+    }
+}
+
+/**
+ * Batch D item 10: shape/colour badge plus the owner's pinned text
+ * label (SIM/eSIM/5G/Work/…) as one pill. With no label it is just the
+ * shape badge, exactly as before.
+ */
+@androidx.compose.runtime.Composable
+fun SimBadgePill(
+    shape: String,
+    color: Color,
+    badgeLabel: String,
+    modifier: Modifier = Modifier
+) {
+    if (badgeLabel.isBlank()) {
+        SimBadge(shape, color, 22.dp, modifier)
+        return
+    }
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier
+            .background(color.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .semantics { contentDescription = badgeLabel },
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        SimBadge(shape = shape, color = color, size = 13.dp)
+        androidx.compose.foundation.layout.Spacer(Modifier.size(width = 5.dp, height = 1.dp))
+        androidx.compose.material3.Text(
+            text = badgeLabel,
+            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

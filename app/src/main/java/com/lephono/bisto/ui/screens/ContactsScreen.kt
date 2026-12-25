@@ -70,6 +70,7 @@ import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.CsvImportExportActions
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.groupSavedWhere
@@ -116,7 +117,6 @@ fun ContactsScreen(
     var memberNumberDraft by remember { mutableStateOf("") }
     // 1.8: sort mode (persisted), hidden set, import/export status + pending import.
     var sortMode by remember { mutableStateOf(ContactMeta.sortMode(context)) }
-    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     // Batch 4: Open Graph tab (relationship graph) at the top of Contacts.
     var graphTab by rememberSaveable { mutableStateOf(false) }
     // 1.9.14: Blocked tab lives in Contacts (moved out of Recent).
@@ -222,7 +222,7 @@ fun ContactsScreen(
 
     val filtered = remember(
         query, visibleContacts, effectiveGroupFilter, sortMode, calls,
-        tagFilter, tagAssignments, allTags
+        tagAssignments, allTags
     ) {
         var list = Search.contacts(visibleContacts, query)
         // Tag-name search.
@@ -234,9 +234,6 @@ fun ContactsScreen(
                 }
             }
             list = (list + byTag).distinctBy { it.id }
-        }
-        if (tagFilter != null) {
-            list = list.filter { tagFilter in tagAssignments[it.lookupKey].orEmpty() }
         }
         // Email search: Search.contacts knows names/numbers only.
         val q = query.trim().lowercase()
@@ -721,6 +718,13 @@ fun ContactsScreen(
                     TextButton(onClick = { exportAllLauncher.launch("lephono-contacts.vcf") }) {
                         Text(stringResource(R.string.c18_export_all))
                     }
+                    CsvImportExportActions(
+                        model = model,
+                        exportContacts = visibleContacts,
+                        compact = true,
+                        onStatus = { importStatus = it },
+                        onImported = { metaTick++ }
+                    )
                 }
                 if (importStatus != null) {
                     Row(
@@ -761,59 +765,6 @@ fun ContactsScreen(
                                         if (effectiveGroupFilter == g.id) -1L else g.id
                                 },
                                 label = { Text(g.title) }
-                            )
-                        }
-                    }
-                }
-
-                if (allTags.isNotEmpty()) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item {
-                            FilterChip(
-                                selected = tagFilter == null,
-                                onClick = { tagFilter = null },
-                                label = {
-                                    Text(stringResource(R.string.c19_all_tags))
-                                }
-                            )
-                        }
-                        items(allTags) { tag ->
-                            FilterChip(
-                                selected = tagFilter == tag.id,
-                                onClick = {
-                                    tagFilter = if (tagFilter == tag.id) {
-                                        null
-                                    } else {
-                                        tag.id
-                                    }
-                                },
-                                leadingIcon = { TagDot(tag.color) },
-                                label = {
-                                    Text(
-                                        if (tag.category.equals(
-                                                com.lephono.bisto.core
-                                                    .TagDefs.GENERAL,
-                                                ignoreCase = true
-                                            )
-                                        ) {
-                                            tag.name
-                                        } else {
-                                            stringResource(
-                                                R.string.b10_tag_chip,
-                                                com.lephono.bisto.ui
-                                                    .tagCategoryLabel(
-                                                        tag.category
-                                                    ),
-                                                tag.name
-                                            )
-                                        }
-                                    )
-                                }
                             )
                         }
                     }

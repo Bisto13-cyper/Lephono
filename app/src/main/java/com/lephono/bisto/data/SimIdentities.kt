@@ -123,6 +123,7 @@ object SimIdentities {
                     manualNumber = identity.manualNumber,
                     iccidHash = identity.iccidHash,
                     badgeShape = identity.badgeShape,
+                    badgeLabel = identity.badgeLabel,
                     badgeColor = identity.badgeColor,
                     current = false,
                     identityKey = identity.key

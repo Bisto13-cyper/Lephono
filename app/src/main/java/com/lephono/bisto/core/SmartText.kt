@@ -103,13 +103,13 @@ object SmartTextRecognizer {
     // ------------------------------------------------------------------
 
     /** One digit in ASCII, Arabic-Indic or Extended Arabic-Indic form. */
-    private const val D = "[0-9\u0660-\u0669\u06F0-\u06F9]"
+    private const val D = "[0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]"
 
     /** Not preceded by a letter/digit/underscore/@ (i.e. not mid-token). */
-    private const val LB = "(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9_@])"
+    private const val LB = "(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19_@])"
 
     /** Not followed by a letter/digit/underscore. */
-    private const val LA = "(?![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9_])"
+    private const val LA = "(?![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19_])"
 
     /** Arabic-Indic / Extended Arabic-Indic digits to ASCII; rest untouched. */
     private fun asciiDigits(s: String): String = buildString(s.length) {
@@ -117,6 +117,7 @@ object SmartTextRecognizer {
             when (c) {
                 in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
                 in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+                in '\uFF10'..'\uFF19' -> '0' + (c - '\uFF10')
                 else -> c
             }
         )
@@ -217,12 +218,25 @@ object SmartTextRecognizer {
     // USSD
     // ------------------------------------------------------------------
 
+    // Batch D: carriers print codes spaced ("*100 *1#", "* 100 #") and
+    // Arabic/fullwidth keyboards produce ＊١٠٠＃; both are the same code.
+    // Phones.ussdCode is still the validator/normalizer, so a spaced or
+    // fullwidth shape that is not a real code is dropped there.
+    private const val STAR = "[*\\uFF0A\\u066D]"
+    private const val HASH = "[#\\uFF03]"
+    private const val USSD_GAP = "[ \\u00A0\\u202F]?"
     private val USSD_SHAPE = Regex(
-        LB + """(?:\*#\*#${D}+#\*#\*|(?:\*{1,2}|#{1,2}|\*#)${D}+(?:\*\+?${D}+)*#)""" + LA
+        LB + """(?:${STAR}${HASH}${STAR}${HASH}${USSD_GAP}${D}+${USSD_GAP}${HASH}${STAR}${HASH}${STAR}|(?:${STAR}{1,2}|${HASH}{1,2}|${STAR}${HASH})${USSD_GAP}${D}+(?:${USSD_GAP}${STAR}${USSD_GAP}\+?${D}+)*${USSD_GAP}${HASH})""" + LA
     )
 
     private fun collectUssd(text: String, out: MutableList<Cand>) {
         for (m in USSD_SHAPE.findAll(text)) {
+            // A spaced code right after a number is arithmetic
+            // ("2 * 100 # items"), not USSD.
+            if (m.value.any { it == ' ' || it == '\u00A0' || it == '\u202F' }) {
+                val before = text.substring(0, m.range.first).trimEnd()
+                if (before.lastOrNull()?.isDigit() == true) continue
+            }
             // Reuse the dialer's own validator/normalizer so recognition and
             // dialling can never disagree about what a USSD code is.
             val normalized = Phones.ussdCode(m.value) ?: continue
@@ -439,7 +453,7 @@ object SmartTextRecognizer {
 
     /** yyyy-mm-dd / dd-mm-yyyy shapes are dates, not tracking numbers. */
     private fun isDateShaped(raw: String): Boolean {
-        val parts = asciiDigits(raw).split('-', ' ').filter { it.isNotEmpty() }
+        val parts = asciiDigits(raw).split('-', ' ', '/', '.').filter { it.isNotEmpty() }
         if (parts.size != 3) return false
         return (parts[0].length == 4 && parts[1].length <= 2 && parts[2].length <= 2) ||
             (parts[0].length <= 2 && parts[1].length <= 2 && parts[2].length == 4)
@@ -597,13 +611,17 @@ object SmartTextRecognizer {
     // Phone
     // ------------------------------------------------------------------
 
-    private val PHONE_INTL_PLUS = Regex("""(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9])\+${D}(?:[ .()\-]*${D}){6,14}""" + LA)
-    private val PHONE_INTL_00 = Regex(LB + """${D}${D}${D}(?:[ .\-]*${D}){6,14}""" + LA)
-    private val PHONE_EG_MOBILE = Regex(LB + """${D}${D}${D}(?:[ .\-]?${D}){8}""" + LA)
-    private val PHONE_EG_MOBILE_PAREN = Regex("""(?<![A-Za-z0-9])\(${D}${D}${D}\)[ .\-]?${D}{4}[ .\-]?${D}{4}""" + LA)
-    private val PHONE_EG_20 = Regex(LB + """${D}${D}[ .\-]${D}${D}(?:[ .\-]?${D}){8}""" + LA)
+    private val PHONE_INTL_PLUS = Regex("""(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])[+\uFF0B]${D}(?:[ .()\-/\u00A0\u202F]*${D}){6,14}""" + LA)
+    /** "(+20) 101 234 5678" — country code in parentheses. */
+    private val PHONE_INTL_PAREN_CC = Regex(
+        """(?<![A-Za-z0-9])\([+\uFF0B]${D}{1,3}\)[ .\-/\u00A0\u202F]?${D}(?:[ .()\-/\u00A0\u202F]*${D}){5,13}""" + LA
+    )
+    private val PHONE_INTL_00 = Regex(LB + """${D}${D}${D}(?:[ .\-/\u00A0\u202F]*${D}){6,14}""" + LA)
+    private val PHONE_EG_MOBILE = Regex(LB + """${D}${D}${D}(?:[ .\-/\u00A0\u202F]?${D}){8}""" + LA)
+    private val PHONE_EG_MOBILE_PAREN = Regex("""(?<![A-Za-z0-9])\(${D}${D}${D}\)[ .\-/\u00A0\u202F]?${D}{4}[ .\-/\u00A0\u202F]?${D}{4}""" + LA)
+    private val PHONE_EG_20 = Regex(LB + """${D}${D}[ .\-/\u00A0\u202F]${D}${D}(?:[ .\-/\u00A0\u202F]?${D}){8}""" + LA)
     private val PHONE_EG_LANDLINE = Regex(
-        LB + """${D}(?:[ .\-]?${D}){8,9}""" + LA
+        LB + """${D}(?:[ .\-/\u00A0\u202F]?${D}){8,9}""" + LA
     )
     private val EG_AREA_CODES = setOf(
         "02", "03", "040", "045", "046", "047", "048", "050", "055", "057",
@@ -615,19 +633,62 @@ object SmartTextRecognizer {
     )
     private val PHONE_GENERIC_LONG = Regex(LB + """${D}${D}{2,3}[ /\-]${D}{6,8}""" + LA)
     private val PHONE_US = Regex(
-        """(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9])(?:\(${D}{3}\)[ .\-]?|${D}{3}[.\-])${D}{3}[.\-]${D}{4}""" + LA
+        """(?<![A-Za-z0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])(?:\(${D}{3}\)[ .\-/\u00A0\u202F]?|${D}{3}[.\-])${D}{3}[.\-]${D}{4}""" + LA
     )
 
+    // "Order number: 010…" / "رقم الطلب …" — an explicit order/invoice/
+    // account label right before the digits means they are that label's
+    // number, not a phone, unless a call/phone word is nearer still
+    // ("your order arrives today, call 010…").
+    private val ORDER_CONTEXT_LATIN = Regex(
+        """\b(?:order|invoice|account|customer|booking|reservation|reference|ref|ticket|shipment|tracking)\s*(?:number|no\.?|id|code)?\s*[:#]?\s*$"""
+    )
+    private val ORDER_CONTEXT_ARABIC = listOf(
+        "رقم الطلب", "رقم الفاتورة", "رقم الحساب", "رقم الحجز", "رقم الشحنة",
+        "رقم التتبع", "طلب رقم", "فاتورة رقم",
+    )
+    private val HOTLINE_CONTEXT_LATIN = Regex("""\b(?:hotline|call|phone)\b""")
+    private val HOTLINE_CONTEXT_ARABIC = listOf("الخط الساخن", "خط ساخن", "اتصل")
+    private val PHONE_HOTLINE = Regex(LB + """${D}{4,6}""" + LA)
+
     private fun collectPhone(text: String, out: MutableList<Cand>) {
-        fun phone(m: MatchResult, normalized: String) =
-            add(out, SmartKind.PHONE, m.range.first, m.range.last + 1, normalized)
+        fun phone(m: MatchResult, normalized: String) {
+            val start = m.range.first
+            val end = m.range.last + 1
+            if (isDateShaped(m.value)) return
+            val (before, after) = context(text, start, end)
+            val orderDistance = keywordDistance(
+                before, after, ORDER_CONTEXT_LATIN, ORDER_CONTEXT_ARABIC
+            )
+            if (orderDistance != null && orderDistance <= 4) {
+                val phoneDistance = keywordDistance(
+                    before, after, PHONE_CONTEXT_LATIN, PHONE_CONTEXT_ARABIC
+                )
+                if (phoneDistance == null || phoneDistance > orderDistance) return
+            }
+            add(out, SmartKind.PHONE, start, end, normalized)
+        }
+
+        for (m in PHONE_INTL_PAREN_CC.findAll(text)) {
+            val digits = digitsOnly(m.value)
+            if (digits.length in 7..15 && !digits.startsWith("0")) phone(m, "+$digits")
+        }
 
         for (m in PHONE_INTL_PLUS.findAll(text)) {
             val digits = digitsOnly(m.value)
             if (digits.length !in 7..15 || digits.startsWith("0")) continue
             if (".." in m.value || "--" in m.value || "()" in m.value) continue
             if (m.value.count { it == '(' } != m.value.count { it == ')' }) continue
-            phone(m, "+$digits")
+            // "+20 (0)101 234 5678": the parenthesised trunk 0 is not
+            // dialled internationally; drop it for EG-shaped numbers.
+            val effective = if (digits.length == 13 && digits.startsWith("2001") &&
+                digits[4] in "0125"
+            ) {
+                "20" + digits.drop(3)
+            } else {
+                digits
+            }
+            phone(m, "+$effective")
         }
         for (m in PHONE_INTL_00.findAll(text)) {
             val digits = digitsOnly(m.value)
@@ -674,6 +735,26 @@ object SmartTextRecognizer {
             if (digits.length != 10) continue
             if (digits[0] !in '2'..'9') continue
             phone(m, "+1$digits")
+        }
+        // Short hotlines (EG 19xxx/16xxx style) only with explicit
+        // hotline/call context nearby — a bare 5-digit run is far more
+        // often a price, a year fragment or a code.
+        for (m in PHONE_HOTLINE.findAll(text)) {
+            val digits = digitsOnly(m.value)
+            if (digits.length !in 4..6 || digits[0] != '1') continue
+            val (before, after) = context(text, m.range.first, m.range.last + 1)
+            // The label precedes the number ("hotline 19999"). Context
+            // after it must not count: "code 123456, call 010…" would
+            // otherwise turn the code into a hotline.
+            if (!hasKeyword(
+                    before, "", HOTLINE_CONTEXT_LATIN, HOTLINE_CONTEXT_ARABIC, 24
+                )
+            ) continue
+            // An OTP/order label nearer than the hotline word wins.
+            if (hasKeyword(before, after, OTP_EXCLUSION_LATIN, OTP_EXCLUSION_ARABIC, 16)) {
+                continue
+            }
+            phone(m, digits)
         }
     }
 

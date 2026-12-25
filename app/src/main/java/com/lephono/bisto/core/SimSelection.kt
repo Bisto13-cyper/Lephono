@@ -56,6 +56,106 @@ object SimBadges {
     fun isValid(shape: String): Boolean = shape in SHAPES
 
     fun normalize(shape: String): String = if (isValid(shape)) shape else SHAPES[0]
+
+    /**
+     * Batch D item 10: text badge labels the owner can pin on a SIM
+     * identity, shown as a pill next to the shape/colour badge. These are
+     * owner-chosen labels, never claims: "5G"/"VoLTE"/"eSIM" here means
+     * the owner labelled it so. What Android actually reports (embedded
+     * SIM, current data network type) is shown separately in SIM Manager
+     * from LineInfo and never overwrites this choice.
+     */
+    val LABELS: List<String> = listOf(
+        "SIM", "eSIM", "Dual", "2G", "3G", "4G", "5G", "LTE", "VoLTE",
+        "Calls", "Data", "Internet", "Personal", "Work", "Travel"
+    )
+
+    fun isValidLabel(label: String): Boolean = label in LABELS
+
+    /** Unknown/blank label -> "" (no pill), never a guessed one. */
+    fun normalizeLabel(label: String): String =
+        LABELS.firstOrNull { it.equals(label.trim(), ignoreCase = true) } ?: ""
+
+    /** Suggested label from OS facts only; "" when nothing is known. */
+    fun detectedLabel(isEmbedded: Boolean, lineCount: Int): String = when {
+        isEmbedded -> "eSIM"
+        lineCount > 1 -> "Dual"
+        else -> ""
+    }
+}
+
+/**
+ * Batch D item 10: TelephonyManager network-type constant -> short label.
+ * Pure (the ints are the platform constants, copied here so core stays
+ * Android-free): 1 GPRS, 2 EDGE, 3 UMTS, 4 CDMA, 5 EVDO_0, 6 EVDO_A,
+ * 7 1xRTT, 8 HSDPA, 9 HSUPA, 10 HSPA, 11 iDEN, 12 EVDO_B, 13 LTE,
+ * 14 eHRPD, 15 HSPAP, 16 GSM, 17 TD_SCDMA, 18 IWLAN, 19 LTE_CA, 20 NR.
+ * Unknown / no service -> "" (shown as nothing, never guessed).
+ */
+object SimNetworkLabel {
+    fun of(networkType: Int): String = when (networkType) {
+        1, 2, 4, 7, 11, 16 -> "2G"
+        3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G"
+        13, 19 -> "LTE"
+        20 -> "5G"
+        else -> ""
+    }
+}
+
+/**
+ * Batch D item 11: the owner's manual SIM number.
+ *
+ * The number Android reports for a subscription is often empty and
+ * sometimes wrong (it is whatever the carrier wrote on the SIM), so a
+ * manual number, once entered, is the display number and is never
+ * overwritten by the OS value — not by identity sync, not by a backup
+ * restore carrying a blank/older one. It is stored only in the
+ * app-private SIM-identity store (and inside backups the owner exports,
+ * like the rest of the identity).
+ */
+object SimManualNumber {
+    /** Where a displayed SIM number came from; UI must label it. */
+    enum class Source { MANUAL, OS, NONE }
+
+    data class Effective(val number: String, val source: Source)
+
+    /** Manual wins when present; the OS number is only a fallback. */
+    fun effective(manualNumber: String, osNumber: String): Effective = when {
+        manualNumber.isNotBlank() -> Effective(manualNumber.trim(), Source.MANUAL)
+        osNumber.isNotBlank() -> Effective(osNumber.trim(), Source.OS)
+        else -> Effective("", Source.NONE)
+    }
+
+    /**
+     * Acceptable manual entry: blank (clearing) or 7–15 digits with an
+     * optional leading + and spaces/dashes/parentheses as separators.
+     * Arabic-Indic digits count as digits. Letters are refused so a
+     * name typed into the wrong field is never stored as a "number".
+     */
+    fun isValid(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return true
+        val digits = Phones.digits(t)
+        if (digits.length !in 7..15) return false
+        val body = if (t.startsWith("+")) t.drop(1) else t
+        return body.all { c ->
+            c.isDigit() || c in " -()." || c == '\u00A0'
+        }
+    }
+
+    /**
+     * Restore merge for one identity: a manual number already on this
+     * device survives a restore whose copy is blank; a non-blank
+     * restored manual number wins (it is the owner's newer statement
+     * from the backup they chose). Same protection for the badge label.
+     */
+    fun mergeRestored(existing: SimIdentity?, restored: SimIdentity): SimIdentity {
+        if (existing == null) return restored
+        return restored.copy(
+            manualNumber = restored.manualNumber.ifBlank { existing.manualNumber },
+            badgeLabel = restored.badgeLabel.ifBlank { existing.badgeLabel }
+        )
+    }
 }
 
 /**
@@ -83,6 +183,8 @@ data class SimIdentity(
     val manualNumber: String = "",
     val description: String = "",
     val badgeShape: String = SimBadges.SHAPES[0],
+    /** Owner-pinned text badge (SimBadges.LABELS), "" = none. */
+    val badgeLabel: String = "",
     /** ARGB, 0 = slot colour. */
     val badgeColor: Int = 0,
     val isDefault: Boolean = false
@@ -150,7 +252,10 @@ object SimIdentitiesCodec {
                 enc(id.description),
                 enc(SimBadges.normalize(id.badgeShape)),
                 id.badgeColor.toString(),
-                if (id.isDefault) "1" else "0"
+                if (id.isDefault) "1" else "0",
+                // Field 12 (Batch D badge label); older decoders ignore
+                // trailing fields, older files simply lack it.
+                enc(SimBadges.normalizeLabel(id.badgeLabel))
             ).joinToString("\t")
         }
 
@@ -172,7 +277,8 @@ object SimIdentitiesCodec {
                 description = dec(f[7]),
                 badgeShape = SimBadges.normalize(dec(f[8])),
                 badgeColor = f[9].toIntOrNull() ?: 0,
-                isDefault = f[10] == "1"
+                isDefault = f[10] == "1",
+                badgeLabel = if (f.size > 11) SimBadges.normalizeLabel(dec(f[11])) else ""
             )
         }
     }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,12 +23,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,13 +42,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -58,15 +64,21 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.FamilyTree
+import com.lephono.bisto.core.TreeBuilder
 import com.lephono.bisto.data.ActivityLogStore
-import com.lephono.bisto.data.FamilyTreeStore
+import com.lephono.bisto.data.ContactsWriter
+import com.lephono.bisto.data.TreeStore
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.ContactPickerDialog
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.lephonoActionIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlin.math.roundToInt
 
-/** Localised wording for a family kind. */
+/** Localised wording for a family kind (legacy graph surfaces). */
 @Composable
 fun familyKindLabel(kind: String): String = when (kind) {
     FamilyTree.GRANDFATHER -> stringResource(R.string.family_kind_grandfather)
@@ -85,50 +97,192 @@ fun familyKindLabel(kind: String): String = when (kind) {
     else -> relationKindLabel(kind)
 }
 
+/** Localised wording for a Tree Builder relation definition. */
+@Composable
+fun treeRelationLabel(def: TreeBuilder.RelationDef?): String {
+    if (def == null) return ""
+    if (def.customName.isNotBlank()) return def.customName
+    return when (def.id) {
+        TreeBuilder.SELF -> stringResource(R.string.tb_root_self)
+        "spouse" -> stringResource(R.string.tb_kind_spouse)
+        "partner" -> stringResource(R.string.tb_kind_partner)
+        "manager" -> stringResource(R.string.tb_kind_manager)
+        "employee" -> stringResource(R.string.tb_kind_employee)
+        "member" -> stringResource(R.string.tb_kind_member)
+        FamilyTree.GRANDFATHER, FamilyTree.GRANDMOTHER,
+        FamilyTree.GRANDPARENT, FamilyTree.GRANDSON,
+        FamilyTree.GRANDDAUGHTER, FamilyTree.GRANDCHILD,
+        FamilyTree.UNCLE, FamilyTree.AUNT, FamilyTree.UNCLE_AUNT,
+        FamilyTree.NEPHEW, FamilyTree.NIECE, FamilyTree.NEPHEW_NIECE,
+        FamilyTree.COUSIN -> familyKindLabel(def.id)
+        else -> relationKindLabel(def.id)
+    }
+}
+
+private data class AddRequest(
+    val anchorId: String,
+    val slot: TreeBuilder.Slot,
+    val relationId: String? = null,
+    val sourceChosen: Boolean = false,
+    val creatingContact: Boolean = false
+)
+
 /**
- * Family Tree: an independent hierarchical screen (own store, own edges —
- * separate from the relationship graph). Ancestors sit in rows above the
- * root, descendants below, spouses/siblings beside each other. Members
- * are contact references: each contact appears at most once, removing a
- * member never deletes the contact, and every relationship is stored with
- * its inverse so it reads correctly from either side.
+ * General Tree Builder (Batch B), replacing the old single Family Tree
+ * screen: several named trees switched with previous/next arrows, each
+ * rooted at self, built from independent nodes (the same contact may be
+ * reused as many nodes). A node has unlimited children below and at
+ * most one typed side node on each side, each side node nesting its
+ * own subtree horizontally. Every edit autosaves; undo/redo, collapse,
+ * search and branch reorder are built in. Relation types and their
+ * repeatable flags live in Settings > Contacts > Tree > Relationship
+ * Manager and are enforced by [TreeBuilder].
  */
 @Composable
 fun FamilyTreeScreen(
     model: AppModel,
     onBack: () -> Unit,
-    onOpenContact: (Long) -> Unit = {}
+    onOpenContact: (Long) -> Unit = {},
+    onCall: (String) -> Unit = {},
+    onMessage: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val contacts = model.contacts.collectAsState().value
     val byKey = remember(contacts) { contacts.associateBy { it.lookupKey } }
-    var state by remember { mutableStateOf(FamilyTreeStore.load(context)) }
-    var focusedKey by remember { mutableStateOf<String?>(null) }
-    var infoKey by remember { mutableStateOf<String?>(null) }
-    // Add flow: anchor -> kind -> contact.
-    var addAnchor by remember { mutableStateOf<String?>(null) }
-    var addKind by remember { mutableStateOf<String?>(null) }
-    var pickingRoot by remember { mutableStateOf(false) }
-    var editingPair by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var problem by remember { mutableStateOf<FamilyTree.Problem?>(null) }
+    var history by remember {
+        mutableStateOf(
+            TreeBuilder.History(
+                present = TreeStore.load(
+                    context, context.getString(R.string.family_tree_title)
+                )
+            )
+        )
+    }
+    val workspace = history.present
+    val tree = workspace.activeTree
+    val relationLabels = workspace.relationships.associate { def ->
+        def.id to treeRelationLabel(def)
+    } + (TreeBuilder.SELF to stringResource(R.string.tb_root_self))
+
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var infoId by remember { mutableStateOf<String?>(null) }
+    var addRequest by remember { mutableStateOf<AddRequest?>(null) }
+    var editRelationNodeId by remember { mutableStateOf<String?>(null) }
+    var removeNodeId by remember { mutableStateOf<String?>(null) }
+    var problemText by remember { mutableStateOf<String?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var newTreeName by remember { mutableStateOf<String?>(null) }
+    var newTreeRootStage by remember { mutableStateOf(false) }
+    var newTreeCreating by remember { mutableStateOf(false) }
+    var rootPickerOpen by remember { mutableStateOf(false) }
+    var renameTree by remember { mutableStateOf(false) }
+    var deleteTree by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    var fittedFor by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fittedFor by remember { mutableStateOf("") }
+    var centreNodeId by remember { mutableStateOf<String?>(null) }
 
-    fun persist(next: FamilyTree.State) {
-        state = next
-        FamilyTreeStore.save(context, next)
+    fun commit(next: TreeBuilder.Workspace, undoable: Boolean = true) {
+        history = if (undoable) history.push(next)
+        else history.copy(present = next)
+        TreeStore.save(context, next)
     }
-    fun memberOf(contact: Contact) = FamilyTree.Member(
-        lookupKey = contact.lookupKey,
-        name = contact.name,
-        number = contact.primary?.number ?: ""
-    )
-    fun record(title: String, subtitle: String = "") {
+    fun apply(result: TreeBuilder.Result, onOk: (String) -> Unit = {}) {
+        when (result) {
+            is TreeBuilder.Result.Ok -> {
+                commit(result.workspace)
+                onOk(result.nodeId)
+            }
+            is TreeBuilder.Result.Failed -> {
+                problemText = when (result.problem) {
+                    TreeBuilder.Problem.SIDE_OCCUPIED ->
+                        context.getString(R.string.tb_problem_side)
+                    TreeBuilder.Problem.NON_REPEATABLE -> context.getString(
+                        R.string.tb_problem_once,
+                        relationLabels[result.detail] ?: result.detail
+                    )
+                    else -> context.getString(R.string.tb_problem_generic)
+                }
+            }
+        }
+    }
+    fun record(title: String) {
         ActivityLogStore.record(
-            context, ActivityLog.FAMILY_TREE, title, subtitle = subtitle,
+            context, ActivityLog.FAMILY_TREE, title,
             route = ActivityLog.ROUTE_FAMILY_TREE
         )
+    }
+    fun nodeOf(contact: Contact, relationId: String) = TreeBuilder.Node(
+        id = UUID.randomUUID().toString(),
+        contactKey = contact.lookupKey,
+        name = contact.name,
+        number = contact.primary?.number ?: "",
+        relationId = relationId
+    )
+    fun finishAdd(node: TreeBuilder.Node) {
+        val request = addRequest ?: return
+        val currentTree = tree ?: return
+        addRequest = null
+        apply(
+            TreeBuilder.addNode(
+                workspace, currentTree.id, request.anchorId, request.slot, node
+            )
+        ) { nodeId ->
+            selectedId = nodeId
+            record(node.name)
+        }
+    }
+    fun finishNewTree(root: TreeBuilder.Node) {
+        val name = newTreeName ?: return
+        newTreeName = null
+        newTreeRootStage = false
+        newTreeCreating = false
+        apply(
+            TreeBuilder.createTree(
+                workspace, UUID.randomUUID().toString(), name, root
+            )
+        ) { nodeId ->
+            selectedId = nodeId
+            fittedFor = ""
+            record(name)
+        }
+    }
+    fun createContactThen(name: String, number: String, then: (TreeBuilder.Node) -> Unit) {
+        scope.launch {
+            val created = withContext(Dispatchers.IO) {
+                val parts = name.trim().split(Regex("\\s+"))
+                    .filter { it.isNotEmpty() }
+                ContactsWriter.addFull(
+                    context,
+                    ContactsWriter.NewContact(
+                        givenName = parts.firstOrNull() ?: name.trim(),
+                        familyName = parts.drop(1).joinToString(" "),
+                        phones = number.trim().takeIf { it.isNotEmpty() }
+                            ?.let { listOf(ContactsWriter.PhoneEntry(it)) }
+                            ?: emptyList()
+                    )
+                )
+            }
+            if (created == null) {
+                problemText = context.getString(R.string.tb_contact_create_failed)
+                addRequest = null
+                newTreeCreating = false
+            } else {
+                model.refreshContacts()
+                then(
+                    TreeBuilder.Node(
+                        id = UUID.randomUUID().toString(),
+                        contactKey = created.lookupKey
+                            ?: created.contactId?.let { "contact:$it" } ?: "",
+                        name = name.trim(),
+                        number = number.trim(),
+                        relationId = addRequest?.relationId ?: TreeBuilder.SELF
+                    )
+                )
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -144,38 +298,203 @@ fun FamilyTreeScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    stringResource(R.string.family_tree_title),
+                    stringResource(R.string.tb_title),
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    stringResource(R.string.family_tree_subtitle),
+                    stringResource(R.string.tb_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(
+                onClick = {
+                    history = history.undo()
+                    TreeStore.save(context, history.present)
+                },
+                enabled = history.canUndo
+            ) {
+                Icon(
+                    lephonoActionIcon("history"),
+                    contentDescription = stringResource(R.string.tb_undo)
+                )
+            }
+            IconButton(
+                onClick = {
+                    history = history.redo()
+                    TreeStore.save(context, history.present)
+                },
+                enabled = history.canRedo
+            ) {
+                Icon(
+                    lephonoActionIcon("history"),
+                    contentDescription = stringResource(R.string.tb_redo),
+                    modifier = Modifier.rotate(180f)
+                )
+            }
         }
 
-        if (state.members.isEmpty()) {
+        if (tree == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Text(
-                        stringResource(R.string.family_tree_empty),
+                        stringResource(R.string.tb_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.size(16.dp))
-                    androidx.compose.material3.Button(
-                        onClick = { pickingRoot = true }
-                    ) {
-                        Text(stringResource(R.string.family_tree_choose_root))
+                    Button(onClick = { newTreeName = "" }) {
+                        Text(stringResource(R.string.tb_create_first))
                     }
                 }
             }
         } else {
+            // Tree switcher: previous / name / next, wrapping around.
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        commit(TreeBuilder.stepActive(workspace, -1), undoable = false)
+                        selectedId = null
+                        fittedFor = ""
+                    },
+                    enabled = workspace.trees.size > 1
+                ) {
+                    Icon(
+                        lephonoActionIcon("back"),
+                        contentDescription = stringResource(R.string.tb_prev_tree)
+                    )
+                }
+                Column(
+                    Modifier.weight(1f).clickable { renameTree = true },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        tree.name.ifBlank { stringResource(R.string.tb_title) },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        stringResource(R.string.tb_nodes_count, tree.nodes.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        commit(TreeBuilder.stepActive(workspace, 1), undoable = false)
+                        selectedId = null
+                        fittedFor = ""
+                    },
+                    enabled = workspace.trees.size > 1
+                ) {
+                    Icon(
+                        lephonoActionIcon("back"),
+                        contentDescription = stringResource(R.string.tb_next_tree),
+                        modifier = Modifier.rotate(180f)
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = { newTreeName = "" },
+                    label = { Text(stringResource(R.string.tb_new_tree)) }
+                )
+                FilterChip(
+                    selected = searchOpen,
+                    onClick = { searchOpen = !searchOpen },
+                    label = { Text(stringResource(R.string.tb_search_hint)) }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        apply(TreeBuilder.setAllCollapsed(workspace, tree.id, true))
+                    },
+                    label = { Text(stringResource(R.string.tb_collapse_all)) }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        apply(TreeBuilder.setAllCollapsed(workspace, tree.id, false))
+                    },
+                    label = { Text(stringResource(R.string.tb_expand_all)) }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { deleteTree = true },
+                    label = { Text(stringResource(R.string.tb_delete_tree)) }
+                )
+            }
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text(stringResource(R.string.tb_search_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                )
+                val results = remember(tree, searchQuery, relationLabels) {
+                    TreeBuilder.search(tree, searchQuery) { id ->
+                        relationLabels[id] ?: id
+                    }
+                }
+                if (searchQuery.isNotBlank()) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        if (results.isEmpty()) {
+                            Text(
+                                stringResource(R.string.tb_search_none),
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        results.forEach { node ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        commit(
+                                            TreeBuilder.expandAncestors(
+                                                workspace, tree.id, node.id
+                                            ),
+                                            undoable = false
+                                        )
+                                        selectedId = node.id
+                                        centreNodeId = node.id
+                                        searchOpen = false
+                                        searchQuery = ""
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(node.name, Modifier.weight(1f))
+                                Text(
+                                    relationLabels[node.relationId] ?: "",
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
@@ -183,13 +502,9 @@ fun FamilyTreeScreen(
                     val heightPx = with(density) { maxHeight.toPx() }
                     val centre = Offset(widthPx / 2f, heightPx / 2f)
                     val unitPx = with(density) { 1.dp.toPx() }
-                    val layout = remember(state) { FamilyTree.layout(state) }
-                    val generations = remember(state) {
-                        FamilyTree.generations(state)
-                    }
-
-                    fun screenPos(key: String): Offset? {
-                        val p = layout[key] ?: return null
+                    val layout = remember(tree) { TreeBuilder.layout(tree) }
+                    fun screenPos(nodeId: String): Offset? {
+                        val p = layout[nodeId] ?: return null
                         return centre + pan + Offset(
                             p.x * scale * unitPx, p.y * scale * unitPx
                         )
@@ -200,26 +515,34 @@ fun FamilyTreeScreen(
                         val maxX = layout.values.maxOf { it.x }
                         val minY = layout.values.minOf { it.y }
                         val maxY = layout.values.maxOf { it.y }
-                        val spanX = maxOf(maxX - minX, 1f)
-                        val spanY = maxOf(maxY - minY, 1f)
                         scale = minOf(
-                            (maxWidth.value - 150f).coerceAtLeast(90f) / spanX,
-                            (maxHeight.value - 190f).coerceAtLeast(90f) / spanY
-                        ).coerceIn(0.25f, 1.4f)
+                            (maxWidth.value - 150f).coerceAtLeast(90f) /
+                                maxOf(maxX - minX, 1f),
+                            (maxHeight.value - 190f).coerceAtLeast(90f) /
+                                maxOf(maxY - minY, 1f)
+                        ).coerceIn(0.2f, 1.4f)
                         pan = Offset(
                             -(minX + maxX) / 2f * scale * unitPx,
                             -(minY + maxY) / 2f * scale * unitPx
                         )
                     }
-                    LaunchedEffect(state.members.keys, maxWidth, maxHeight) {
-                        if (fittedFor != state.members.keys) {
-                            fittedFor = state.members.keys
+                    LaunchedEffect(tree.id, tree.nodes.keys, maxWidth, maxHeight) {
+                        val key = tree.id + ":" + tree.nodes.keys.hashCode()
+                        if (fittedFor != key) {
+                            fittedFor = key
                             fit()
                         }
                     }
-
+                    LaunchedEffect(centreNodeId, layout) {
+                        val nodeId = centreNodeId ?: return@LaunchedEffect
+                        val p = layout[nodeId] ?: return@LaunchedEffect
+                        pan = Offset(
+                            -p.x * scale * unitPx, -p.y * scale * unitPx
+                        )
+                        centreNodeId = null
+                    }
                     val lineColour = MaterialTheme.colorScheme.primary
-                    val faintColour = MaterialTheme.colorScheme.outline
+                    val sideColour = MaterialTheme.colorScheme.tertiary
                     Box(
                         Modifier.fillMaxSize().pointerInput(Unit) {
                             detectTransformGestures {
@@ -227,7 +550,7 @@ fun FamilyTreeScreen(
                                 if (zoomChange != 1f) {
                                     val old = scale
                                     val next = (old * zoomChange)
-                                        .coerceIn(0.25f, 3f)
+                                        .coerceIn(0.2f, 3f)
                                     val ratio = next / old
                                     pan = centroid - centre -
                                         (centroid - centre - pan) * ratio
@@ -238,70 +561,62 @@ fun FamilyTreeScreen(
                         }
                     ) {
                         Canvas(Modifier.fillMaxSize()) {
-                            val drawn = HashSet<Set<String>>()
-                            for (edge in state.edges) {
-                                if (!drawn.add(setOf(edge.fromKey, edge.toKey))) {
-                                    continue
-                                }
-                                val a = screenPos(edge.fromKey) ?: continue
-                                val b = screenPos(edge.toKey) ?: continue
-                                val genA = generations[edge.fromKey] ?: 0
-                                val genB = generations[edge.toKey] ?: 0
-                                val stroke = Stroke(
-                                    width = 2f * unitPx,
-                                    pathEffect = if (
-                                        FamilyTree.isSpouseKind(edge.kind) ||
-                                        genA == genB
-                                    ) {
-                                        null
-                                    } else if (
-                                        kotlin.math.abs(genA - genB) > 1
-                                    ) {
-                                        PathEffect.dashPathEffect(
-                                            floatArrayOf(8f * unitPx, 8f * unitPx)
+                            for (node in tree.nodes.values) {
+                                if (node.id !in layout) continue
+                                val a = screenPos(node.id) ?: continue
+                                if (!node.collapsed) {
+                                    for (childId in node.children) {
+                                        val b = screenPos(childId) ?: continue
+                                        val midY = (a.y + b.y) / 2f
+                                        drawPath(
+                                            Path().apply {
+                                                moveTo(a.x, a.y + 34f * unitPx)
+                                                lineTo(a.x, midY)
+                                                lineTo(b.x, midY)
+                                                lineTo(b.x, b.y - 34f * unitPx)
+                                            },
+                                            lineColour.copy(alpha = 0.7f),
+                                            style = Stroke(width = 2f * unitPx)
                                         )
-                                    } else {
-                                        null
                                     }
-                                )
-                                val colour = if (genA == genB) {
-                                    faintColour
-                                } else {
-                                    lineColour.copy(alpha = 0.7f)
-                                }
-                                if (genA == genB) {
-                                    drawLine(colour, a, b, strokeWidth = 2f * unitPx)
-                                } else {
-                                    // Elbow connector: down from the upper
-                                    // member, across, down into the lower.
-                                    val upper = if (genA < genB) a else b
-                                    val lower = if (genA < genB) b else a
-                                    val midY = (upper.y + lower.y) / 2f
-                                    drawPath(
-                                        Path().apply {
-                                            moveTo(upper.x, upper.y + 30f * unitPx)
-                                            lineTo(upper.x, midY)
-                                            lineTo(lower.x, midY)
-                                            lineTo(lower.x, lower.y - 30f * unitPx)
-                                        },
-                                        colour,
-                                        style = stroke
-                                    )
+                                    for (sideId in listOfNotNull(
+                                        node.leftId, node.rightId
+                                    )) {
+                                        val b = screenPos(sideId) ?: continue
+                                        drawLine(
+                                            sideColour,
+                                            Offset(
+                                                a.x + if (b.x > a.x) {
+                                                    62f * unitPx
+                                                } else {
+                                                    -62f * unitPx
+                                                },
+                                                a.y
+                                            ),
+                                            Offset(
+                                                b.x + if (b.x > a.x) {
+                                                    -62f * unitPx
+                                                } else {
+                                                    62f * unitPx
+                                                },
+                                                b.y
+                                            ),
+                                            strokeWidth = 2.5f * unitPx
+                                        )
+                                    }
                                 }
                             }
                         }
-                        for ((key, member) in state.members) {
-                            val pos = screenPos(key) ?: continue
-                            val contact = byKey[key]
-                            val displayName = contact?.name ?: member.name
-                            val isRoot = key == state.rootKey
-                            val focused = key == focusedKey
-                            val relationToRoot = if (isRoot) {
-                                stringResource(R.string.family_tree_root)
+                        for ((nodeId, node) in tree.nodes) {
+                            val pos = screenPos(nodeId) ?: continue
+                            val contact = byKey[node.contactKey]
+                            val displayName = contact?.name ?: node.name
+                            val isRoot = nodeId == tree.rootId
+                            val selected = nodeId == selectedId
+                            val hidden = if (node.collapsed) {
+                                TreeBuilder.subtreeIds(tree, nodeId).size - 1
                             } else {
-                                state.edgeBetween(state.rootKey, key)?.let {
-                                    familyKindLabel(it.kind)
-                                } ?: ""
+                                0
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -314,13 +629,12 @@ fun FamilyTreeScreen(
                                     }
                                     .width(124.dp)
                                     .clickable {
-                                        focusedKey = key
-                                        infoKey = key
+                                        selectedId = nodeId
+                                        infoId = nodeId
                                     }
                             ) {
                                 Box(
-                                    Modifier
-                                        .size(60.dp)
+                                    Modifier.size(60.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (isRoot) {
@@ -359,7 +673,7 @@ fun FamilyTreeScreen(
                                     }
                                 }
                                 Surface(
-                                    color = if (focused || isRoot) {
+                                    color = if (selected || isRoot) {
                                         MaterialTheme.colorScheme.primaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.surface
@@ -382,16 +696,22 @@ fun FamilyTreeScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center
                                         )
-                                        if (relationToRoot.isNotBlank()) {
-                                            Text(
-                                                relationToRoot,
-                                                style = MaterialTheme.typography
-                                                    .labelSmall,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                                maxLines = 1
-                                            )
-                                        }
+                                        Text(
+                                            (relationLabels[node.relationId] ?: "") +
+                                                if (hidden > 0) {
+                                                    " · " + stringResource(
+                                                        R.string.tb_hidden_count,
+                                                        hidden
+                                                    )
+                                                } else {
+                                                    ""
+                                                },
+                                            style = MaterialTheme.typography
+                                                .labelSmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
@@ -418,7 +738,7 @@ fun FamilyTreeScreen(
                         FilterChip(
                             selected = false,
                             onClick = {
-                                scale = (scale / 1.3f).coerceAtLeast(0.25f)
+                                scale = (scale / 1.3f).coerceAtLeast(0.2f)
                             },
                             label = { Text(stringResource(R.string.rg_zoom_out)) }
                         )
@@ -426,193 +746,416 @@ fun FamilyTreeScreen(
                 }
                 FloatingActionButton(
                     onClick = {
-                        addAnchor = focusedKey ?: state.rootKey
-                        addKind = null
+                        addRequest = AddRequest(
+                            anchorId = selectedId?.takeIf { it in tree.nodes }
+                                ?: tree.rootId,
+                            slot = TreeBuilder.Slot.CHILD
+                        )
                     },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(20.dp)
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
                 ) {
                     Icon(
                         lephonoActionIcon("add"),
-                        contentDescription = stringResource(
-                            R.string.family_tree_add_member
-                        )
+                        contentDescription = stringResource(R.string.tb_add_node)
                     )
                 }
             }
         }
     }
 
-    if (pickingRoot) {
-        ContactPickerDialog(
-            contacts = contacts,
-            title = stringResource(R.string.family_tree_choose_root),
-            onPick = { contact ->
-                pickingRoot = false
-                if (contact != null) {
-                    persist(FamilyTree.setRoot(state, memberOf(contact)))
-                    focusedKey = contact.lookupKey
-                    record(contact.name, context.getString(R.string.family_tree_root))
-                }
-            },
-            onDismiss = { pickingRoot = false }
-        )
-    }
-
-    // Add step 1: relationship kind relative to the anchor.
-    val anchor = addAnchor
-    if (anchor != null && addKind == null) {
-        val anchorName = byKey[anchor]?.name ?: state.member(anchor)?.name ?: ""
+    // ---- New tree: name, then root=self (existing or newly created) ----
+    val pendingTreeName = newTreeName
+    if (pendingTreeName != null && !newTreeRootStage && !newTreeCreating) {
+        var name by remember(pendingTreeName) { mutableStateOf(pendingTreeName) }
         AlertDialog(
-            onDismissRequest = { addAnchor = null },
-            title = {
-                Text(
-                    stringResource(
-                        R.string.family_tree_add_relative_of, anchorName
-                    )
+            onDismissRequest = { newTreeName = null },
+            title = { Text(stringResource(R.string.tb_new_tree)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.tb_tree_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        newTreeName = name.trim()
+                        newTreeRootStage = true
+                    },
+                    enabled = name.isNotBlank()
+                ) { Text(stringResource(R.string.tb_choose_self)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { newTreeName = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    if (pendingTreeName != null && newTreeRootStage && !newTreeCreating) {
+        AlertDialog(
+            onDismissRequest = {
+                newTreeName = null
+                newTreeRootStage = false
+            },
+            title = { Text(stringResource(R.string.tb_choose_self)) },
             text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    FamilyTree.KINDS.forEach { kind ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable { addKind = kind }
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Text(
-                                familyKindLabel(kind),
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                        }
+                Column {
+                    TextButton(onClick = {
+                        newTreeRootStage = false
+                        rootPickerOpen = true
+                    }) {
+                        Text(stringResource(R.string.tb_pick_contact))
+                    }
+                    TextButton(onClick = { newTreeCreating = true }) {
+                        Text(stringResource(R.string.tb_create_contact))
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { addAnchor = null }) {
+                TextButton(onClick = {
+                    newTreeName = null
+                    newTreeRootStage = false
+                }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+    if (rootPickerOpen && pendingTreeName != null) {
+        ContactPickerDialog(
+            contacts = contacts,
+            title = stringResource(R.string.tb_choose_self),
+            onPick = { contact ->
+                rootPickerOpen = false
+                if (contact != null) {
+                    finishNewTree(nodeOf(contact, TreeBuilder.SELF))
+                }
+            },
+            onDismiss = { rootPickerOpen = false }
+        )
+    }
+    if (pendingTreeName != null && newTreeCreating) {
+        CreateContactDialog(
+            onCreate = { name, number ->
+                createContactThen(name, number) { node ->
+                    finishNewTree(node.copy(relationId = TreeBuilder.SELF))
+                }
+            },
+            onDismiss = {
+                newTreeCreating = false
+                newTreeName = null
+                newTreeRootStage = false
+            }
+        )
+    }
+    if (renameTree && tree != null) {
+        var name by remember(tree.id) { mutableStateOf(tree.name) }
+        AlertDialog(
+            onDismissRequest = { renameTree = false },
+            title = { Text(stringResource(R.string.tb_rename_tree)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.tb_tree_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameTree = false
+                        apply(TreeBuilder.renameTree(workspace, tree.id, name))
+                    },
+                    enabled = name.isNotBlank()
+                ) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTree = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    if (deleteTree && tree != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTree = false },
+            title = { Text(stringResource(R.string.tb_delete_tree)) },
+            text = {
+                Text(stringResource(R.string.tb_delete_tree_body, tree.name))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTree = false
+                    selectedId = null
+                    fittedFor = ""
+                    apply(TreeBuilder.deleteTree(workspace, tree.id))
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTree = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
         )
     }
 
-    // Add step 2: pick the contact (existing members are reused, never
-    // duplicated; only the anchor themselves is excluded).
-    val kind = addKind
-    if (anchor != null && kind != null) {
-        ContactPickerDialog(
-            contacts = contacts,
-            title = stringResource(
-                R.string.family_tree_pick_member,
-                familyKindLabel(kind)
-            ),
-            excludeKeys = setOf(anchor),
-            onPick = { contact ->
-                addAnchor = null
-                addKind = null
-                if (contact != null) {
-                    when (val result = FamilyTree.addRelative(
-                        state, anchor, memberOf(contact), kind
-                    )) {
-                        is FamilyTree.Result.Ok -> {
-                            persist(result.state)
-                            focusedKey = contact.lookupKey
-                            record(
-                                contact.name,
-                                context.getString(R.string.family_tree_title)
+    // ---- Add node: relation (enforced) -> existing or new contact ----
+    val request = addRequest
+    if (request != null && tree != null && request.relationId == null) {
+        val anchorName = tree.nodes[request.anchorId]?.name ?: ""
+        AlertDialog(
+            onDismissRequest = { addRequest = null },
+            title = {
+                Text(stringResource(R.string.tb_choose_relation, anchorName))
+            },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    workspace.relationships.forEach { def ->
+                        val allowed = TreeBuilder.relationAllowed(
+                            workspace, tree, request.anchorId, def.id
+                        )
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = allowed) {
+                                    addRequest = request.copy(relationId = def.id)
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                relationLabels[def.id] ?: def.id,
+                                Modifier.weight(1f),
+                                color = if (allowed) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
+                            if (!def.repeatable) {
+                                Text(
+                                    stringResource(R.string.tb_relation_once),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
                         }
-                        is FamilyTree.Result.Failed -> problem = result.problem
                     }
                 }
             },
-            onDismiss = { addAnchor = null; addKind = null }
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { addRequest = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    if (request != null && request.relationId != null &&
+        !request.sourceChosen && !request.creatingContact
+    ) {
+        AlertDialog(
+            onDismissRequest = { addRequest = null },
+            title = { Text(stringResource(R.string.tb_add_node)) },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        addRequest = request.copy(sourceChosen = true)
+                    }) { Text(stringResource(R.string.tb_pick_contact)) }
+                    TextButton(onClick = {
+                        addRequest = request.copy(creatingContact = true)
+                    }) { Text(stringResource(R.string.tb_create_contact)) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { addRequest = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    if (request != null && request.relationId != null && request.sourceChosen) {
+        ContactPickerDialog(
+            contacts = contacts,
+            title = stringResource(R.string.tb_pick_contact),
+            // No exclusions: the same contact may be reused as a new
+            // independent node, even beside itself.
+            onPick = { contact ->
+                if (contact != null) {
+                    finishAdd(nodeOf(contact, request.relationId))
+                } else {
+                    addRequest = null
+                }
+            },
+            onDismiss = { addRequest = null }
+        )
+    }
+    if (request != null && request.creatingContact) {
+        CreateContactDialog(
+            onCreate = { name, number ->
+                createContactThen(name, number) { node -> finishAdd(node) }
+            },
+            onDismiss = { addRequest = null }
         )
     }
 
-    // Member sheet.
-    infoKey?.let { key ->
-        val member = state.member(key)
-        if (member == null) {
-            infoKey = null
+    // ---- Node sheet: contact actions + branch actions ----
+    val infoNode = infoId?.let { tree?.nodes?.get(it) }
+    if (infoId != null && tree != null) {
+        if (infoNode == null) {
+            infoId = null
         } else {
-            val contact = byKey[key]
-            val displayName = contact?.name ?: member.name
+            val contact = byKey[infoNode.contactKey]
+            val displayName = contact?.name ?: infoNode.name
+            val number = contact?.primary?.number ?: infoNode.number
+            val isRoot = infoNode.id == tree.rootId
+            val parent = TreeBuilder.parentOf(tree, infoNode.id)
             AlertDialog(
-                onDismissRequest = { infoKey = null },
+                onDismissRequest = { infoId = null },
                 title = { Text(displayName) },
                 text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        val number = contact?.primary?.number ?: member.number
-                        if (number.isNotBlank()) {
-                            Text(
-                                number,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.size(8.dp))
-                        }
-                        state.edgesFrom(key).forEach { edge ->
-                            val other = state.member(edge.toKey)
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable {
-                                        infoKey = null
-                                        editingPair = key to edge.toKey
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    byKey[edge.toKey]?.name ?: other?.name ?: "",
-                                    Modifier.weight(1f)
-                                )
-                                Text(familyKindLabel(edge.kind))
-                            }
-                        }
+                    Column(
+                        Modifier.heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            (relationLabels[infoNode.relationId] ?: "") +
+                                if (number.isNotBlank()) " · $number" else "",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.size(8.dp))
-                        TextButton(onClick = {
-                            infoKey = null
-                            addAnchor = key
-                            addKind = null
-                        }) {
-                            Text(stringResource(R.string.family_tree_add_member))
-                        }
-                        if (key != state.rootKey) {
+                        if (number.isNotBlank()) {
                             TextButton(onClick = {
-                                persist(state.copy(rootKey = key))
-                                infoKey = null
+                                infoId = null
+                                onCall(number)
+                            }) { Text(stringResource(R.string.tb_call)) }
+                            TextButton(onClick = {
+                                infoId = null
+                                onMessage(displayName, number)
+                            }) { Text(stringResource(R.string.tb_message)) }
+                        }
+                        if (contact != null) {
+                            TextButton(onClick = {
+                                infoId = null
+                                onOpenContact(contact.id)
+                            }) { Text(stringResource(R.string.tb_open_contact)) }
+                        }
+                        HorizontalDivider()
+                        TextButton(onClick = {
+                            infoId = null
+                            addRequest = AddRequest(
+                                infoNode.id, TreeBuilder.Slot.CHILD
+                            )
+                        }) { Text(stringResource(R.string.tb_add_child)) }
+                        TextButton(
+                            onClick = {
+                                infoId = null
+                                addRequest = AddRequest(
+                                    infoNode.id, TreeBuilder.Slot.LEFT
+                                )
+                            },
+                            enabled = infoNode.leftId == null
+                        ) { Text(stringResource(R.string.tb_add_left)) }
+                        TextButton(
+                            onClick = {
+                                infoId = null
+                                addRequest = AddRequest(
+                                    infoNode.id, TreeBuilder.Slot.RIGHT
+                                )
+                            },
+                            enabled = infoNode.rightId == null
+                        ) { Text(stringResource(R.string.tb_add_right)) }
+                        if (!isRoot) {
+                            TextButton(onClick = {
+                                infoId = null
+                                editRelationNodeId = infoNode.id
                             }) {
-                                Text(stringResource(R.string.family_tree_make_root))
+                                Text(stringResource(R.string.tb_edit_relation))
                             }
                         }
-                        TextButton(onClick = {
-                            persist(FamilyTree.removeMember(state, key))
-                            record(
-                                displayName,
-                                context.getString(R.string.delete)
-                            )
-                            infoKey = null
-                        }) {
-                            Text(stringResource(R.string.family_tree_remove_member))
+                        if (infoNode.attached.isNotEmpty()) {
+                            TextButton(onClick = {
+                                infoId = null
+                                apply(
+                                    TreeBuilder.setCollapsed(
+                                        workspace, tree.id, infoNode.id,
+                                        !infoNode.collapsed
+                                    )
+                                )
+                            }) {
+                                Text(
+                                    stringResource(
+                                        if (infoNode.collapsed) {
+                                            R.string.tb_expand
+                                        } else {
+                                            R.string.tb_collapse
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                        if (parent != null) {
+                            if (parent.second == TreeBuilder.Slot.CHILD) {
+                                Row {
+                                    TextButton(onClick = {
+                                        apply(
+                                            TreeBuilder.moveBranch(
+                                                workspace, tree.id,
+                                                infoNode.id, -1
+                                            )
+                                        )
+                                    }) {
+                                        Text(
+                                            stringResource(R.string.tb_move_left)
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        apply(
+                                            TreeBuilder.moveBranch(
+                                                workspace, tree.id,
+                                                infoNode.id, 1
+                                            )
+                                        )
+                                    }) {
+                                        Text(
+                                            stringResource(R.string.tb_move_right)
+                                        )
+                                    }
+                                }
+                            } else {
+                                TextButton(onClick = {
+                                    apply(
+                                        TreeBuilder.moveBranch(
+                                            workspace, tree.id, infoNode.id, 1
+                                        )
+                                    )
+                                }) {
+                                    Text(stringResource(R.string.tb_swap_side))
+                                }
+                            }
+                        }
+                        if (!isRoot) {
+                            TextButton(onClick = {
+                                infoId = null
+                                removeNodeId = infoNode.id
+                            }) {
+                                Text(stringResource(R.string.tb_remove_node))
+                            }
                         }
                     }
                 },
-                confirmButton = {
-                    if (contact != null) {
-                        TextButton(onClick = {
-                            infoKey = null
-                            onOpenContact(contact.id)
-                        }) { Text(stringResource(R.string.rg_open_details)) }
-                    }
-                },
+                confirmButton = {},
                 dismissButton = {
-                    TextButton(onClick = { infoKey = null }) {
+                    TextButton(onClick = { infoId = null }) {
                         Text(stringResource(R.string.close))
                     }
                 }
@@ -620,90 +1163,457 @@ fun FamilyTreeScreen(
         }
     }
 
-    // Edit one relationship kind (inverse half follows automatically).
-    editingPair?.let { (fromKey, toKey) ->
-        val current = state.edgeBetween(fromKey, toKey)
+    // ---- Edit relation (enforced) ----
+    val editNode = editRelationNodeId?.let { tree?.nodes?.get(it) }
+    if (editRelationNodeId != null && tree != null && editNode != null) {
+        val anchorId = TreeBuilder.parentOf(tree, editNode.id)?.first
         AlertDialog(
-            onDismissRequest = { editingPair = null },
-            title = { Text(stringResource(R.string.family_tree_edit_relation)) },
+            onDismissRequest = { editRelationNodeId = null },
+            title = { Text(stringResource(R.string.tb_edit_relation)) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    FamilyTree.KINDS.forEach { option ->
+                Column(
+                    Modifier.heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    workspace.relationships.forEach { def ->
+                        val allowed = anchorId == null ||
+                            TreeBuilder.relationAllowed(
+                                workspace, tree, anchorId, def.id,
+                                exceptNodeId = editNode.id
+                            )
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable {
-                                    when (val result = FamilyTree.editRelation(
-                                        state, fromKey, toKey, option
-                                    )) {
-                                        is FamilyTree.Result.Ok -> {
-                                            persist(result.state)
-                                            editingPair = null
-                                        }
-                                        is FamilyTree.Result.Failed ->
-                                            problem = result.problem
-                                    }
+                                .clickable(enabled = allowed) {
+                                    editRelationNodeId = null
+                                    apply(
+                                        TreeBuilder.editRelation(
+                                            workspace, tree.id,
+                                            editNode.id, def.id
+                                        )
+                                    )
                                 }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                (if (option == current?.kind) "✓ " else "") +
-                                    familyKindLabel(option),
-                                style = MaterialTheme.typography.bodyLarge
+                                (if (def.id == editNode.relationId) "✓ " else "") +
+                                    (relationLabels[def.id] ?: def.id),
+                                Modifier.weight(1f),
+                                color = if (allowed) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
-                        }
-                    }
-                    TextButton(onClick = {
-                        when (val result = FamilyTree.removeRelation(
-                            state, fromKey, toKey
-                        )) {
-                            is FamilyTree.Result.Ok -> {
-                                persist(result.state)
-                                editingPair = null
+                            if (!def.repeatable) {
+                                Text(
+                                    stringResource(R.string.tb_relation_once),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
                             }
-                            is FamilyTree.Result.Failed ->
-                                problem = result.problem
                         }
-                    }) {
-                        Text(stringResource(R.string.family_tree_remove_relation))
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { editingPair = null }) {
+                TextButton(onClick = { editRelationNodeId = null }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
         )
     }
 
-    problem?.let { p ->
+    val removeNode = removeNodeId?.let { tree?.nodes?.get(it) }
+    if (removeNodeId != null && tree != null && removeNode != null) {
         AlertDialog(
-            onDismissRequest = { problem = null },
-            title = { Text(stringResource(R.string.family_tree_title)) },
+            onDismissRequest = { removeNodeId = null },
+            title = { Text(stringResource(R.string.tb_remove_node)) },
             text = {
                 Text(
                     stringResource(
-                        when (p) {
-                            FamilyTree.Problem.SELF -> R.string.rg_self
-                            FamilyTree.Problem.DUPLICATE ->
-                                R.string.family_tree_duplicate
-                            FamilyTree.Problem.CONTRADICTORY ->
-                                R.string.family_tree_contradictory
-                            FamilyTree.Problem.NOT_FOUND ->
-                                R.string.family_tree_duplicate
-                            FamilyTree.Problem.UNKNOWN_ANCHOR ->
-                                R.string.family_tree_contradictory
-                        }
+                        R.string.tb_remove_node_body, removeNode.name
                     )
                 )
             },
             confirmButton = {
-                TextButton(onClick = { problem = null }) {
+                TextButton(onClick = {
+                    removeNodeId = null
+                    if (selectedId == removeNode.id) selectedId = null
+                    apply(
+                        TreeBuilder.removeNode(workspace, tree.id, removeNode.id)
+                    )
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeNodeId = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    problemText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { problemText = null },
+            title = { Text(stringResource(R.string.tb_title)) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton(onClick = { problemText = null }) {
                     Text(stringResource(R.string.close))
                 }
             }
         )
     }
+}
+
+@Composable
+private fun CreateContactDialog(
+    onCreate: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var number by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.tb_create_contact)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.tb_contact_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = number,
+                    onValueChange = { number = it },
+                    label = { Text(stringResource(R.string.tb_contact_number)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(name, number) },
+                enabled = name.isNotBlank()
+            ) { Text(stringResource(R.string.tb_create_and_add)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/**
+ * Settings > Contacts > Tree > Relationship Manager: default and custom
+ * relation types with their repeatable flag. Used custom relations are
+ * blocked from deletion; built-ins can change flag but not be deleted.
+ * Edits autosave into the same workspace the Tree Builder reads.
+ */
+@Composable
+fun RelationshipManagerScreen() {
+    val context = LocalContext.current
+    var workspace by remember {
+        mutableStateOf(
+            TreeStore.load(context, context.getString(R.string.family_tree_title))
+        )
+    }
+    val labels = workspace.relationships.associate { def ->
+        def.id to treeRelationLabel(def)
+    }
+    var editing by remember { mutableStateOf<TreeBuilder.RelationDef?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleteCandidate by remember { mutableStateOf<TreeBuilder.RelationDef?>(null) }
+    var problemText by remember { mutableStateOf<String?>(null) }
+
+    fun commit(next: TreeBuilder.Workspace) {
+        workspace = next
+        TreeStore.save(context, next)
+    }
+    fun apply(result: TreeBuilder.Result): Boolean = when (result) {
+        is TreeBuilder.Result.Ok -> {
+            commit(result.workspace)
+            true
+        }
+        is TreeBuilder.Result.Failed -> {
+            problemText = when (result.problem) {
+                TreeBuilder.Problem.RELATION_IN_USE -> context.getString(
+                    R.string.tb_rel_delete_blocked,
+                    result.detail.toIntOrNull() ?: 0
+                )
+                TreeBuilder.Problem.NON_REPEATABLE ->
+                    context.getString(R.string.tb_rel_cannot_once)
+                TreeBuilder.Problem.BUILTIN ->
+                    context.getString(R.string.tb_rel_builtin_note)
+                TreeBuilder.Problem.DUPLICATE_ID ->
+                    context.getString(R.string.tb_rel_duplicate)
+                else -> context.getString(R.string.tb_problem_generic)
+            }
+            false
+        }
+    }
+    fun nameTaken(name: String, exceptId: String?): Boolean =
+        workspace.relationships.any { def ->
+            def.id != exceptId &&
+                (labels[def.id] ?: def.id).equals(name.trim(), ignoreCase = true)
+        }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            stringResource(R.string.tb_rel_manager_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = { adding = true }) {
+            Text(stringResource(R.string.tb_rel_add))
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.tb_rel_defaults),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        workspace.relationships.filter { it.builtin }.forEach { def ->
+            RelationRow(
+                label = labels[def.id] ?: def.id,
+                repeatable = def.repeatable,
+                used = TreeBuilder.usageCount(workspace, def.id),
+                onClick = { editing = def }
+            )
+        }
+        val customs = workspace.relationships.filter { !it.builtin }
+        if (customs.isNotEmpty()) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                stringResource(R.string.tb_rel_custom),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            customs.forEach { def ->
+                RelationRow(
+                    label = labels[def.id] ?: def.id,
+                    repeatable = def.repeatable,
+                    used = TreeBuilder.usageCount(workspace, def.id),
+                    onClick = { editing = def }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.tb_rel_builtin_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    if (adding) {
+        RelationEditDialog(
+            title = stringResource(R.string.tb_rel_add),
+            initialName = "",
+            initialRepeatable = true,
+            nameEditable = true,
+            showDelete = false,
+            onSave = { name, repeatable ->
+                if (nameTaken(name, null)) {
+                    problemText = context.getString(R.string.tb_rel_duplicate)
+                } else if (
+                    apply(
+                        TreeBuilder.addRelationship(
+                            workspace,
+                            "custom:" + UUID.randomUUID().toString(),
+                            name, repeatable
+                        )
+                    )
+                ) {
+                    adding = false
+                }
+            },
+            onDelete = {},
+            onDismiss = { adding = false }
+        )
+    }
+    editing?.let { def ->
+        RelationEditDialog(
+            title = stringResource(R.string.tb_rel_edit),
+            initialName = labels[def.id] ?: def.id,
+            initialRepeatable = def.repeatable,
+            nameEditable = !def.builtin,
+            showDelete = !def.builtin,
+            onSave = { name, repeatable ->
+                if (!def.builtin && nameTaken(name, def.id)) {
+                    problemText = context.getString(R.string.tb_rel_duplicate)
+                } else if (
+                    apply(
+                        TreeBuilder.updateRelationship(
+                            workspace, def.id,
+                            if (def.builtin) null else name, repeatable
+                        )
+                    )
+                ) {
+                    editing = null
+                }
+            },
+            onDelete = {
+                val used = TreeBuilder.usageCount(workspace, def.id)
+                editing = null
+                if (used > 0) {
+                    problemText = context.getString(
+                        R.string.tb_rel_delete_blocked, used
+                    )
+                } else {
+                    deleteCandidate = def
+                }
+            },
+            onDismiss = { editing = null }
+        )
+    }
+    deleteCandidate?.let { def ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text(stringResource(R.string.delete)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.tb_rel_delete_body,
+                        labels[def.id] ?: def.id
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteCandidate = null
+                    apply(TreeBuilder.deleteRelationship(workspace, def.id))
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+    problemText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { problemText = null },
+            title = { Text(stringResource(R.string.tb_rel_manager)) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton(onClick = { problemText = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RelationRow(
+    label: String,
+    repeatable: Boolean,
+    used: Int,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.tb_rel_used, used),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            stringResource(
+                if (repeatable) R.string.tb_rel_repeatable
+                else R.string.tb_rel_once_only
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun RelationEditDialog(
+    title: String,
+    initialName: String,
+    initialRepeatable: Boolean,
+    nameEditable: Boolean,
+    showDelete: Boolean,
+    onSave: (String, Boolean) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var repeatable by remember(initialRepeatable) {
+        mutableStateOf(initialRepeatable)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.tb_rel_name)) },
+                    singleLine = true,
+                    enabled = nameEditable,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.tb_rel_repeatable))
+                        Text(
+                            stringResource(R.string.tb_rel_repeatable_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = repeatable,
+                        onCheckedChange = { repeatable = it }
+                    )
+                }
+                if (showDelete) {
+                    TextButton(onClick = onDelete) {
+                        Text(
+                            stringResource(R.string.delete),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name, repeatable) },
+                enabled = name.isNotBlank()
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
 }

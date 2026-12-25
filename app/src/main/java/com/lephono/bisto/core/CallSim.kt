@@ -57,6 +57,8 @@ data class CallSimCandidate(
     /** Phone-account handle ids mapped to this line (current SIMs). */
     val accountIds: Set<String> = emptySet(),
     val badgeShape: String = SimBadges.SHAPES[0],
+    /** Owner-pinned text badge (SimBadges.LABELS), "" = none. */
+    val badgeLabel: String = "",
     /** ARGB, 0 = use the slot colour. */
     val badgeColor: Int = 0,
     /** True when the SIM is inserted now; false for a stored identity. */
@@ -71,6 +73,8 @@ data class CallSimResult(
     val slot: Int,
     val subId: Int,
     val badgeShape: String,
+    /** Owner-pinned text badge (SimBadges.LABELS), "" = none. */
+    val badgeLabel: String = "",
     /** ARGB, 0 = slot colour. */
     val badgeColor: Int,
     /** False when the SIM is no longer inserted (stored identity). */
@@ -161,6 +165,7 @@ object CallSim {
         slot = slot,
         subId = subId,
         badgeShape = SimBadges.normalize(badgeShape),
+        badgeLabel = SimBadges.normalizeLabel(badgeLabel),
         badgeColor = badgeColor,
         current = current,
         source = CallSimResult.Source.IDENTITY

@@ -14,6 +14,7 @@ object Phones {
             val ascii = when (c) {
                 in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
                 in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+                in '\uFF10'..'\uFF19' -> '0' + (c - '\uFF10')
                 else -> c
             }
             if (ascii in '0'..'9') append(ascii)
@@ -25,7 +26,7 @@ object Phones {
         val d = digits(t)
         if (d.isEmpty()) return ""
         return when {
-            t.startsWith("+") -> "+$d"
+            (t.startsWith("+") || t.startsWith("\uFF0B")) -> "+$d"
             d.startsWith("00") && d.length > 9 -> "+" + d.drop(2)
             d.startsWith("0") && d.length >= 9 -> DEFAULT_CC + d.drop(1)
             d.length >= 11 -> "+$d"
@@ -54,17 +55,29 @@ object Phones {
      * `#` (`*100` — dialling that as a voice call to "100" is the bug this
      * guards), letters, and plain numbers (`010…`, `+20…`, `100#`).
      */
-    fun ussdCode(s: String): String? {
-        val t = buildString(s.length) {
-            for (c in s.trim()) {
-                when {
-                    c == ' ' || c == '\u00A0' -> Unit
-                    c in '\u0660'..'\u0669' -> append('0' + (c - '\u0660'))
-                    c in '\u06F0'..'\u06F9' -> append('0' + (c - '\u06F0'))
-                    else -> append(c)
-                }
+    /**
+     * Batch D item 12: one ASCII reduction for codes — Arabic-Indic,
+     * Persian and fullwidth digits, fullwidth ＊＃＋, and every space
+     * variant (incl. narrow NBSP) dropped. SmartText detection and the
+     * dialer share this via [ussdCode], so they cannot disagree.
+     */
+    private fun codeAscii(s: String): String = buildString(s.length) {
+        for (c in s.trim()) {
+            when {
+                c == ' ' || c == '\u00A0' || c == '\u202F' -> Unit
+                c in '\u0660'..'\u0669' -> append('0' + (c - '\u0660'))
+                c in '\u06F0'..'\u06F9' -> append('0' + (c - '\u06F0'))
+                c in '\uFF10'..'\uFF19' -> append('0' + (c - '\uFF10'))
+                c == '\uFF0A' -> append('*')
+                c == '\uFF03' -> append('#')
+                c == '\uFF0B' -> append('+')
+                else -> append(c)
             }
         }
+    }
+
+    fun ussdCode(s: String): String? {
+        val t = codeAscii(s)
         return if (USSD_REGEX.matches(t)) t else null
     }
 
@@ -77,14 +90,7 @@ object Phones {
 
     /** A USSD menu reply, normalised (Arabic digits, spaces), or null. */
     fun ussdReply(s: String): String? {
-        val t = buildString(s.length) {
-            for (c in s.trim()) when {
-                c == ' ' || c == '\u00A0' -> Unit
-                c in '\u0660'..'\u0669' -> append('0' + (c - '\u0660'))
-                c in '\u06F0'..'\u06F9' -> append('0' + (c - '\u06F0'))
-                else -> append(c)
-            }
-        }
+        val t = codeAscii(s)
         return t.takeIf { it.isNotEmpty() && it.length <= 32 &&
             it.all { ch -> ch in '0'..'9' || ch == '*' || ch == '#' || ch == '+' } }
     }
@@ -95,7 +101,7 @@ object Phones {
      * code; use [isUssd] to decide whether it can actually be sent.
      */
     fun isCode(s: String): Boolean {
-        val t = s.trim()
+        val t = codeAscii(s)
         return t.startsWith("*") || t.startsWith("#")
     }
 

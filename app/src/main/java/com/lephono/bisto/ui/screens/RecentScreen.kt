@@ -4,7 +4,11 @@ import androidx.compose.foundation.layout.imePadding
 
 import android.provider.CallLog
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +89,7 @@ import com.lephono.bisto.ui.ReminderPickerDialog
 import com.lephono.bisto.ui.RemindersListDialog
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import com.lephono.bisto.ui.lephonoActionIcon
@@ -108,8 +114,13 @@ fun RecentScreen(
     onOpenSettings: () -> Unit = {}
 ) {
     var filter by rememberSaveable { mutableStateOf(0) }
-    // Recent has two tabs: Calls (the call log) and Activities (app-wide).
-    var activitiesTab by rememberSaveable { mutableStateOf(false) }
+    // Recent has three tabs (Batch C item 4): Calls (the phone call log
+    // only), Activities (app-wide) and Extras (voicemail, quick contacts,
+    // talk time, codes, reminders).
+    var recentTab by rememberSaveable { mutableStateOf(0) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var clearingHistory by remember { mutableStateOf(false) }
+    val clearScope = rememberCoroutineScope()
     var callsHistoryExpanded by rememberSaveable { mutableStateOf(true) }
     var activitiesHistoryExpanded by rememberSaveable { mutableStateOf(true) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -143,7 +154,7 @@ fun RecentScreen(
     }
     var allNotes by remember { mutableStateOf<List<NotesStore.Note>>(emptyList()) }
     var activityDetail by remember { mutableStateOf<ActivityLog.Entry?>(null) }
-    LaunchedEffect(activityTick, activitiesTab) {
+    LaunchedEffect(activityTick, recentTab) {
         notes = withContext(Dispatchers.IO) { CallNotes.all(context) }
         recentSms = withContext(Dispatchers.IO) { SmsRepo(context).recentMessages(50) }
         reminderLog = withContext(Dispatchers.IO) { RecentActivityLog.reminders(context) }
@@ -322,6 +333,32 @@ fun RecentScreen(
 
     // Revisit only: open the place the activity belongs to. Nothing here
     // calls, sends, re-runs a code, deletes, or repeats any consequence.
+    // Clear History (item 13): call log only, confirmed first, honest
+    // failure, UI refreshed either way.
+    fun doClearHistory() {
+        if (clearingHistory) return
+        clearingHistory = true
+        val hadCalls = calls.isNotEmpty()
+        clearScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                com.lephono.bisto.data.CallLogRepo(context).clearHistory()
+            }
+            clearingHistory = false
+            confirmClearHistory = false
+            selected = emptySet()
+            expanded = emptySet()
+            model.refreshCalls()
+            message = if (deleted > 0 || (deleted == 0 && !hadCalls)) {
+                context.getString(R.string.clear_call_history_done, deleted)
+            } else {
+                context.getString(R.string.clear_call_history_failed)
+            }
+        }
+    }
+    val clearHistoryPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { doClearHistory() }
+
     fun revisit(entry: ActivityLog.Entry) {
         when (entry.route) {
             ActivityLog.ROUTE_CALL_DETAILS -> {
@@ -359,12 +396,12 @@ fun RecentScreen(
         }
     }
 
-    if (activitiesTab) {
+    if (recentTab == 1) {
         LazyColumn(Modifier.fillMaxSize().imePadding()) {
             item {
                 RecentTabs(
-                    activities = true,
-                    onSelect = { activitiesTab = it }
+                    selected = 1,
+                    onSelect = { recentTab = it }
                 )
             }
             item {
@@ -420,37 +457,26 @@ fun RecentScreen(
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize().imePadding()) {
-        if (selected.isNotEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 6.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = localizeDigits(selected.size.toString(), arabic) + " " +
-                            stringResource(R.string.selected),
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { showActions = true }) {
-                        Text(stringResource(R.string.actions))
-                    }
-                    TextButton(onClick = { selected = emptySet() }) {
-                        Text(stringResource(R.string.close))
-                    }
-                }
-            }
-        }
-        if (selected.isEmpty()) {
+    if (recentTab == 2) {
+        // Extras (item 4): everything that used to sit on top of the call
+        // log — voicemail, quick contacts and talk time first, then the
+        // codes card and reminders that also left the Calls tab.
+        LazyColumn(Modifier.fillMaxSize().imePadding()) {
             item {
                 RecentTabs(
-                    activities = false,
-                    onSelect = { activitiesTab = it }
+                    selected = 2,
+                    onSelect = { recentTab = it }
                 )
             }
+            item { VoicemailCard(model = model, onCall = onCall, arabic = arabic) }
+            item {
+                QuickContactsStrip(
+                    model = model,
+                    onCall = onCall,
+                    onMessage = { SmsCompose.open(context, it) }
+                )
+            }
+            item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }
             item {
                 Card(
                     modifier = Modifier
@@ -493,11 +519,82 @@ fun RecentScreen(
                     }
                 }
             }
-
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                ) {
+                    val upcoming = reminderLog.count {
+                        it.triggerAt > System.currentTimeMillis()
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { showReminders = true },
+                        label = {
+                            Text(
+                                stringResource(R.string.l19_reminders) +
+                                    if (upcoming == 0) ""
+                                    else " (" + localizeDigits(
+                                        upcoming.toString(), arabic
+                                    ) + ")"
+                            )
+                        }
+                    )
+                }
+            }
+        }
+        if (showReminders) {
+            val contactsNow = model.contacts.collectAsState().value
+            RemindersListDialog(
+                nameForLookup = { key ->
+                    contactsNow.firstOrNull { it.lookupKey == key }?.name
+                },
+                onChanged = { activityTick++ },
+                onDismiss = { showReminders = false }
+            )
+        }
+        return
+    }
+
+    // Calls tab (item 4): the phone call log only — filters, clear
+    // history and the log rows. Nothing else lives here any more.
+    LazyColumn(Modifier.fillMaxSize().imePadding()) {
+        if (selected.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = localizeDigits(selected.size.toString(), arabic) + " " +
+                            stringResource(R.string.selected),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showActions = true }) {
+                        Text(stringResource(R.string.actions))
+                    }
+                    TextButton(onClick = { selected = emptySet() }) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            }
+        }
+        if (selected.isEmpty()) {
+            item {
+                RecentTabs(
+                    selected = 0,
+                    onSelect = { recentTab = it }
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -527,42 +624,19 @@ fun RecentScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    val upcoming = reminderLog.count {
-                        it.triggerAt > System.currentTimeMillis()
+                    TextButton(
+                        onClick = { confirmClearHistory = true },
+                        enabled = !clearingHistory && calls.isNotEmpty()
+                    ) {
+                        Text(
+                            stringResource(R.string.clear_call_history),
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
-                    FilterChip(
-                        selected = false,
-                        onClick = { showReminders = true },
-                        label = {
-                            Text(
-                                stringResource(R.string.l19_reminders) +
-                                    if (upcoming == 0) ""
-                                    else " (" + localizeDigits(
-                                        upcoming.toString(), arabic
-                                    ) + ")"
-                            )
-                        }
-                    )
                 }
-            }
-            item {
-                QuickContactsStrip(
-                    model = model,
-                    onCall = onCall,
-                    onMessage = { SmsCompose.open(context, it) }
-                )
-            }
-            item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }
-            item { VoicemailCard(model = model, onCall = onCall, arabic = arabic) }
-            item {
-                Text(
-                    stringResource(R.string.swipe_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
-                )
             }
         } else {
             item {
@@ -869,6 +943,47 @@ fun RecentScreen(
         )
     }
 
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { if (!clearingHistory) confirmClearHistory = false },
+            title = { Text(stringResource(R.string.clear_call_history)) },
+            text = { Text(stringResource(R.string.clear_call_history_body)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !clearingHistory,
+                    onClick = {
+                        val granted = androidx.core.content.ContextCompat
+                            .checkSelfPermission(
+                                context,
+                                android.Manifest.permission.WRITE_CALL_LOG
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            doClearHistory()
+                        } else {
+                            // Ask once, then attempt either way: a refusal
+                            // lands in the honest-failure message, and the
+                            // list refreshes so nothing is hidden.
+                            clearHistoryPermission.launch(
+                                android.Manifest.permission.WRITE_CALL_LOG
+                            )
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.clear_call_history),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !clearingHistory,
+                    onClick = { confirmClearHistory = false }
+                ) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
     if (message != null) {
         AlertDialog(
             onDismissRequest = { message = null },
@@ -1115,7 +1230,7 @@ private fun SwipeCallRow(
 
 @Composable
 private fun TalkTimeCard(model: AppModel, calls: List<CallRow>, arabic: Boolean) {
-    if (calls.isEmpty()) return
+    // Always shown in Extras, even with an empty log (0s / 0 calls).
     val stats = remember(calls) {
         val talked = calls.filter { it.duration > 0 }
         val total = talked.sumOf { it.duration }
@@ -1359,24 +1474,30 @@ private fun QuickContactsStrip(
     }
 }
 
-/** Calls | Activities tabs at the top of Recent. */
+/** Calls | Activities | Extras tabs at the top of Recent (item 4). */
 @Composable
-private fun RecentTabs(activities: Boolean, onSelect: (Boolean) -> Unit) {
+private fun RecentTabs(selected: Int, onSelect: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         FilterChip(
-            selected = !activities,
-            onClick = { onSelect(false) },
+            selected = selected == 0,
+            onClick = { onSelect(0) },
             label = { Text(stringResource(R.string.activities_tab_calls)) }
         )
         FilterChip(
-            selected = activities,
-            onClick = { onSelect(true) },
+            selected = selected == 1,
+            onClick = { onSelect(1) },
             label = { Text(stringResource(R.string.activities_tab)) }
+        )
+        FilterChip(
+            selected = selected == 2,
+            onClick = { onSelect(2) },
+            label = { Text(stringResource(R.string.recent_extras_tab)) }
         )
     }
 }

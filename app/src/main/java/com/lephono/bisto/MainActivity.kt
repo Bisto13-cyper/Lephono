@@ -454,8 +454,13 @@ private fun AppRoot(
     LephonoTheme(
         settings = settings,
         // Settings edits the global theme; a per-section override here
-        // would hide the very colours being picked.
-        tabKey = if (showSettings) null else when {
+        // would hide the very colours being picked. The exception is a
+        // section's own Theme Manager (theme:<section>), which previews
+        // exactly that section's theme and no other (Batch C item 5).
+        tabKey = if (showSettings) {
+            settingsManager?.takeIf { it.startsWith("theme:") }
+                ?.removePrefix("theme:")
+        } else when {
             tab == Tab.Contacts && contactsGroups -> "groups"
             tab == Tab.Messages && messagesGroups -> "messages_groups"
             else -> tab.key
@@ -557,6 +562,21 @@ private fun AppRoot(
                     onOpenContact = { id ->
                         showFamilyTree = false
                         openContact = id
+                    },
+                    onCall = { number -> call(number) },
+                    onMessage = { name, number ->
+                        val tail = com.lephono.bisto.core.Phones.tail(
+                            com.lephono.bisto.core.Phones.normalize(number)
+                        )
+                        val existing = model.threads.value.firstOrNull {
+                            com.lephono.bisto.core.Phones.tail(
+                                com.lephono.bisto.core.Phones.normalize(it.address)
+                            ) == tail && tail.length >= 7
+                        }
+                        showFamilyTree = false
+                        openThread = Triple(
+                            existing?.threadId ?: -1L, name, number
+                        )
                     }
                 )
 

@@ -46,11 +46,13 @@ import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.SimBadges
 import com.lephono.bisto.core.SimIdentity
+import com.lephono.bisto.core.SimManualNumber
 import com.lephono.bisto.data.SimIdentities
 import com.lephono.bisto.platform.Diagnostics
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.SimBadge
+import com.lephono.bisto.ui.SimBadgePill
 
 /**
  * Batch 5 (spec §7): SIM Management with two connected views —
@@ -188,7 +190,7 @@ private fun SimSlotsTab(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (line != null) {
                 val badge = Lines.badgeFor(context, line)
-                SimBadge(badge.shape, Color(badge.colourArgb), 22.dp)
+                SimBadgePill(badge.shape, Color(badge.colourArgb), badge.badgeLabel)
                 Spacer(Modifier.size(8.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -208,10 +210,39 @@ private fun SimSlotsTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val number = line.number.ifBlank { identity?.manualNumber.orEmpty() }
-                    if (number.isNotBlank()) {
+                    // Batch D item 11: manual number wins, source labelled.
+                    val effective = SimManualNumber.effective(
+                        identity?.manualNumber.orEmpty(), line.number
+                    )
+                    if (effective.number.isNotBlank()) {
                         Text(
-                            Diagnostics.maskNumber(number),
+                            stringResource(
+                                if (effective.source ==
+                                    SimManualNumber.Source.MANUAL
+                                ) {
+                                    R.string.simd_number_shown_manual
+                                } else {
+                                    R.string.simd_number_shown_os
+                                },
+                                Diagnostics.maskNumber(effective.number)
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Batch D item 10: OS-detected facts, separate from
+                    // the owner's pinned badge label.
+                    val detected = listOfNotNull(
+                        SimBadges.detectedLabel(line.isEmbedded, lines.size)
+                            .takeIf { it.isNotBlank() },
+                        line.networkLabel.takeIf { it.isNotBlank() }
+                    )
+                    if (detected.isNotEmpty()) {
+                        Text(
+                            stringResource(
+                                R.string.simd_detected,
+                                detected.joinToString(" · ")
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -316,10 +347,10 @@ private fun SimIdentitiesTab(
         HorizontalDivider()
         Spacer(Modifier.size(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SimBadge(
+            SimBadgePill(
                 identity.badgeShape,
                 Color(identity.badgeColor.takeIf { it != 0 } ?: Lines.colourForSlot(line.slot)),
-                30.dp
+                identity.badgeLabel
             )
             Spacer(Modifier.size(10.dp))
             Column(Modifier.weight(1f)) {
@@ -361,24 +392,61 @@ private fun SimIdentitiesTab(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.size(6.dp))
+        // Batch D item 11: the manual number is always editable — the OS
+        // number is often empty and sometimes wrong, so it never hides
+        // or overwrites the owner's entry. Invalid entries are shown
+        // but not saved.
+        OutlinedTextField(
+            value = manualNumber,
+            onValueChange = { v ->
+                manualNumber = v
+                if (SimManualNumber.isValid(v)) {
+                    save(identity.copy(manualNumber = v.trim()))
+                }
+            },
+            singleLine = true,
+            isError = !SimManualNumber.isValid(manualNumber),
+            label = { Text(stringResource(R.string.simd_number_manual_hint)) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            stringResource(
+                if (SimManualNumber.isValid(manualNumber)) {
+                    R.string.simd_number_manual_source
+                } else {
+                    R.string.simd_number_invalid
+                }
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (SimManualNumber.isValid(manualNumber)) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
         if (line.number.isNotBlank()) {
             Text(
-                stringResource(R.string.sim5_number_os) + ": " + Phones.format(line.number),
+                stringResource(R.string.sim5_number_os) + ": " +
+                    Phones.format(line.number),
                 style = MaterialTheme.typography.bodyMedium
             )
-        } else {
-            OutlinedTextField(
-                value = manualNumber,
-                onValueChange = { v ->
-                    manualNumber = v
-                    save(identity.copy(manualNumber = v))
-                },
-                singleLine = true,
-                label = { Text(stringResource(R.string.sim5_number_manual_hint)) },
-                modifier = Modifier.fillMaxWidth()
-            )
             Text(
-                stringResource(R.string.sim5_number_manual_note),
+                stringResource(R.string.simd_number_os_source),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        val detectedIdentity = listOfNotNull(
+            SimBadges.detectedLabel(line.isEmbedded, lines.size)
+                .takeIf { it.isNotBlank() },
+            line.networkLabel.takeIf { it.isNotBlank() }
+        )
+        if (detectedIdentity.isNotEmpty()) {
+            Text(
+                stringResource(
+                    R.string.simd_detected,
+                    detectedIdentity.joinToString(" · ")
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -404,6 +472,12 @@ private fun SimIdentitiesTab(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Back to the slot colour (badgeColor 0).
+            FilterChip(
+                selected = identity.badgeColor == 0,
+                onClick = { save(identity.copy(badgeColor = 0)) },
+                label = { Text(stringResource(R.string.simd_badge_none)) }
+            )
             badgeColors.forEach { argb ->
                 Box(
                     Modifier
@@ -462,6 +536,50 @@ private fun SimIdentitiesTab(
             }
             Spacer(Modifier.size(4.dp))
         }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.simd_badge_label),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            stringResource(R.string.simd_badge_label_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        // Batch D item 10: SIM/eSIM/Dual/2G-5G/LTE/VoLTE/Calls/Data/
+        // Internet/Personal/Work/Travel, previewed in this SIM's
+        // shape+colour; None clears the pill.
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = identity.badgeLabel.isBlank(),
+                onClick = { save(identity.copy(badgeLabel = "")) },
+                label = { Text(stringResource(R.string.simd_badge_none)) }
+            )
+            SimBadges.LABELS.forEach { label ->
+                FilterChip(
+                    selected = identity.badgeLabel == label,
+                    onClick = { save(identity.copy(badgeLabel = label)) },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SimBadge(
+                                identity.badgeShape,
+                                Color(
+                                    identity.badgeColor.takeIf { it != 0 }
+                                        ?: Lines.colourForSlot(line.slot)
+                                ),
+                                13.dp
+                            )
+                            Spacer(Modifier.size(5.dp))
+                            Text(label)
+                        }
+                    }
+                )
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.sim5_default_identity),
@@ -495,17 +613,20 @@ private fun SimIdentitiesTab(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                SimBadge(
+                SimBadgePill(
                     identity.badgeShape,
                     Color(identity.badgeColor.takeIf { it != 0 } ?: Lines.colourForSlot(-1)),
-                    22.dp
+                    identity.badgeLabel
                 )
                 Spacer(Modifier.size(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(identity.displayName.ifBlank { identity.carrier })
                     if (identity.manualNumber.isNotBlank()) {
                         Text(
-                            Diagnostics.maskNumber(identity.manualNumber),
+                            stringResource(
+                                R.string.simd_number_shown_manual,
+                                Diagnostics.maskNumber(identity.manualNumber)
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

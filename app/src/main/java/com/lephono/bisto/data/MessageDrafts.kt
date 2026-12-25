@@ -35,6 +35,27 @@ object MessageDrafts {
     fun hasDraft(context: Context, threadId: Long, address: String): Boolean =
         get(context, threadId, address).isNotEmpty()
 
+    /** Every saved draft by its storage key (Backup v5). */
+    fun all(context: Context): Map<String, String> =
+        prefs(context).all.entries
+            .mapNotNull { (key, value) ->
+                (value as? String)?.takeIf { it.isNotEmpty() }?.let { key to it }
+            }
+            .toMap()
+
+    /** Merge restored drafts over current ones, same key wins (Backup v5). */
+    fun restoreAll(context: Context, drafts: Map<String, String>): Int {
+        val edit = prefs(context).edit()
+        var count = 0
+        for ((key, text) in drafts) {
+            if (key.isBlank() || text.isEmpty()) continue
+            edit.putString(key, text)
+            count++
+        }
+        edit.apply()
+        return count
+    }
+
     /** Thread ids with a saved draft, for a draft badge in the list. */
     fun draftThreadIds(context: Context): Set<Long> =
         prefs(context).all.entries

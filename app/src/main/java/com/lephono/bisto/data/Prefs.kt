@@ -201,6 +201,51 @@ class Prefs(context: Context) {
         e.apply()
     }
 
+    // ---- Batch D: Google Drive backup (data/DriveBackup.kt) ----------------
+    // Outside Settings and never inside a backup file: the chosen Google
+    // account, the auto-backup switch and the last Drive result. No OAuth
+    // token is ever stored; tokens are fetched per operation from the
+    // system account authenticator and discarded.
+
+    /** Google account the owner picked for Drive backup, or null. */
+    fun driveAccount(): String? =
+        sp.getString(KEY_DRIVE_ACCOUNT, null)?.takeIf { it.isNotBlank() }
+
+    fun setDriveAccount(account: String?) {
+        val e = sp.edit()
+        if (account.isNullOrBlank()) {
+            e.remove(KEY_DRIVE_ACCOUNT)
+            e.putBoolean(KEY_DRIVE_AUTO, false)
+        } else {
+            e.putString(KEY_DRIVE_ACCOUNT, account)
+        }
+        e.apply()
+    }
+
+    /** Automatic Drive backup on the scheduled-backup interval. */
+    fun driveAutoEnabled(): Boolean =
+        sp.getBoolean(KEY_DRIVE_AUTO, false) && driveAccount() != null
+
+    fun setDriveAutoEnabled(enabled: Boolean) {
+        sp.edit().putBoolean(KEY_DRIVE_AUTO, enabled).apply()
+    }
+
+    fun lastDriveSuccessAt(): Long = sp.getLong(KEY_DRIVE_LAST_OK, 0L)
+
+    fun lastDriveError(): String? =
+        sp.getString(KEY_DRIVE_LAST_ERROR, null)?.takeIf { it.isNotBlank() }
+
+    fun recordDriveResult(success: Boolean, error: String? = null) {
+        val e = sp.edit()
+        if (success) {
+            e.putLong(KEY_DRIVE_LAST_OK, System.currentTimeMillis())
+            e.remove(KEY_DRIVE_LAST_ERROR)
+        } else {
+            e.putString(KEY_DRIVE_LAST_ERROR, error?.take(300) ?: "unknown")
+        }
+        e.apply()
+    }
+
     fun save(s: Settings) {
         val e = sp.edit()
         e.putString("theme", s.theme)
@@ -283,6 +328,10 @@ class Prefs(context: Context) {
         const val KEY_BACKUP_INTERVAL_DAYS = "s18_backup_interval_days"
         const val KEY_BACKUP_LAST_OK = "s18_backup_last_ok"
         const val KEY_BACKUP_LAST_ERROR = "s18_backup_last_error"
+        const val KEY_DRIVE_ACCOUNT = "drive_backup_account"
+        const val KEY_DRIVE_AUTO = "drive_backup_auto"
+        const val KEY_DRIVE_LAST_OK = "drive_backup_last_ok"
+        const val KEY_DRIVE_LAST_ERROR = "drive_backup_last_error"
 
         // Map encoding for prefs: "key=value" pairs joined by '\n', with the
         // value URL-escaped so labels containing '=' or newlines survive.

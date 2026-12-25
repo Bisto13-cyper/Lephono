@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -236,6 +240,23 @@ fun PhoneScreen(
             ussdPermissionLauncher.launch(android.Manifest.permission.CALL_PHONE)
         }
     }
+    // Speed dial (Batch C item 7): tap a slot (strip below) or long-press
+    // its digit. Numbers call on the picked line, complete codes run as
+    // USSD in Lephono, half-typed codes dial nothing, empty slots (the
+    // default for all nine) just say so.
+    fun runSpeedDial(slot: String) {
+        val target = speedDial[slot]
+        when (com.lephono.bisto.core.SpeedDial.actionFor(target)) {
+            com.lephono.bisto.core.SpeedDial.Action.EMPTY ->
+                message = context.getString(R.string.speed_dial_unset, slot)
+            com.lephono.bisto.core.SpeedDial.Action.USSD ->
+                Phones.ussdCode(target.orEmpty())?.let { startUssd(it) }
+            com.lephono.bisto.core.SpeedDial.Action.INVALID_CODE ->
+                message = context.getString(R.string.speed_dial_invalid)
+            com.lephono.bisto.core.SpeedDial.Action.CALL ->
+                onCallNumberOnLine(target.orEmpty(), effectiveSubId)
+        }
+    }
     var showDiag by remember { mutableStateOf(false) }
     var showPhoneHistory by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf(false) }
@@ -387,6 +408,83 @@ fun PhoneScreen(
                             c.name.substringBefore(" "),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Speed-dial slots 1..9: tap to call / run USSD. Empty slots are
+        // muted (all nine start empty); filled ones show who/what they
+        // reach. Editing lives in Phone settings > Speed dial.
+        if (number.isEmpty() && settings.featureEnabled(
+                com.lephono.bisto.core.Settings.FEATURE_SPEED_DIAL
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                com.lephono.bisto.core.SpeedDial.SLOTS.forEach { slot ->
+                    val target = speedDial[slot]
+                    val filled = !target.isNullOrBlank()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable { runSpeedDial(slot) }
+                            .padding(vertical = 2.dp)
+                            .semantics {
+                                contentDescription = context.getString(
+                                    R.string.speed_dial_tap_slot, slot
+                                )
+                            }
+                    ) {
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .background(
+                                    if (filled) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                            .copy(alpha = 0.5f)
+                                    },
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (useArabicDigits) {
+                                    com.lephono.bisto.ui.toArabicDigits(slot)
+                                } else {
+                                    slot
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (filled) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                        .copy(alpha = 0.6f)
+                                }
+                            )
+                        }
+                        Text(
+                            text = if (!filled) {
+                                "—"
+                            } else {
+                                model.nameFor(target.orEmpty())
+                                    ?.substringBefore(" ")
+                                    ?: Phones.format(target.orEmpty())
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(52.dp),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -635,10 +733,21 @@ fun PhoneScreen(
         val entryFocus = remember {
             androidx.compose.ui.focus.FocusRequester()
         }
-        // 1.9.18: keep the entry focused so the blinking cursor is
-        // always visible while writing (read-only, so no IME opens).
-        LaunchedEffect(Unit) {
+        // Keep the entry focused so the blinking cursor is always
+        // visible while writing (read-only, so no IME opens): on first
+        // show, after every dialpad edit, and when returning to the app.
+        LaunchedEffect(number) {
             try { entryFocus.requestFocus() } catch (t: Throwable) { }
+        }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    try { entryFocus.requestFocus() } catch (t: Throwable) { }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
         Box(
             modifier = Modifier
@@ -648,6 +757,26 @@ fun PhoneScreen(
             val formatted = remember(number, useArabicDigits) {
                 DialpadInput.formatted(number, useArabicDigits)
             }
+            // Cursor/selection contrast (item 14): the accent can sit too
+            // close to the entry background in some themes, so fall back
+            // to onSurface when the luminance gap is small.
+            val entryBg = MaterialTheme.colorScheme.surfaceVariant
+            val cursorColor = if (
+                kotlin.math.abs(
+                    MaterialTheme.colorScheme.primary.luminance() -
+                        entryBg.luminance()
+                ) < 0.25f
+            ) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides TextSelectionColors(
+                    handleColor = cursorColor,
+                    backgroundColor = cursorColor.copy(alpha = 0.35f)
+                )
+            ) {
             androidx.compose.foundation.text.BasicTextField(
                 value = androidx.compose.ui.text.input.TextFieldValue(
                     text = number,
@@ -658,7 +787,9 @@ fun PhoneScreen(
                 onValueChange = { next ->
                     // Read-only: only cursor/selection moves arrive here.
                     input = DialpadInput.State(
-                        number, next.selection.start, next.selection.end
+                        number,
+                        next.selection.start.coerceIn(0, number.length),
+                        next.selection.end.coerceIn(0, number.length)
                     )
                 },
                 readOnly = true,
@@ -669,9 +800,7 @@ fun PhoneScreen(
                     fontWeight = FontWeight.Light,
                     textAlign = TextAlign.Center
                 ),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(
-                    MaterialTheme.colorScheme.primary
-                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(cursorColor),
                 visualTransformation = remember(formatted) {
                     androidx.compose.ui.text.input.VisualTransformation {
                         androidx.compose.ui.text.input.TransformedText(
@@ -700,6 +829,7 @@ fun PhoneScreen(
                             context.getString(R.string.phone_entry_description)
                     }
             )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -732,6 +862,53 @@ fun PhoneScreen(
             }
         }
 
+        // Copy / select-all / paste for the entry (item 14): copy takes
+        // the selection (or the whole number), paste inserts the
+        // clipboard at the cursor replacing any selection.
+        if (number.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                androidx.compose.material3.AssistChip(
+                    onClick = {
+                        val text = if (input.hasSelection) {
+                            number.substring(input.start, input.end)
+                        } else {
+                            number
+                        }
+                        com.lephono.bisto.platform.Share.copy(context, text)
+                        message = context.getString(R.string.copied)
+                    },
+                    label = { Text(stringResource(R.string.copy)) }
+                )
+                Spacer(Modifier.size(8.dp))
+                androidx.compose.material3.AssistChip(
+                    onClick = { input = DialpadInput.selectAll(input) },
+                    label = { Text(stringResource(R.string.dialer_select_all)) }
+                )
+                Spacer(Modifier.size(8.dp))
+                androidx.compose.material3.AssistChip(
+                    onClick = {
+                        val clip = try {
+                            val cm = context.getSystemService(
+                                android.content.ClipboardManager::class.java
+                            )
+                            cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)?.text?.toString()
+                        } catch (t: Throwable) {
+                            null
+                        }
+                        val clean = DialpadInput.sanitizedPaste(clip)
+                        if (clean.isNotEmpty()) {
+                            input = DialpadInput.insert(input, clean)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.dialer_paste)) }
+                )
+            }
+        }
+
         if (number.isNotBlank() &&
             com.lephono.bisto.data.BlocklistRepo.matches(number, blockedNow)
         ) {
@@ -748,7 +925,9 @@ fun PhoneScreen(
             ) {
                 androidx.compose.material3.AssistChip(
                     onClick = {
-                        setNumber(Phones.digits(clipNumber))
+                        input = DialpadInput.insert(
+                            input, DialpadInput.sanitizedPaste(clipNumber)
+                        )
                         pasted = true
                     },
                     label = { Text(stringResource(R.string.paste_number)) }
@@ -821,11 +1000,11 @@ fun PhoneScreen(
             onDigit = { input = DialpadInput.insert(input, it) },
             onLongZero = { input = DialpadInput.insert(input, "+") },
             onLongDigit = { d ->
-                val target = if (d == "1") (speedDial["1"] ?: voicemail) else speedDial[d]
-                if (target.isNullOrBlank()) {
-                    message = context.getString(R.string.speed_dial_unset, d)
-                } else {
-                    onCallNumber(target)
+                if (settings.featureEnabled(
+                        com.lephono.bisto.core.Settings.FEATURE_SPEED_DIAL
+                    )
+                ) {
+                    runSpeedDial(d)
                 }
             }
         )
