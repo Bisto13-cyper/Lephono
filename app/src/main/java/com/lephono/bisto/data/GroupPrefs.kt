@@ -45,6 +45,17 @@ object GroupPrefs {
         prefs(context).edit().putStringSet(KEY_HIDDEN, next).apply()
     }
 
+    /** Backup v6 restore: union [keys] into the hidden set (never unhides). */
+    fun restoreHiddenKeys(context: Context, keys: Set<String>): Int {
+        val clean = keys.filter { it.isNotBlank() }.toSet()
+        val before = hiddenKeys(context)
+        if (clean.isNotEmpty()) {
+            prefs(context).edit()
+                .putStringSet(KEY_HIDDEN, before + clean).apply()
+        }
+        return (clean - before).size
+    }
+
     /** [groups] minus the hidden ones, order preserved. */
     fun visible(context: Context, groups: List<Group>): List<Group> {
         val hidden = hiddenKeys(context)

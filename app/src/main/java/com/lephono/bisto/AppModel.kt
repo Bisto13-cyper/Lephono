@@ -327,7 +327,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         var merged = 0
         var skipped = 0
         val existing = contacts.value
+        val seenCards = ArrayList<com.lephono.bisto.data.VCard.Parsed>()
         for (card in parsed) {
+            // A duplicate of an earlier card in the same file is a
+            // duplicate too (item 8): skip/merge must not create it
+            // a second time just because the existing list is stale.
+            val duplicateInFile = mode != "new" && seenCards.any { seen ->
+                com.lephono.bisto.core.ContactImportMatch.isDuplicate(
+                    card.name, card.numbers, card.emails,
+                    com.lephono.bisto.core.ContactImportMatch.Existing(
+                        seen.name,
+                        seen.numbers.map {
+                            com.lephono.bisto.core.Phones.normalize(it)
+                        },
+                        seen.emails
+                    )
+                )
+            }
+            seenCards.add(card)
+            if (duplicateInFile) {
+                skipped++
+                continue
+            }
             val match = existing.firstOrNull { c ->
                 com.lephono.bisto.core.ContactImportMatch.isDuplicate(
                     card.name, card.numbers, card.emails,
@@ -362,6 +383,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     if (created != null) {
                         added++
                         val key = created.lookupKey
+                        if (key != null &&
+                            (card.groups.isNotEmpty() ||
+                                card.tags.isNotEmpty())
+                        ) {
+                            com.lephono.bisto.data.ContactTransferData
+                                .applyAssociations(
+                                    context, key, created.rawContactId,
+                                    card.groups, card.tags,
+                                    systemGroups.value,
+                                    card.numbers, card.emails
+                                )
+                        }
                         if (key != null && card.customFields.isNotEmpty()) {
                             com.lephono.bisto.data.ContactMeta.update(context, key) {
                                 it.copy(
@@ -423,9 +456,41 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                         }
                         changed = true
                     }
+                    if (card.groups.isNotEmpty() || card.tags.isNotEmpty()) {
+                        val numbers = (match.numbers.map { it.number } +
+                            card.numbers).distinct()
+                        val emails = (match.emails.map { it.address } +
+                            card.emails).distinct()
+                        val result = com.lephono.bisto.data
+                            .ContactTransferData.applyAssociations(
+                                context, match.lookupKey, null,
+                                card.groups, card.tags,
+                                systemGroups.value, numbers, emails
+                            )
+                        if (result.applied > 0) changed = true
+                    }
                     if (changed) merged++ else skipped++
                 }
-                else -> skipped++
+                else -> {
+                    // Skip: fields untouched, but group/tag
+                    // associations the user chose to import still
+                    // union onto the existing contact.
+                    if (match != null &&
+                        (card.groups.isNotEmpty() || card.tags.isNotEmpty())
+                    ) {
+                        com.lephono.bisto.data.ContactTransferData
+                            .applyAssociations(
+                                context, match.lookupKey, null,
+                                card.groups, card.tags,
+                                systemGroups.value,
+                                (match.numbers.map { it.number } +
+                                    card.numbers).distinct(),
+                                (match.emails.map { it.address } +
+                                    card.emails).distinct()
+                            )
+                    }
+                    skipped++
+                }
             }
         }
         if (added > 0 || merged > 0) refreshContacts()
@@ -451,8 +516,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      * The Import/Export area uses [importParsed] with an explicit choice.
      * Returns how many contacts were added.
      */
-    fun importContacts(text: String): Int =
-        importParsed(com.lephono.bisto.data.VCard.parse(text), "skip").first
+    fun importContacts(text: String): Int {
+        // Content-validated like every other route: a non-vCard file
+        // imports nothing instead of being parsed on trust.
+        val validation = com.lephono.bisto.core.ContactTransfer.validate(
+            null, null, text,
+            setOf(com.lephono.bisto.core.ContactTransfer.Format.VCF)
+        )
+        if (validation !is com.lephono.bisto.core.ContactTransfer
+                .Validation.Accepted
+        ) {
+            return 0
+        }
+        return importParsed(
+            com.lephono.bisto.data.VCard.parse(text), "skip"
+        ).first
+    }
 
     /**
      * Every contact as one .vcf text for Settings > Contacts data export,
@@ -461,14 +540,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      */
     fun exportAllContactsText(): Pair<String, Int> {
         val all = contacts.value
-        val text = com.lephono.bisto.data.VCard.buildAll(all) { c ->
-            val extras = com.lephono.bisto.data.ContactExtras.load(getApplication(), c.id)
-            Triple(
-                extras.birthday, extras.websites,
-                com.lephono.bisto.data.ContactMeta.load(getApplication(), c.lookupKey)
-                    .customFields
-            )
-        }
+        // Groups (CATEGORIES) and per-field tags ride along (item 8).
+        val text = com.lephono.bisto.data.ContactTransferData.buildExport(
+            getApplication(),
+            com.lephono.bisto.core.ContactTransfer.Format.VCF,
+            all, systemGroups.value, myGroups.value, myMembership.value
+        )
         return text to all.size
     }
 

@@ -51,12 +51,11 @@ fun ContactPickerDialog(
             .filter { it.lookupKey.isNotBlank() && it.lookupKey !in excludeKeys }
             .distinctBy { it.lookupKey }
             .filter { contact ->
-                q.isBlank() ||
-                    contact.name.contains(q, ignoreCase = true) ||
-                    contact.numbers.any {
-                        it.number.contains(q) ||
-                            Phones.digits(it.number).contains(Phones.digits(q))
-                    }
+                // Item 4 fix shared: partial name + partial number;
+                // a letters-only query must not match every number.
+                com.lephono.bisto.core.TreeBuilder.contactMatches(
+                    contact.name, contact.numbers.map { it.number }, q
+                )
             }
             .sortedBy { it.name.lowercase() }
             .take(60)

@@ -23,21 +23,103 @@ class CallLogRepo(private val context: Context) {
         return emptyList()
     }
 
-    /**
-     * Clear History (Batch C item 13): delete every row of the system
-     * call log and nothing else — contacts, messages, call notes,
-     * recordings and the app activity log are not touched. Returns the
-     * number of rows the provider says it deleted, or -1 when it
-     * refused (missing WRITE_CALL_LOG, not the default dialer on OEM
-     * builds that gate writes, provider error). Callers must report -1
-     * honestly and refresh either way; a 0 with a non-empty log is
-     * also a failure the caller names, never a silent success.
-     */
-    fun clearHistory(): Int = try {
-        context.contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null)
-    } catch (t: Throwable) {
-        -1
+    /** Verified result of a Clear History attempt (item 13). */
+    data class ClearResult(
+        val deleted: Int,
+        /** Rows verified still present afterwards; -1 = could not read. */
+        val remaining: Int,
+        /** The delete itself was refused (permission / role / provider). */
+        val refused: Boolean
+    ) {
+        val outcome: com.lephono.bisto.core.CallHistoryClear.Outcome
+            get() = com.lephono.bisto.core.CallHistoryClear
+                .outcome(deleted, remaining, refused)
     }
+
+    /**
+     * Clear History (item 13): delete every row of the system call log
+     * and nothing else — contacts, messages, call notes, recordings
+     * and the app activity log are not touched.
+     *
+     * Why the 1.9.21 version still looked broken: it trusted the bulk
+     * delete's row count, so any count above zero was reported as
+     * "cleared" even when rows remained, and the Settings entry point
+     * never requested WRITE_CALL_LOG at all. Now the result is
+     * verified by re-reading the log: if the bulk delete left rows
+     * behind (some OEM providers refuse a null-selection delete or
+     * delete only part), each remaining row is deleted by id, then
+     * the log is counted again. Only a verified-empty log is success
+     * (see core/CallHistoryClear); partial and refused are reported
+     * as what they are. Call on a background dispatcher.
+     */
+    fun clearHistoryResult(): ClearResult {
+        val resolver = context.contentResolver
+        val before = rowIds()
+        var refused = false
+        try {
+            resolver.delete(CallLog.Calls.CONTENT_URI, null, null)
+        } catch (t: Throwable) {
+            refused = true
+        }
+        var remainingIds = rowIds()
+        if (!remainingIds.isNullOrEmpty()) {
+            // Bulk delete left rows (or was refused): per-row fallback.
+            var anyDeleted = false
+            for (id in remainingIds) {
+                try {
+                    val n = resolver.delete(
+                        android.content.ContentUris.withAppendedId(
+                            CallLog.Calls.CONTENT_URI, id
+                        ),
+                        null, null
+                    )
+                    if (n > 0) anyDeleted = true
+                } catch (t: Throwable) {
+                    refused = true
+                }
+            }
+            if (anyDeleted) refused = false
+            remainingIds = rowIds()
+        }
+        val remaining = remainingIds?.size ?: -1
+        val deleted = when {
+            before != null && remaining >= 0 ->
+                (before.size - remaining).coerceAtLeast(0)
+            remaining == 0 -> before?.size ?: 0
+            else -> 0
+        }
+        return ClearResult(deleted, remaining, refused && remaining != 0)
+    }
+
+    /**
+     * Compatibility count: rows deleted, but only when the log is
+     * verified empty afterwards; -1 for partial/refused/unverifiable,
+     * so no caller can mistake a partial clear for success.
+     */
+    fun clearHistory(): Int {
+        val result = clearHistoryResult()
+        return if (result.outcome ==
+            com.lephono.bisto.core.CallHistoryClear.Outcome.SUCCESS
+        ) {
+            result.deleted
+        } else {
+            -1
+        }
+    }
+
+    /** Every call-log row id, or null when the log cannot be read. */
+    private fun rowIds(): List<Long>? { return try {
+        val out = ArrayList<Long>()
+        context.contentResolver.query(
+            CallLog.Calls.CONTENT_URI,
+            arrayOf(CallLog.Calls._ID), null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0))
+        } ?: return null
+        out
+    } catch (t: Throwable) {
+        null
+    } }
 
     /** Null when the provider rejects this projection (unknown column). */
     private fun query(projection: Array<String>, limit: Int): List<CallRow>? {

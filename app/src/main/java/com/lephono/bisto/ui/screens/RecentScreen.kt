@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.imePadding
 
 import android.provider.CallLog
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -114,9 +115,10 @@ fun RecentScreen(
     onOpenSettings: () -> Unit = {}
 ) {
     var filter by rememberSaveable { mutableStateOf(0) }
-    // Recent has three tabs (Batch C item 4): Calls (the phone call log
-    // only), Activities (app-wide) and Extras (voicemail, quick contacts,
-    // talk time, codes, reminders).
+    // Recent tabs: Calls (the phone call log only), Activities
+    // (app-wide), Extras (voicemail, quick contacts, talk time, codes,
+    // reminders) and Events (upcoming birthdays + reminders, 1.9.23).
+    // Events is appended last so a saved tab index keeps its meaning.
     var recentTab by rememberSaveable { mutableStateOf(0) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var clearingHistory by remember { mutableStateOf(false) }
@@ -230,6 +232,11 @@ fun RecentScreen(
         }
     }
 
+    // Back clears a multi-selection before it leaves Recent; the call
+    // details screen and dialogs register their own handlers after this
+    // one and therefore win while they are showing.
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
+
     // Call details replaces the list (internal state; back returns here).
     val details = detailsFor
     if (details != null) {
@@ -338,20 +345,36 @@ fun RecentScreen(
     fun doClearHistory() {
         if (clearingHistory) return
         clearingHistory = true
-        val hadCalls = calls.isNotEmpty()
         clearScope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                com.lephono.bisto.data.CallLogRepo(context).clearHistory()
+            // Verified result (item 13): success only when the log is
+            // re-read empty, never on a partial delete count.
+            val result = withContext(Dispatchers.IO) {
+                com.lephono.bisto.data.CallLogRepo(context)
+                    .clearHistoryResult()
             }
             clearingHistory = false
             confirmClearHistory = false
             selected = emptySet()
             expanded = emptySet()
+            if (result.outcome ==
+                com.lephono.bisto.core.CallHistoryClear.Outcome.SUCCESS
+            ) {
+                // Verified empty: clear the visible list immediately,
+                // then refresh from the provider so nothing reappears.
+                model.calls.value = emptyList()
+            }
             model.refreshCalls()
-            message = if (deleted > 0 || (deleted == 0 && !hadCalls)) {
-                context.getString(R.string.clear_call_history_done, deleted)
-            } else {
-                context.getString(R.string.clear_call_history_failed)
+            message = when (result.outcome) {
+                com.lephono.bisto.core.CallHistoryClear.Outcome.SUCCESS ->
+                    context.getString(
+                        R.string.clear_call_history_done, result.deleted
+                    )
+                com.lephono.bisto.core.CallHistoryClear.Outcome.PARTIAL ->
+                    context.getString(
+                        R.string.ft13_clear_partial, result.remaining
+                    )
+                com.lephono.bisto.core.CallHistoryClear.Outcome.FAILED ->
+                    context.getString(R.string.clear_call_history_failed)
             }
         }
     }
@@ -554,6 +577,21 @@ fun RecentScreen(
                 onDismiss = { showReminders = false }
             )
         }
+        return
+    }
+
+    if (recentTab == 3) {
+        RecentEventsTab(
+            model = model,
+            arabic = arabic,
+            onOpenContact = onOpenContact,
+            header = {
+                RecentTabs(
+                    selected = 3,
+                    onSelect = { recentTab = it }
+                )
+            }
+        )
         return
     }
 
@@ -1474,7 +1512,7 @@ private fun QuickContactsStrip(
     }
 }
 
-/** Calls | Activities | Extras tabs at the top of Recent (item 4). */
+/** Calls | Activities | Extras | Events tabs at the top of Recent. */
 @Composable
 private fun RecentTabs(selected: Int, onSelect: (Int) -> Unit) {
     Row(
@@ -1498,6 +1536,11 @@ private fun RecentTabs(selected: Int, onSelect: (Int) -> Unit) {
             selected = selected == 2,
             onClick = { onSelect(2) },
             label = { Text(stringResource(R.string.recent_extras_tab)) }
+        )
+        FilterChip(
+            selected = selected == 3,
+            onClick = { onSelect(3) },
+            label = { Text(stringResource(R.string.ft1_events_tab)) }
         )
     }
 }

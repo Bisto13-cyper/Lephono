@@ -46,6 +46,7 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.data.ActivityLogStore
+import com.lephono.bisto.data.ContactReminders
 import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.ui.ContactPickerDialog
 import com.lephono.bisto.ui.Format
@@ -70,6 +71,14 @@ fun NotesScreen(
     var deleting by remember { mutableStateOf<NotesStore.Note?>(null) }
     // Add flow: pick the contact first, then write the associated note.
     var pickingContact by remember { mutableStateOf(false) }
+
+    // Item 6: opening Notes reconciles temporary reminder notes —
+    // mirrors for active reminders appear, orphans of completed or
+    // deleted reminders go. Normal notes are never touched.
+    LaunchedEffect(Unit) {
+        ContactReminders.reconcileTempNotes(context)
+        notes = NotesStore.all(context)
+    }
 
     LaunchedEffect(openNoteId) {
         val id = openNoteId ?: return@LaunchedEffect
@@ -185,6 +194,11 @@ fun NotesScreen(
             onDismiss = { editing = null },
             onSave = { saved ->
                 notes = NotesStore.upsert(context, saved)
+                // A reminder's temporary note edits its reminder too
+                // (blank text removes both); normal notes skip this.
+                if (ContactReminders.onTempNoteEdited(context, saved)) {
+                    notes = NotesStore.all(context)
+                }
                 ActivityLogStore.record(
                     context, ActivityLog.NOTE,
                     saved.title.ifBlank { saved.body.take(60) },
@@ -209,6 +223,9 @@ fun NotesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     notes = NotesStore.delete(context, note.id)
+                    // Deleting a temp note clears its reminder's note,
+                    // so reconcile never resurrects it.
+                    ContactReminders.onTempNoteDeleted(context, note)
                     ActivityLogStore.record(
                         context, ActivityLog.NOTE,
                         note.title.ifBlank { note.body.take(60) },
@@ -279,7 +296,12 @@ private fun NoteCard(
             Text(
                 text = listOf(
                     Format.dayLabel(note.updatedAt) + " " + Format.time(note.updatedAt),
-                    link
+                    link,
+                    if (NotesStore.isReminderNote(note)) {
+                        stringResource(R.string.ft6_temp_note_label)
+                    } else {
+                        ""
+                    }
                 ).filter { it.isNotBlank() }.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -340,6 +362,15 @@ internal fun NoteEditorDialog(
                         .heightIn(min = 120.dp),
                     label = { Text(stringResource(R.string.notes_body_hint)) }
                 )
+                if (NotesStore.isReminderNote(note)) {
+                    // Temporary reminder note: edits fold back into the
+                    // reminder, and completion removes this note.
+                    Text(
+                        stringResource(R.string.ft6_temp_note_editor_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 // Contact association is a reference picked from Contacts,
                 // not free text, so it can never drift or duplicate.
                 Row(
@@ -362,21 +393,26 @@ internal fun NoteEditorDialog(
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
-                    TextButton(onClick = { picking = true }) {
-                        Text(
-                            stringResource(
-                                if (contactLookupKey.isBlank() &&
-                                    contactName.isBlank()
-                                ) {
-                                    R.string.notes_choose_contact
-                                } else {
-                                    R.string.notes_change_contact
-                                }
+                    // A temp reminder note's contact is its reminder's
+                    // primary contact; it is not re-pickable here.
+                    if (!NotesStore.isReminderNote(note)) {
+                        TextButton(onClick = { picking = true }) {
+                            Text(
+                                stringResource(
+                                    if (contactLookupKey.isBlank() &&
+                                        contactName.isBlank()
+                                    ) {
+                                        R.string.notes_choose_contact
+                                    } else {
+                                        R.string.notes_change_contact
+                                    }
+                                )
                             )
-                        )
+                        }
                     }
-                    if (contactLookupKey.isNotBlank() ||
-                        contactName.isNotBlank() || number.isNotBlank()
+                    if (!NotesStore.isReminderNote(note) &&
+                        (contactLookupKey.isNotBlank() ||
+                            contactName.isNotBlank() || number.isNotBlank())
                     ) {
                         TextButton(onClick = {
                             contactLookupKey = ""

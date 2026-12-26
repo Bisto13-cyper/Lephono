@@ -239,6 +239,18 @@ object RecentActivityLog {
         prefs(context).edit().putStringSet("reminders", encoded).apply()
     }
 
+    /** Backup v6 restore: merge by id. Alarms are re-armed by the caller. */
+    fun restoreReminders(
+        context: Context,
+        entries: List<ReminderEntry>
+    ): List<ReminderEntry> {
+        val existing = reminders(context)
+        val known = existing.map { it.id }.toSet()
+        val added = entries.filter { it.id !in known && it.number.isNotBlank() }
+        if (added.isNotEmpty()) save(context, existing + added)
+        return added
+    }
+
     fun reminders(context: Context): List<ReminderEntry> {
         val now = System.currentTimeMillis()
         return (prefs(context).getStringSet("reminders", emptySet()) ?: emptySet())

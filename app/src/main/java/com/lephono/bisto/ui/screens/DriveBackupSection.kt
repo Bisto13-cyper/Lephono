@@ -124,7 +124,13 @@ fun DriveBackupSection(
                             finish(t.message)
                             return@launch
                         } catch (t: Throwable) {
-                            finish(t.message ?: t.javaClass.simpleName)
+                            // Verbatim, and recorded as the last
+                            // error: a failure must never look like
+                            // the previous success.
+                            val message = t.message
+                                ?: t.javaClass.simpleName
+                            prefs.recordDriveResult(false, message)
+                            finish(message)
                             return@launch
                         }
                     }
@@ -233,7 +239,7 @@ fun DriveBackupSection(
                 if (found.isEmpty()) {
                     context.getString(R.string.drive_list_empty)
                 } else {
-                    null
+                    context.getString(R.string.ft8_drive_listed, found.size)
                 }
             )
         }
@@ -255,15 +261,25 @@ fun DriveBackupSection(
             // nothing; a missing stored hash is warned about, not hidden.
             val integrity = DriveBackupCore.integrity(bytes, file.sha256)
             if (integrity == DriveBackupCore.Integrity.MISMATCH) {
-                finish(context.getString(R.string.drive_integrity_mismatch))
+                val message =
+                    context.getString(R.string.drive_integrity_mismatch)
+                prefs.recordDriveResult(false, message)
+                finish(message)
                 return@runWithToken
             }
             val text = String(bytes, Charsets.UTF_8)
             when (Backup.inspect(text)) {
-                Backup.Inspection.TOO_NEW ->
-                    finish(context.getString(R.string.drive_too_new))
-                Backup.Inspection.NOT_A_BACKUP, Backup.Inspection.EMPTY ->
-                    finish(context.getString(R.string.drive_not_importable))
+                Backup.Inspection.TOO_NEW -> {
+                    val message = context.getString(R.string.drive_too_new)
+                    prefs.recordDriveResult(false, message)
+                    finish(message)
+                }
+                Backup.Inspection.NOT_A_BACKUP, Backup.Inspection.EMPTY -> {
+                    val message =
+                        context.getString(R.string.drive_not_importable)
+                    prefs.recordDriveResult(false, message)
+                    finish(message)
+                }
                 Backup.Inspection.OK -> {
                     val restored = Backup.parse(text)
                     val lastLocal = maxOf(

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.lephono.bisto.R
@@ -55,13 +56,32 @@ object ContactMeta {
         }
     }
 
-    /** kind: birthday (re-arms yearly) / custom (one-shot). */
+    /**
+     * kind: birthday (re-arms yearly) / custom (one-shot).
+     *
+     * Item 6 (1.9.23): a custom reminder is stored on its primary
+     * contact and carries [contacts] (every linked contact, primary
+     * first, at least one — enforced by core.ReminderCore.validate),
+     * optional [actions] (call / message / open contact, each aimed at
+     * a linked contact) and optional [noteText]. A non-blank noteText
+     * is mirrored as a temporary note in the Notes section
+     * (NotesStore SOURCE_REMINDER) while the reminder is active and
+     * removed when it is completed/deleted; the text also stays here
+     * so backup/restore can rebuild the mirror from either section.
+     * Reminders stored before item 6 have empty lists and read back
+     * with the owner as their single contact (see [load]).
+     */
     data class Reminder(
         val id: Long,
         val title: String,
         val triggerAt: Long,
         val kind: String = KIND_CUSTOM,
-        val birthday: String = ""
+        val birthday: String = "",
+        val contacts: List<com.lephono.bisto.core.ReminderCore.ContactRef> =
+            emptyList(),
+        val actions: List<com.lephono.bisto.core.ReminderCore.Action> =
+            emptyList(),
+        val noteText: String = ""
     ) {
         companion object {
             const val KIND_BIRTHDAY = "birthday"
@@ -149,10 +169,37 @@ object ContactMeta {
                         edge.mode, edge.inverseLabel, edge.pairId
                     )
                 }.filter { it.lookupKey.isNotBlank() },
-                reminders = o.optJSONArray("reminders").mapObjects {
+                reminders = o.optJSONArray("reminders").mapObjects { r ->
                     Reminder(
-                        it.optLong("id"), it.optString("t"), it.optLong("at"),
-                        it.optString("kind", Reminder.KIND_CUSTOM), it.optString("b")
+                        id = r.optLong("id"),
+                        title = r.optString("t"),
+                        triggerAt = r.optLong("at"),
+                        kind = r.optString("kind", Reminder.KIND_CUSTOM),
+                        birthday = r.optString("b"),
+                        // Item 6 fields; absent in legacy JSON, in which
+                        // case contactsFor migrates the reminder to a
+                        // one-contact reminder for its owner on read.
+                        contacts = com.lephono.bisto.core.ReminderCore
+                            .contactsFor(
+                                r.optJSONArray("contacts").mapObjects { c ->
+                                    com.lephono.bisto.core.ReminderCore
+                                        .ContactRef(
+                                            c.optString("k"), c.optString("n"),
+                                            c.optString("num")
+                                        )
+                                },
+                                lookupKey, o.optString("name")
+                            ),
+                        actions = com.lephono.bisto.core.ReminderCore
+                            .normalizeActions(
+                                r.optJSONArray("actions").mapObjects { a ->
+                                    com.lephono.bisto.core.ReminderCore.Action(
+                                        a.optString("kind"), a.optString("k"),
+                                        a.optString("n"), a.optString("num")
+                                    )
+                                }
+                            ),
+                        noteText = r.optString("note")
                     )
                 }.filter { it.triggerAt > 0 },
                 ringtoneUri = o.optString("ring").ifBlank { null },
@@ -166,6 +213,14 @@ object ContactMeta {
     }
 
     fun save(context: Context, lookupKey: String, meta: Meta) {
+        // Item 6: remember which reminders existed, so a save that
+        // removes one (contact-detail staged edit included) also
+        // removes its temporary Notes-section note.
+        val previousReminderIds = try {
+            load(context, lookupKey).reminders.map { it.id }.toSet()
+        } catch (t: Throwable) {
+            emptySet()
+        }
         try {
             val o = JSONObject()
             o.put("hidden", meta.hidden)
@@ -186,10 +241,31 @@ object ContactMeta {
                 }
             })
             o.put("reminders", JSONArray().apply {
-                meta.reminders.forEach {
+                meta.reminders.forEach { r ->
                     put(
-                        JSONObject().put("id", it.id).put("t", it.title)
-                            .put("at", it.triggerAt).put("kind", it.kind).put("b", it.birthday)
+                        JSONObject().put("id", r.id).put("t", r.title)
+                            .put("at", r.triggerAt).put("kind", r.kind)
+                            .put("b", r.birthday)
+                            .put("contacts", JSONArray().apply {
+                                r.contacts.forEach { c ->
+                                    put(
+                                        JSONObject().put("k", c.lookupKey)
+                                            .put("n", c.name)
+                                            .put("num", c.number)
+                                    )
+                                }
+                            })
+                            .put("actions", JSONArray().apply {
+                                r.actions.forEach { a ->
+                                    put(
+                                        JSONObject().put("kind", a.kind)
+                                            .put("k", a.lookupKey)
+                                            .put("n", a.name)
+                                            .put("num", a.number)
+                                    )
+                                }
+                            })
+                            .put("note", r.noteText)
                     )
                 }
             })
@@ -197,6 +273,14 @@ object ContactMeta {
             o.put("ringTitle", meta.ringtoneTitle ?: "")
             if (meta.localBirthday != null) o.put("lb", meta.localBirthday)
             prefs(context).edit().putString(PREFIX + lookupKey, o.toString()).apply()
+            val keptIds = meta.reminders.map { it.id }.toSet()
+            for (removedId in previousReminderIds - keptIds) {
+                NotesStore.delete(
+                    context,
+                    com.lephono.bisto.core.ReminderCore
+                        .tempNoteId(lookupKey, removedId)
+                )
+            }
         } catch (t: Throwable) {
         }
     }
@@ -424,16 +508,31 @@ object ContactMeta {
  * Contact reminders (birthday + custom) via inexact [AlarmManager] alarms, the
  * same approach as call reminders: no exact-alarm permission, close enough for
  * a 09:00 birthday nudge. Receiver declared in the manifest.
+ *
+ * Item 6: this object is also the single write path for rich reminders
+ * ([saveReminder] / [completeReminder] / [followUpReminder]) so the
+ * stored reminder, its armed alarm and its temporary Notes-section
+ * note can never drift apart, whichever screen edited it. Alarms are
+ * held by AlarmManager (they fire with the app closed) and re-armed
+ * after reboot by the manifest receiver's BOOT_COMPLETED branch —
+ * including the number-based call reminders, which previously had no
+ * boot re-arm.
  */
 object ContactReminders {
 
     const val CHANNEL_ID = "contact_reminders"
+    const val ACTION_DONE = "com.lephono.bisto.CONTACT_REMINDER_DONE"
     const val EXTRA_LOOKUP = "lookup"
     const val EXTRA_NAME = "name"
     const val EXTRA_TITLE = "title"
     const val EXTRA_KIND = "kind"
     const val EXTRA_BIRTHDAY = "birthday"
     const val EXTRA_ID = "reminder_id"
+    /** Linked contact names, " · "-joined, for the notification body. */
+    const val EXTRA_CONTACTS = "contacts"
+    /** Actions as "kind\tname\tnumber" lines, for body + action buttons. */
+    const val EXTRA_ACTIONS = "actions"
+    const val EXTRA_NOTE = "note"
 
     fun schedule(
         context: Context,
@@ -463,7 +562,14 @@ object ContactReminders {
         }
     }
 
-    /** Re-arm everything still in the future (boot / app start safety net). */
+    /**
+     * Re-arm everything still in the future (boot / restore safety
+     * net), reconcile temporary reminder notes, and re-arm future
+     * call-back reminders too — their alarms do not survive a reboot
+     * on their own. A custom reminder whose time passed while the
+     * phone was off stays stored as due (its note stays in Notes)
+     * until the user completes, deletes or follows it up.
+     */
     fun rescheduleAll(context: Context) {
         val now = System.currentTimeMillis()
         for ((lookupKey, meta) in ContactMeta.all(context)) {
@@ -482,6 +588,276 @@ object ContactReminders {
                 }
             }
         }
+        try {
+            for (entry in RecentActivityLog.reminders(context)) {
+                if (entry.triggerAt > now && entry.requestCode != 0) {
+                    CallReminders.schedule(
+                        context, entry.number, entry.title, entry.body,
+                        entry.triggerAt, entry.requestCode
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        reconcileTempNotes(context)
+    }
+
+    /** Cancel every armed reminder alarm (Memory wipe, before clearing). */
+    fun cancelAll(context: Context) {
+        try {
+            for ((lookupKey, meta) in ContactMeta.all(context)) {
+                for (reminder in meta.reminders) cancel(context, lookupKey, reminder)
+            }
+        } catch (t: Throwable) {
+        }
+        try {
+            for (entry in RecentActivityLog.reminders(context)) {
+                CallReminders.cancel(context, entry.requestCode)
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    // ---- Item 6: rich-reminder write path --------------------------------
+
+    /** ReminderCore keys of every stored reminder (temp-note liveness). */
+    fun activeReminderKeys(context: Context): Set<String> =
+        ContactMeta.all(context).flatMap { (ownerKey, meta) ->
+            meta.reminders.map {
+                com.lephono.bisto.core.ReminderCore.reminderKey(ownerKey, it.id)
+            }
+        }.toSet()
+
+    /**
+     * Make the Notes section match the stored reminders: adopt edits
+     * made to a temp note in Notes back into its reminder, delete temp
+     * notes whose reminder is gone (completed/deleted/not restored),
+     * and rebuild a missing mirror from the reminder's note text
+     * (e.g. only the appData backup section was restored). Normal
+     * notes are never touched.
+     */
+    fun reconcileTempNotes(context: Context) {
+        try {
+            val notes = NotesStore.all(context)
+            val mirrors = notes.filter { NotesStore.isReminderNote(it) }
+                .associateBy { it.reminderKey }
+            val active = HashSet<String>()
+            for ((ownerKey, meta) in ContactMeta.all(context)) {
+                for (reminder in meta.reminders) {
+                    val key = com.lephono.bisto.core.ReminderCore
+                        .reminderKey(ownerKey, reminder.id)
+                    active.add(key)
+                    val mirror = mirrors[key]
+                    when {
+                        mirror != null && mirror.body.isNotBlank() &&
+                            mirror.body != reminder.noteText -> {
+                            // Edited in Notes: the note wins.
+                            val adopted = reminder.copy(noteText = mirror.body)
+                            ContactMeta.update(context, ownerKey) { m ->
+                                m.copy(reminders = m.reminders.map {
+                                    if (it.id == reminder.id) adopted else it
+                                })
+                            }
+                        }
+                        mirror == null && reminder.noteText.isNotBlank() ->
+                            syncTempNote(context, ownerKey, reminder)
+                    }
+                }
+            }
+            for (orphanId in NotesStore.orphanReminderNoteIds(notes, active)) {
+                NotesStore.delete(context, orphanId)
+            }
+        } catch (t: Throwable) {
+        }
+    }
+
+    /** Upsert or remove [reminder]'s temporary Notes-section note. */
+    fun syncTempNote(
+        context: Context,
+        ownerKey: String,
+        reminder: ContactMeta.Reminder
+    ) {
+        try {
+            val noteId = com.lephono.bisto.core.ReminderCore
+                .tempNoteId(ownerKey, reminder.id)
+            if (reminder.noteText.isBlank()) {
+                NotesStore.delete(context, noteId)
+                return
+            }
+            val primary = reminder.contacts.firstOrNull()
+            val existing = NotesStore.all(context)
+                .firstOrNull { it.id == noteId }
+            NotesStore.upsert(
+                context,
+                NotesStore.reminderNote(
+                    ownerKey = ownerKey,
+                    reminderId = reminder.id,
+                    reminderTitle = reminder.title,
+                    text = reminder.noteText,
+                    contactLookupKey = primary?.lookupKey ?: ownerKey,
+                    contactName = primary?.name ?: "",
+                    number = primary?.number ?: "",
+                    existing = existing
+                )
+            )
+        } catch (t: Throwable) {
+        }
+    }
+
+    /**
+     * Validate and persist a rich reminder on its primary contact,
+     * moving it off [previousOwnerKey] when an edit changed the
+     * primary contact. Re-arms the alarm and syncs the temp note.
+     * Returns the validation errors; empty means saved. A reminder
+     * that fails validation is not stored at all.
+     */
+    fun saveReminder(
+        context: Context,
+        ownerKey: String,
+        ownerName: String,
+        reminder: ContactMeta.Reminder,
+        previousOwnerKey: String? = null
+    ): List<com.lephono.bisto.core.ReminderCore.Error> {
+        val normalized = reminder.copy(
+            contacts = com.lephono.bisto.core.ReminderCore.contactsFor(
+                reminder.contacts, ownerKey, ownerName
+            ),
+            actions = com.lephono.bisto.core.ReminderCore
+                .normalizeActions(reminder.actions),
+            noteText = reminder.noteText.trim()
+        )
+        if (normalized.kind == ContactMeta.Reminder.KIND_CUSTOM) {
+            val errors = com.lephono.bisto.core.ReminderCore.validate(
+                normalized.contacts, normalized.actions,
+                normalized.triggerAt, System.currentTimeMillis()
+            )
+            if (errors.isNotEmpty()) return errors
+        }
+        if (previousOwnerKey != null && previousOwnerKey != ownerKey) {
+            cancel(context, previousOwnerKey, normalized)
+            ContactMeta.update(context, previousOwnerKey) { meta ->
+                meta.copy(
+                    reminders = meta.reminders.filter { it.id != normalized.id }
+                )
+            }
+            NotesStore.delete(
+                context,
+                com.lephono.bisto.core.ReminderCore
+                    .tempNoteId(previousOwnerKey, normalized.id)
+            )
+        }
+        cancel(context, ownerKey, normalized)
+        ContactMeta.update(context, ownerKey) { meta ->
+            meta.copy(
+                reminders = if (meta.reminders.any { it.id == normalized.id }) {
+                    meta.reminders.map {
+                        if (it.id == normalized.id) normalized else it
+                    }
+                } else {
+                    meta.reminders + normalized
+                },
+                contactName = ownerName.ifBlank { meta.contactName }
+            )
+        }
+        syncTempNote(context, ownerKey, normalized)
+        schedule(context, ownerKey, ownerName, normalized)
+        return emptyList()
+    }
+
+    /**
+     * Complete (or delete) a reminder: cancel its alarm, remove it
+     * from its owner and remove its temporary note from Notes.
+     * Normal notes are untouched.
+     */
+    fun completeReminder(context: Context, ownerKey: String, reminderId: Long) {
+        val existing = ContactMeta.load(context, ownerKey)
+            .reminders.firstOrNull { it.id == reminderId }
+        if (existing != null) cancel(context, ownerKey, existing)
+        ContactMeta.update(context, ownerKey) { meta ->
+            meta.copy(reminders = meta.reminders.filter { it.id != reminderId })
+        }
+        try {
+            NotesStore.delete(
+                context,
+                com.lephono.bisto.core.ReminderCore
+                    .tempNoteId(ownerKey, reminderId)
+            )
+        } catch (t: Throwable) {
+        }
+    }
+
+    /**
+     * "Remind again": a fresh reminder at [triggerAt] copying the
+     * contacts, actions and note of [reminder]. When the original is
+     * already due it is completed (its temp note moves to the
+     * follow-up); a still-future original is kept alongside. Returns
+     * the follow-up, or null when [triggerAt] is not in the future.
+     */
+    fun followUpReminder(
+        context: Context,
+        ownerKey: String,
+        ownerName: String,
+        reminder: ContactMeta.Reminder,
+        triggerAt: Long
+    ): ContactMeta.Reminder? {
+        if (triggerAt <= System.currentTimeMillis()) return null
+        val existingIds = ContactMeta.load(context, ownerKey)
+            .reminders.map { it.id }
+        val followUp = reminder.copy(
+            id = maxOf(
+                System.currentTimeMillis(),
+                (existingIds.maxOrNull() ?: 0L) + 1L
+            ),
+            triggerAt = triggerAt,
+            kind = ContactMeta.Reminder.KIND_CUSTOM,
+            birthday = ""
+        )
+        val errors = saveReminder(context, ownerKey, ownerName, followUp)
+        if (errors.isNotEmpty()) return null
+        if (reminder.triggerAt <= System.currentTimeMillis()) {
+            completeReminder(context, ownerKey, reminder.id)
+        }
+        return followUp
+    }
+
+    /**
+     * A temp note was edited in the Notes section: fold the new text
+     * back into its reminder (blank text removes the reminder's note
+     * and the mirror). Returns false when the note is not a temp note.
+     */
+    fun onTempNoteEdited(context: Context, note: NotesStore.Note): Boolean {
+        if (!NotesStore.isReminderNote(note)) return false
+        val (ownerKey, reminderId) = com.lephono.bisto.core.ReminderCore
+            .parseReminderKey(note.reminderKey) ?: return false
+        val reminder = ContactMeta.load(context, ownerKey)
+            .reminders.firstOrNull { it.id == reminderId } ?: return false
+        val updated = reminder.copy(noteText = note.body.trim())
+        ContactMeta.update(context, ownerKey) { meta ->
+            meta.copy(reminders = meta.reminders.map {
+                if (it.id == reminderId) updated else it
+            })
+        }
+        if (updated.noteText.isBlank()) {
+            NotesStore.delete(context, note.id)
+        } else {
+            // Rewrite the mirror so title/contact stay the reminder's,
+            // whatever was typed into those fields in Notes.
+            syncTempNote(context, ownerKey, updated)
+        }
+        return true
+    }
+
+    /** A temp note was deleted in Notes: clear the reminder's note too. */
+    fun onTempNoteDeleted(context: Context, note: NotesStore.Note): Boolean {
+        if (!NotesStore.isReminderNote(note)) return false
+        val (ownerKey, reminderId) = com.lephono.bisto.core.ReminderCore
+            .parseReminderKey(note.reminderKey) ?: return false
+        ContactMeta.update(context, ownerKey) { meta ->
+            meta.copy(reminders = meta.reminders.map {
+                if (it.id == reminderId) it.copy(noteText = "") else it
+            })
+        }
+        return true
     }
 
     private fun pending(
@@ -498,6 +874,22 @@ object ContactReminders {
             putExtra(EXTRA_KIND, reminder.kind)
             putExtra(EXTRA_BIRTHDAY, reminder.birthday)
             putExtra(EXTRA_ID, reminder.id)
+            putExtra(
+                EXTRA_CONTACTS,
+                reminder.contacts.map { it.name }
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            )
+            putExtra(
+                EXTRA_ACTIONS,
+                reminder.actions.joinToString("\n") { a ->
+                    listOf(
+                        a.kind,
+                        a.name.replace('\t', ' ').replace('\n', ' '),
+                        a.number.replace('\t', ' ').replace('\n', ' ')
+                    ).joinToString("\t")
+                }
+            )
+            putExtra(EXTRA_NOTE, reminder.noteText)
         }
         // Request code from lookup+id so cancelling one reminder is exact.
         val code = (lookupKey.hashCode() * 31 + reminder.id.hashCode())
@@ -523,12 +915,32 @@ object ContactReminders {
     }
 }
 
-/** Posts a contact-reminder notification; birthday ones re-arm for next year. */
+/**
+ * Posts a contact-reminder notification; birthday ones re-arm for next
+ * year. A fired custom reminder stays stored as due — with its temp
+ * note in Notes — until the user completes it (notification Done
+ * action, or the reminders list), deletes it, or follows it up.
+ */
 class ContactReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             ContactReminders.rescheduleAll(context)
+            return
+        }
+        if (intent.action == ContactReminders.ACTION_DONE) {
+            val ownerKey = intent.getStringExtra(ContactReminders.EXTRA_LOOKUP) ?: ""
+            val reminderId = intent.getLongExtra(ContactReminders.EXTRA_ID, 0L)
+            if (ownerKey.isNotBlank() && reminderId != 0L) {
+                ContactReminders.completeReminder(context, ownerKey, reminderId)
+            }
+            try {
+                val manager = context.getSystemService(
+                    Context.NOTIFICATION_SERVICE
+                ) as NotificationManager
+                manager.cancel((ownerKey + reminderId).hashCode())
+            } catch (t: Throwable) {
+            }
             return
         }
         val lookupKey = intent.getStringExtra(ContactReminders.EXTRA_LOOKUP) ?: ""
@@ -549,13 +961,48 @@ class ContactReminderReceiver : BroadcastReceiver() {
             context, (lookupKey + id).hashCode(), openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val body = when {
-            kind == ContactMeta.Reminder.KIND_BIRTHDAY && name.isNotBlank() ->
-                context.getString(R.string.c18_birthday_today, name)
-            name.isNotBlank() && title != name -> "$name · $title"
-            else -> title
+        val contactsLine =
+            intent.getStringExtra(ContactReminders.EXTRA_CONTACTS) ?: ""
+        val noteText = intent.getStringExtra(ContactReminders.EXTRA_NOTE) ?: ""
+        val actions = (intent.getStringExtra(ContactReminders.EXTRA_ACTIONS) ?: "")
+            .lines().filter { it.isNotBlank() }.map { line ->
+                val parts = line.split("\t")
+                Triple(
+                    parts.getOrElse(0) { "" },
+                    parts.getOrElse(1) { "" },
+                    parts.getOrElse(2) { "" }
+                )
+            }
+        fun actionLabel(kind: String, who: String): String = context.getString(
+            when (kind) {
+                com.lephono.bisto.core.ReminderCore.ACTION_CALL ->
+                    R.string.ft6_action_call
+                com.lephono.bisto.core.ReminderCore.ACTION_MESSAGE ->
+                    R.string.ft6_action_message
+                else -> R.string.ft6_action_open_contact
+            },
+            who
+        )
+        val body = buildString {
+            when {
+                kind == ContactMeta.Reminder.KIND_BIRTHDAY && name.isNotBlank() ->
+                    append(context.getString(R.string.c18_birthday_today, name))
+                contactsLine.isNotBlank() -> append(contactsLine)
+                name.isNotBlank() && title != name -> append("$name · $title")
+                else -> append(title)
+            }
+            if (actions.isNotEmpty()) {
+                append("\n")
+                append(actions.joinToString(" · ") { (k, who, _) ->
+                    actionLabel(k, who)
+                })
+            }
+            if (noteText.isNotBlank()) {
+                append("\n")
+                append(noteText)
+            }
         }
-        val notification = NotificationCompat.Builder(context, ContactReminders.CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, ContactReminders.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title.ifBlank { name })
             .setContentText(body)
@@ -563,7 +1010,61 @@ class ContactReminderReceiver : BroadcastReceiver() {
             .setContentIntent(openPending)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
+        if (kind != ContactMeta.Reminder.KIND_BIRTHDAY &&
+            lookupKey.isNotBlank() && id != 0L
+        ) {
+            // Done = completion: removes the reminder and its temp note.
+            val doneIntent = Intent(context, ContactReminderReceiver::class.java)
+                .apply {
+                    action = ContactReminders.ACTION_DONE
+                    putExtra(ContactReminders.EXTRA_LOOKUP, lookupKey)
+                    putExtra(ContactReminders.EXTRA_ID, id)
+                }
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                context.getString(R.string.ft6_done),
+                PendingIntent.getBroadcast(
+                    context, (lookupKey + id).hashCode() + 11, doneIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            // First call/message action as a real button (dialer /
+            // messaging via the system intents, user confirms).
+            val first = actions.firstOrNull {
+                it.third.isNotBlank() && (
+                    it.first == com.lephono.bisto.core.ReminderCore.ACTION_CALL ||
+                        it.first ==
+                        com.lephono.bisto.core.ReminderCore.ACTION_MESSAGE
+                    )
+            }
+            if (first != null) {
+                val isCall = first.first ==
+                    com.lephono.bisto.core.ReminderCore.ACTION_CALL
+                val actIntent = if (isCall) {
+                    Intent(
+                        Intent.ACTION_DIAL,
+                        Uri.fromParts("tel", first.third, null)
+                    )
+                } else {
+                    Intent(
+                        Intent.ACTION_SENDTO,
+                        Uri.parse("smsto:" + Uri.encode(first.third))
+                    )
+                }
+                builder.addAction(
+                    if (isCall) android.R.drawable.sym_action_call
+                    else android.R.drawable.sym_action_chat,
+                    actionLabel(first.first, first.second),
+                    PendingIntent.getActivity(
+                        context, (lookupKey + id).hashCode() + 12, actIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
+        }
+        val notification = builder.build()
         try {
             val manager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -576,7 +1077,13 @@ class ContactReminderReceiver : BroadcastReceiver() {
                 birthday, System.currentTimeMillis() + 60_000L
             )
             if (next != null) {
-                val reArmed = ContactMeta.Reminder(id, title, next, kind, birthday)
+                // Copy the stored reminder so contacts/actions/note
+                // survive the yearly re-arm.
+                val stored = ContactMeta.load(context, lookupKey)
+                    .reminders.firstOrNull { it.id == id }
+                val reArmed = (stored ?: ContactMeta.Reminder(
+                    id, title, next, kind, birthday
+                )).copy(triggerAt = next)
                 ContactMeta.update(context, lookupKey) { meta ->
                     meta.copy(
                         reminders = meta.reminders.map {

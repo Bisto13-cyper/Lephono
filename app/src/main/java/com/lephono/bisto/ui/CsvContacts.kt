@@ -37,9 +37,9 @@ import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactCsv
+import com.lephono.bisto.core.ContactTransfer
 import com.lephono.bisto.data.ContactCsvTransfer
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
+import com.lephono.bisto.data.ContactTransferData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,14 +78,32 @@ fun CsvImportExportActions(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            onStatus(context.getString(R.string.ft8_cancelled))
+        } else {
             scope.launch {
                 try {
                     val parsed = withContext(Dispatchers.IO) {
-                        val bytes = context.contentResolver
-                            .openInputStream(uri)?.use { it.readBytes() }
-                            ?: throw IllegalStateException("no input stream")
-                        ContactCsv.parse(decodeCsvBytes(bytes))
+                        // Picker is MIME-filtered, but a provider can
+                        // still mislabel: validate content as CSV
+                        // before parsing, never on trust.
+                        val file = ContactTransferData.readImportFile(
+                            context, uri
+                        )
+                        when (ContactTransfer.validate(
+                            file.mime, file.displayName, file.text,
+                            setOf(ContactTransfer.Format.CSV)
+                        )) {
+                            is ContactTransfer.Validation.Accepted ->
+                                ContactCsv.parse(file.text)
+                            is ContactTransfer.Validation.Rejected ->
+                                throw IllegalStateException(
+                                    context.getString(
+                                        R.string.ft8_unsupported,
+                                        file.displayName ?: file.mime ?: ""
+                                    )
+                                )
+                        }
                     }
                     if (parsed.rows.isEmpty() && parsed.badRows.isEmpty()) {
                         onStatus(context.getString(R.string.c18_import_none))
@@ -124,7 +142,10 @@ fun CsvImportExportActions(
                         preview = parsed
                     }
                 } catch (t: Throwable) {
-                    onStatus(context.getString(R.string.csv_read_failed))
+                    onStatus(
+                        t.message
+                            ?: context.getString(R.string.csv_read_failed)
+                    )
                 }
             }
         }
@@ -133,7 +154,9 @@ fun CsvImportExportActions(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            onStatus(context.getString(R.string.ft8_cancelled))
+        } else {
             scope.launch {
                 try {
                     val count = withContext(Dispatchers.IO) {
@@ -168,7 +191,12 @@ fun CsvImportExportActions(
                         }
                     )
                 } catch (t: Throwable) {
-                    onStatus(context.getString(R.string.backup_failed))
+                    onStatus(
+                        context.getString(
+                            R.string.ft8_export_failed,
+                            t.message ?: t.javaClass.simpleName
+                        )
+                    )
                 }
             }
         }
@@ -177,7 +205,7 @@ fun CsvImportExportActions(
     if (compact) {
         TextButton(onClick = {
             importLauncher.launch(
-                arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")
+                ContactTransfer.CSV_MIMES
             )
         }) { Text(stringResource(R.string.csv_import)) }
         TextButton(onClick = { choosingExportFields = true }) {
@@ -190,7 +218,7 @@ fun CsvImportExportActions(
         Spacer(Modifier.size(6.dp))
         Button(onClick = {
             importLauncher.launch(
-                arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")
+                ContactTransfer.CSV_MIMES
             )
         }) { Text(stringResource(R.string.csv_import)) }
     }
@@ -395,13 +423,20 @@ fun CsvImportExportActions(
                                         chosen
                                     )
                                 }
+                                val summary = context.getString(
+                                    R.string.csv_import_done,
+                                    result.added, result.merged,
+                                    result.skipped + badCount,
+                                    result.failed
+                                )
                                 onStatus(
-                                    context.getString(
-                                        R.string.csv_import_done,
-                                        result.added, result.merged,
-                                        result.skipped + badCount,
-                                        result.failed
-                                    )
+                                    if (result.failed > 0) {
+                                        context.getString(
+                                            R.string.ft8_result_partial
+                                        ) + " · " + summary
+                                    } else {
+                                        summary
+                                    }
                                 )
                                 model.refreshContacts()
                                 model.refreshLocal()
@@ -613,18 +648,3 @@ private fun csvBadReasonLabel(reason: ContactCsv.BadReason): String =
                 R.string.csv_bad_no_recognized
         }
     )
-
-/**
- * Decode CSV bytes: strict UTF-8 first (BOM stripped by the parser), then
- * Windows-1256 — the encoding Arabic Excel exports often actually use.
- */
-private fun decodeCsvBytes(bytes: ByteArray): String {
-    return try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes)).toString()
-    } catch (t: Throwable) {
-        String(bytes, charset("windows-1256"))
-    }
-}

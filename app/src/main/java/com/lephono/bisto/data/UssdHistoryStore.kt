@@ -23,6 +23,21 @@ object UssdHistoryStore {
         }
     }
 
+    /** Backup v6 restore: merge, de-duplicated, newest first. Returns added. */
+    fun restoreAll(context: Context, entries: List<UssdHistoryEntry>): Int {
+        val existing = all(context)
+        val added = entries.filter { it !in existing }
+        if (added.isNotEmpty()) {
+            val merged = (existing + added)
+                .distinct()
+                .sortedByDescending { it.timeMillis }
+                .take(UssdHistoryCodec.MAX_ENTRIES)
+            prefs(context).edit()
+                .putString(KEY, UssdHistoryCodec.encode(merged)).apply()
+        }
+        return added.size
+    }
+
     fun clear(context: Context) {
         prefs(context).edit().remove(KEY).apply()
     }

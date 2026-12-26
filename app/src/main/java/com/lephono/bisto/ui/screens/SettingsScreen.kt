@@ -337,6 +337,10 @@ private fun SettingsCategoryScreen(
                     HorizontalDivider()
                     ManagerNavRow(R.string.speed_dial, R.string.speed_dial_body) { onOpenManager("speeddial") }
                     HorizontalDivider()
+                    ManagerNavRow(R.string.ft12_show_speed_dial_title, R.string.ft12_show_speed_dial_summary) { onOpenManager("speeddialshow") }
+                    HorizontalDivider()
+                    ManagerNavRow(R.string.ft12_dialpad_toolbar_title, R.string.ft12_dialpad_toolbar_summary) { onOpenManager("dialpadtoolbar") }
+                    HorizontalDivider()
                     ManagerNavRow(R.string.sms_role, R.string.settings_sms_role_summary) { onOpenManager("smsrole") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.gestures_title, R.string.gestures_body) { onOpenManager("gestures") }
@@ -1000,6 +1004,8 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "icons" to R.string.s18_icons_title,
     "backup" to R.string.s18_backup_title,
     "speeddial" to R.string.speed_dial,
+    "speeddialshow" to R.string.ft12_show_speed_dial_title,
+    "dialpadtoolbar" to R.string.ft12_dialpad_toolbar_title,
     "diagnostics" to R.string.s18_diag_title,
     "features" to R.string.s18_features_title,
     "experimental" to R.string.s18_exp_title,
@@ -1084,6 +1090,8 @@ private fun ManagerScreen(
             "icons" -> IconManager(settings, set)
             "backup" -> BackupManager(model, settings)
             "speeddial" -> SpeedDialManager(model, settings, set)
+            "speeddialshow" -> SpeedDialShowManager(settings, set)
+            "dialpadtoolbar" -> DialpadToolbarManager(settings, set)
             "diagnostics" -> DiagnosticsManager()
             "features" -> FeatureTogglesManager(settings, set)
             "experimental" -> ExperimentalManager(settings, set)
@@ -1436,6 +1444,8 @@ private fun ImportExportManager(model: AppModel) {
     // inside that same picker is not Drive sign-in (Batch D signed-in
     // Drive backup lives in Backup Manager — the picker text below
     // says so). Import parses first and asks before writing.
+    com.lephono.bisto.ui.ContactTransferSection(model)
+    Spacer(Modifier.size(12.dp))
     SectionCard {
         Text(
             stringResource(R.string.b3_import_export),
@@ -1454,7 +1464,7 @@ private fun ImportExportManager(model: AppModel) {
         Spacer(Modifier.size(6.dp))
         Button(onClick = {
                 importLauncher.launch(
-                    arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                    com.lephono.bisto.core.ContactTransfer.VCF_MIMES
                 )
             }) {
             Text(stringResource(R.string.b3_import_contacts))
@@ -1473,7 +1483,7 @@ private fun ImportExportManager(model: AppModel) {
         Spacer(Modifier.size(6.dp))
         Button(onClick = {
                 importLauncher.launch(
-                    arrayOf("text/x-vcard", "text/vcard", "text/plain", "*/*")
+                    com.lephono.bisto.core.ContactTransfer.VCF_MIMES
                 )
             }) {
             Text(stringResource(R.string.b3_import_drive))
@@ -1669,7 +1679,7 @@ SectionCard {
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(Modifier.size(8.dp))
-    Button(onClick = { addingReminder = true }) {
+    Button(onClick = { showReminders = true }) {
         Text(stringResource(R.string.c18_add_reminder))
     }
     Spacer(Modifier.size(8.dp))
@@ -2841,11 +2851,49 @@ SectionCard {
             )
         }
     )
-    // Clear History (item 13): call log only, confirmed, honest failure.
+    // Clear History (item 13): call log only, confirmed, verified.
+    // This entry point never requested WRITE_CALL_LOG before, so on a
+    // phone where it was not already granted the delete was refused
+    // every time; it now asks first, like Recent does.
     var confirmClear by remember { mutableStateOf(false) }
     var clearStatus by remember { mutableStateOf<String?>(null) }
     var clearing by remember { mutableStateOf(false) }
     val clearScope = rememberCoroutineScope()
+    fun doClearHistory() {
+        if (clearing) return
+        clearing = true
+        clearScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                com.lephono.bisto.data.CallLogRepo(context)
+                    .clearHistoryResult()
+            }
+            clearing = false
+            confirmClear = false
+            if (result.outcome ==
+                com.lephono.bisto.core.CallHistoryClear.Outcome.SUCCESS
+            ) {
+                // Verified empty: clear the visible list at once,
+                // then refresh from the provider.
+                model.calls.value = emptyList()
+            }
+            model.refreshCalls()
+            clearStatus = when (result.outcome) {
+                com.lephono.bisto.core.CallHistoryClear.Outcome.SUCCESS ->
+                    context.getString(
+                        R.string.clear_call_history_done, result.deleted
+                    )
+                com.lephono.bisto.core.CallHistoryClear.Outcome.PARTIAL ->
+                    context.getString(
+                        R.string.ft13_clear_partial, result.remaining
+                    )
+                com.lephono.bisto.core.CallHistoryClear.Outcome.FAILED ->
+                    context.getString(R.string.clear_call_history_failed)
+            }
+        }
+    }
+    val clearPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { doClearHistory() }
     Spacer(Modifier.size(8.dp))
     Button(
         onClick = { confirmClear = true },
@@ -2871,27 +2919,21 @@ SectionCard {
                 TextButton(
                     enabled = !clearing,
                     onClick = {
-                        clearing = true
-                        val hadCalls = model.calls.value.isNotEmpty()
-                        clearScope.launch {
-                            val deleted = withContext(Dispatchers.IO) {
-                                com.lephono.bisto.data.CallLogRepo(context)
-                                    .clearHistory()
-                            }
-                            clearing = false
-                            confirmClear = false
-                            model.refreshCalls()
-                            clearStatus = if (
-                                deleted > 0 || (deleted == 0 && !hadCalls)
-                            ) {
-                                context.getString(
-                                    R.string.clear_call_history_done, deleted
-                                )
-                            } else {
-                                context.getString(
-                                    R.string.clear_call_history_failed
-                                )
-                            }
+                        val granted = androidx.core.content.ContextCompat
+                            .checkSelfPermission(
+                                context,
+                                Manifest.permission.WRITE_CALL_LOG
+                            ) == android.content.pm.PackageManager
+                            .PERMISSION_GRANTED
+                        if (granted) {
+                            doClearHistory()
+                        } else {
+                            // Ask once, then attempt either way: a
+                            // refusal lands in the honest failure
+                            // status, never a silent success.
+                            clearPermissionLauncher.launch(
+                                Manifest.permission.WRITE_CALL_LOG
+                            )
                         }
                     }
                 ) {
@@ -4951,6 +4993,46 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
  * press on the dialpad). Reached from Phone settings; no copy of these
  * fields lives anywhere else.
  */
+/**
+ * Item 12: show/hide the speed-dial strip, in its own screen per the
+ * tap-row rule. UI only — hiding never clears slots and long-pressing
+ * a dialpad digit keeps working (PhoneScreen gates only the strip).
+ */
+@Composable
+private fun SpeedDialShowManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    SectionCard {
+        ManagerTitle(R.string.ft12_show_speed_dial_title)
+        ManagerBody(R.string.ft12_show_speed_dial_body)
+        ToggleRow(
+            titleRes = R.string.ft12_show_speed_dial_toggle,
+            checked = settings.showSpeedDialStrip
+        ) { v -> set { it.copy(showSpeedDialStrip = v) } }
+    }
+}
+
+/**
+ * Item 12: show/hide the Copy / Select all / Paste row under the
+ * dialpad entry, in its own screen. Hiding it leaves system text
+ * selection on the entry field untouched.
+ */
+@Composable
+private fun DialpadToolbarManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    SectionCard {
+        ManagerTitle(R.string.ft12_dialpad_toolbar_title)
+        ManagerBody(R.string.ft12_dialpad_toolbar_body)
+        ToggleRow(
+            titleRes = R.string.ft12_dialpad_toolbar_toggle,
+            checked = settings.showDialpadEditToolbar
+        ) { v -> set { it.copy(showDialpadEditToolbar = v) } }
+    }
+}
+
 @Composable
 private fun SpeedDialManager(
     model: AppModel,
@@ -5158,6 +5240,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var restoreNotes by remember { mutableStateOf(true) }
     var restoreSims by remember { mutableStateOf(true) }
     var restoreTrees by remember { mutableStateOf(true) }
+    var restoreAppData by remember { mutableStateOf(true) }
     var applying by remember { mutableStateOf(false) }
 
     val prefs = remember { Prefs(context) }
@@ -5221,6 +5304,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         restoreNotes = !restored.notes.isEmpty
                         restoreSims = !restored.sims.isEmpty
                         restoreTrees = restored.trees?.trees?.isNotEmpty() == true
+                        restoreAppData = restored.appData != null
                         status = null
                     }
                 } catch (t: Throwable) {
@@ -5295,6 +5379,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         restoreNotes = !restored.notes.isEmpty
         restoreSims = !restored.sims.isEmpty
         restoreTrees = restored.trees?.trees?.isNotEmpty() == true
+        restoreAppData = restored.appData != null
         status = null
     }
 
@@ -5306,11 +5391,11 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         }
         HorizontalDivider()
         ManagerNavRow(titleRes = R.string.s18_backup_restore_pick) {
-            restoreLauncher.launch(arrayOf("application/json", "text/plain"))
+            restoreLauncher.launch(com.lephono.bisto.core.ContactTransfer.BACKUP_MIMES)
         }
         HorizontalDivider()
         ManagerNavRow(titleRes = R.string.import_contacts) {
-            importLauncher.launch(arrayOf("text/x-vcard", "text/plain", "*/*"))
+            importLauncher.launch(com.lephono.bisto.core.ContactTransfer.VCF_MIMES)
         }
 
         val pending = pendingRestore
@@ -5383,6 +5468,15 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 enabled = pending.trees?.trees?.isNotEmpty() == true,
                 onChange = { restoreTrees = it }
             )
+            RestoreCheckRow(
+                label = stringResource(
+                    R.string.b1922_backup_section_app_data,
+                    pending.appData?.count ?: 0
+                ),
+                checked = restoreAppData,
+                enabled = pending.appData != null,
+                onChange = { restoreAppData = it }
+            )
             ManagerBody(R.string.s18_backup_messages_note)
             Button(
                 onClick = {
@@ -5402,7 +5496,8 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                             tags = restoreTags,
                                             notes = restoreNotes,
                                             sims = restoreSims,
-                                            trees = restoreTrees
+                                            trees = restoreTrees,
+                                            appData = restoreAppData
                                         ),
                                         applySettings = { st ->
                                             model.updateSettings { st }

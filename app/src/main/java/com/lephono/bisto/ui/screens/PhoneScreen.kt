@@ -54,6 +54,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextInputService
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -140,6 +141,16 @@ fun PhoneScreen(
     ) { mutableStateOf(DialpadInput.restored(initialNumber)) }
     val number: String = input.text
     fun setNumber(text: String) { input = DialpadInput.restored(text) }
+    // Entry focus lives up here so every dialpad-adjacent control
+    // (speed-dial strip, toolbar chips, backspace, keys) can hand focus
+    // straight back after a tap; a tap that steals focus is exactly
+    // what makes the cursor vanish (item 11).
+    val entryFocus = remember {
+        androidx.compose.ui.focus.FocusRequester()
+    }
+    fun refocusEntry() {
+        try { entryFocus.requestFocus() } catch (t: Throwable) { }
+    }
     val lines = model.lines.collectAsState().value
     // Dialpad SIM choice, persisted across launches; null is Auto. A saved
     // subId whose SIM is gone resolves to Auto (and is then cleared below,
@@ -417,7 +428,8 @@ fun PhoneScreen(
         // Speed-dial slots 1..9: tap to call / run USSD. Empty slots are
         // muted (all nine start empty); filled ones show who/what they
         // reach. Editing lives in Phone settings > Speed dial.
-        if (number.isEmpty() && settings.featureEnabled(
+        if (number.isEmpty() && settings.showSpeedDialStrip &&
+            settings.featureEnabled(
                 com.lephono.bisto.core.Settings.FEATURE_SPEED_DIAL
             )
         ) {
@@ -434,7 +446,7 @@ fun PhoneScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clickable { runSpeedDial(slot) }
+                            .clickable { runSpeedDial(slot); refocusEntry() }
                             .padding(vertical = 2.dp)
                             .semantics {
                                 contentDescription = context.getString(
@@ -723,27 +735,27 @@ fun PhoneScreen(
             }
         }
 
-        // Entry field + backspace. The field is a real text selection
-        // (read-only so no IME opens; the dialpad below is the keyboard):
-        // tap to place the cursor anywhere, long-press to select all,
-        // dialpad keys insert at the cursor replacing any selection.
-        // No placeholder is shown when empty. Backspace: tap deletes the
-        // selection or the character before the cursor; long-press clears
-        // the whole input. Always rendered so the row height never jumps.
-        val entryFocus = remember {
-            androidx.compose.ui.focus.FocusRequester()
-        }
-        // Keep the entry focused so the blinking cursor is always
-        // visible while writing (read-only, so no IME opens): on first
-        // show, after every dialpad edit, and when returning to the app.
-        LaunchedEffect(number) {
-            try { entryFocus.requestFocus() } catch (t: Throwable) { }
-        }
+        // Entry field + backspace. Item 11 root cause: this field used
+        // to be readOnly = true, and Compose does not draw a blinking
+        // cursor in a read-only field at all — focus requests and the
+        // cursor brush were never the problem, the cursor simply was
+        // not rendered. The field is now genuinely editable (typing,
+        // insert/delete at the cursor, selection, system copy/paste),
+        // with the text-input service removed below so no IME opens:
+        // the dialpad below stays the keyboard. Tap to place the
+        // cursor anywhere, long-press for system selection. No
+        // placeholder when empty. Backspace: tap deletes the selection
+        // or the character before the cursor; long-press clears all.
+        // Always rendered so the row height never jumps.
+        // Keep the entry focused so the blinking cursor is visible
+        // while writing: on first show, after every dialpad edit, and
+        // when returning to the app.
+        LaunchedEffect(number) { refocusEntry() }
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                    try { entryFocus.requestFocus() } catch (t: Throwable) { }
+                    refocusEntry()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -772,6 +784,11 @@ fun PhoneScreen(
                 MaterialTheme.colorScheme.primary
             }
             CompositionLocalProvider(
+                // No IME session for this field (the dialpad is the
+                // keyboard) while staying editable, which is what
+                // makes Compose draw the blinking cursor. System
+                // selection handles/menu are unaffected.
+                LocalTextInputService provides null,
                 LocalTextSelectionColors provides TextSelectionColors(
                     handleColor = cursorColor,
                     backgroundColor = cursorColor.copy(alpha = 0.35f)
@@ -785,14 +802,17 @@ fun PhoneScreen(
                     )
                 ),
                 onValueChange = { next ->
-                    // Read-only: only cursor/selection moves arrive here.
-                    input = DialpadInput.State(
-                        number,
-                        next.selection.start.coerceIn(0, number.length),
-                        next.selection.end.coerceIn(0, number.length)
+                    // Real edits (hardware typing, system paste/cut)
+                    // and cursor/selection moves alike, filtered to
+                    // dialable characters with the cursor remapped.
+                    input = DialpadInput.applyEdit(
+                        next.text, next.selection.start, next.selection.end
                     )
                 },
-                readOnly = true,
+                readOnly = false,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone
+                ),
                 singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(
                     color = MaterialTheme.colorScheme.onSurface,
@@ -835,8 +855,14 @@ fun PhoneScreen(
                     .align(Alignment.CenterEnd)
                     .size(48.dp)
                     .combinedClickable(
-                        onClick = { input = DialpadInput.delete(input) },
-                        onLongClick = { input = DialpadInput.clear() }
+                        onClick = {
+                            input = DialpadInput.delete(input)
+                            refocusEntry()
+                        },
+                        onLongClick = {
+                            input = DialpadInput.clear()
+                            refocusEntry()
+                        }
                     )
                     .semantics {
                         contentDescription =
@@ -864,8 +890,10 @@ fun PhoneScreen(
 
         // Copy / select-all / paste for the entry (item 14): copy takes
         // the selection (or the whole number), paste inserts the
-        // clipboard at the cursor replacing any selection.
-        if (number.isNotEmpty()) {
+        // clipboard at the cursor replacing any selection. Item 12:
+        // the row can be hidden in Settings; system long-press
+        // selection on the field itself keeps working either way.
+        if (number.isNotEmpty() && settings.showDialpadEditToolbar) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
@@ -879,12 +907,16 @@ fun PhoneScreen(
                         }
                         com.lephono.bisto.platform.Share.copy(context, text)
                         message = context.getString(R.string.copied)
+                        refocusEntry()
                     },
                     label = { Text(stringResource(R.string.copy)) }
                 )
                 Spacer(Modifier.size(8.dp))
                 androidx.compose.material3.AssistChip(
-                    onClick = { input = DialpadInput.selectAll(input) },
+                    onClick = {
+                        input = DialpadInput.selectAll(input)
+                        refocusEntry()
+                    },
                     label = { Text(stringResource(R.string.dialer_select_all)) }
                 )
                 Spacer(Modifier.size(8.dp))
@@ -903,6 +935,7 @@ fun PhoneScreen(
                         if (clean.isNotEmpty()) {
                             input = DialpadInput.insert(input, clean)
                         }
+                        refocusEntry()
                     },
                     label = { Text(stringResource(R.string.dialer_paste)) }
                 )
@@ -997,8 +1030,14 @@ fun PhoneScreen(
         DialpadGrid(
             keys = keys,
             useArabicDigits = useArabicDigits,
-            onDigit = { input = DialpadInput.insert(input, it) },
-            onLongZero = { input = DialpadInput.insert(input, "+") },
+            onDigit = {
+                input = DialpadInput.insert(input, it)
+                refocusEntry()
+            },
+            onLongZero = {
+                input = DialpadInput.insert(input, "+")
+                refocusEntry()
+            },
             onLongDigit = { d ->
                 if (settings.featureEnabled(
                         com.lephono.bisto.core.Settings.FEATURE_SPEED_DIAL
@@ -1006,6 +1045,7 @@ fun PhoneScreen(
                 ) {
                     runSpeedDial(d)
                 }
+                refocusEntry()
             }
         )
 

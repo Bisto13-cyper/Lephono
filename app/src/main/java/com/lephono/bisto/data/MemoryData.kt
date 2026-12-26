@@ -155,6 +155,14 @@ object MemoryData {
      */
     fun wipeAppData(context: Context): WipeReport {
         val app = context.applicationContext
+        // Item 6: cancel every armed reminder alarm first. The wipe
+        // below clears the reminder stores (lephono_contact_meta,
+        // lephono_notes incl. temporary reminder notes,
+        // lephono_recent_activity call-back reminders — all plain
+        // SharedPreferences files, cleared wholesale), but AlarmManager
+        // would otherwise still fire ghost notifications for reminders
+        // that no longer exist.
+        ContactReminders.cancelAll(app)
         val before = inventory(app).let { it.appDataBytes + it.cacheBytes }
         var prefsCleared = 0
         var filesDeleted = 0

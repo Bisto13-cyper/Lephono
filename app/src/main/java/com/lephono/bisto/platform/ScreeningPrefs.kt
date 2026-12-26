@@ -203,6 +203,28 @@ object ScreeningPrefs {
         }
     }
 
+    /** Backup v6 restore: merge log entries, newest first, capped. */
+    fun restoreLog(context: Context, entries: List<ScreeningLogEntry>): Int {
+        val existing = log(context)
+        val added = entries.filter { it !in existing }
+        if (added.isEmpty()) return 0
+        val merged = (existing + added)
+            .distinct()
+            .sortedByDescending { it.timeMillis }
+            .take(MAX_LOG_ENTRIES)
+        val arr = JSONArray()
+        for (e in merged) {
+            arr.put(
+                JSONObject()
+                    .put("t", e.timeMillis).put("n", e.number)
+                    .put("nn", e.normalized).put("a", e.action.name)
+                    .put("r", e.reason)
+            )
+        }
+        prefs(context).edit().putString(KEY_LOG, arr.toString()).apply()
+        return added.size
+    }
+
     fun clearLog(context: Context) {
         try {
             prefs(context).edit().remove(KEY_LOG).apply()

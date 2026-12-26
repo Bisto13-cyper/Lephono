@@ -96,7 +96,9 @@ class Prefs(context: Context) {
             postCallSkipShort = sp.getBoolean("post_call_skip_short", true),
             postCallSkipBlocked = sp.getBoolean("post_call_skip_blocked", true),
             reconnectPrompt = sp.getBoolean("reconnect_prompt", true),
-            reconnectCountdownSec = sp.getInt("reconnect_countdown_sec", 10).coerceIn(0, 60)
+            reconnectCountdownSec = sp.getInt("reconnect_countdown_sec", 10).coerceIn(0, 60),
+            showSpeedDialStrip = sp.getBoolean("show_speed_dial_strip", true),
+            showDialpadEditToolbar = sp.getBoolean("show_dialpad_edit_toolbar", true)
         )
     }
 
@@ -308,6 +310,8 @@ class Prefs(context: Context) {
         e.putBoolean("post_call_skip_blocked", s.postCallSkipBlocked)
         e.putBoolean("reconnect_prompt", s.reconnectPrompt)
         e.putInt("reconnect_countdown_sec", s.reconnectCountdownSec.coerceIn(0, 60))
+        e.putBoolean("show_speed_dial_strip", s.showSpeedDialStrip)
+        e.putBoolean("show_dialpad_edit_toolbar", s.showDialpadEditToolbar)
         e.apply()
     }
 

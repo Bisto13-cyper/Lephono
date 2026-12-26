@@ -63,6 +63,40 @@ object DialpadInput {
     fun clear(): State = State("", 0, 0)
 
     /**
+     * A real edit arriving from the editable entry field (item 11):
+     * hardware-keyboard typing, system-selection paste/cut, or a plain
+     * cursor/selection move. [newText] is reduced to what the dialpad
+     * can hold (digits, Arabic digits normalised, `*`/`#`, a leading
+     * `+` only; spaces/dashes/letters dropped, capped like paste) and
+     * the selection is remapped to the kept characters before each
+     * endpoint, so typing or pasting mid-number lands the cursor after
+     * the inserted text and a rejected character never moves it.
+     */
+    fun applyEdit(newText: String, selectionStart: Int, selectionEnd: Int): State {
+        val start = selectionStart.coerceIn(0, newText.length)
+        val end = selectionEnd.coerceIn(0, newText.length)
+        val out = StringBuilder()
+        var mappedStart = 0
+        var mappedEnd = 0
+        for ((index, c) in newText.withIndex()) {
+            val kept: Char? = when {
+                c in '0'..'9' -> c
+                c in '٠'..'٩' -> '0' + (c - '٠')
+                c in '۰'..'۹' -> '0' + (c - '۰')
+                c == '*' || c == '#' -> c
+                c == '+' && out.isEmpty() -> c
+                else -> null
+            }
+            if (kept != null && out.length < 32) out.append(kept)
+            if (index < start) mappedStart = out.length
+            if (index < end) mappedEnd = out.length
+        }
+        if (start == newText.length) mappedStart = out.length
+        if (end == newText.length) mappedEnd = out.length
+        return State(out.toString(), mappedStart, mappedEnd)
+    }
+
+    /**
      * Clipboard text reduced to what the dialpad can hold, for paste at
      * the cursor (replacing any selection via [insert]): digits (Arabic
      * digits normalised), `*` and `#` for codes, and a `+` only when it

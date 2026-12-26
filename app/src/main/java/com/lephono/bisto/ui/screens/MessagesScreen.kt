@@ -2952,7 +2952,13 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.size(8.dp))
-                ActionRow(R.string.mm_copy) {
+                ActionRow(
+                    if (span.kind == SmartKind.PHONE) {
+                        R.string.ft10_copy_number
+                    } else {
+                        R.string.mm_copy
+                    }
+                ) {
                     Share.copy(context, span.normalized)
                     toast(
                         context,
@@ -2975,6 +2981,11 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                                 R.string.mm_call_confirm, span.normalized
                             ),
                             style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            stringResource(R.string.ft10_phone_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (simBadges.isEmpty()) {
                             TextButton(
@@ -3048,6 +3059,11 @@ private fun SpanActionDialog(span: SmartSpan, onDismiss: () -> Unit) {
                     SmartKind.USSD -> {
                         Text(
                             stringResource(R.string.mm_ussd_confirm_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            stringResource(R.string.ft10_ussd_may_charge),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3618,6 +3634,60 @@ private fun MessageBubble(
         fontSize = MaterialTheme.typography.bodyMedium.fontSize *
             (textSizePercent / 100f)
     )
+    // Annotated form of the raw body: span text is appended verbatim,
+    // so selection/copy always yields the original message text.
+    val annotated = remember(bubble.body, spans, fg, accent) {
+        if (spans.isEmpty()) {
+            null
+        } else {
+            buildAnnotatedString {
+                var cursor = 0
+                spans.forEachIndexed { index, span ->
+                    if (span.start > cursor) {
+                        withStyle(SpanStyle(color = fg)) {
+                            append(bubble.body.substring(cursor, span.start))
+                        }
+                    }
+                    pushStringAnnotation("smart", index.toString())
+                    withStyle(
+                        SpanStyle(
+                            color = accent,
+                            fontWeight = if (span.kind == SmartKind.OTP) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.SemiBold
+                            },
+                            textDecoration = when (span.kind) {
+                                SmartKind.URL, SmartKind.EMAIL,
+                                SmartKind.PHONE, SmartKind.USSD ->
+                                    TextDecoration.Underline
+                                else -> TextDecoration.None
+                            },
+                            // Phone/USSD get a tint as well as the
+                            // underline: in an own (mine) bubble
+                            // accent == fg, so colour alone made them
+                            // look like plain text (item 10).
+                            background = when (span.kind) {
+                                SmartKind.OTP -> accent.copy(alpha = 0.18f)
+                                SmartKind.PHONE, SmartKind.USSD ->
+                                    accent.copy(alpha = 0.16f)
+                                else -> Color.Transparent
+                            }
+                        )
+                    ) {
+                        append(span.text)
+                    }
+                    pop()
+                    cursor = span.end
+                }
+                if (cursor < bubble.body.length) {
+                    withStyle(SpanStyle(color = fg)) {
+                        append(bubble.body.substring(cursor))
+                    }
+                }
+            }
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -3649,7 +3719,14 @@ private fun MessageBubble(
                     // Partial selection: system handles + Copy. Long-press
                     // menu is reached again after Done.
                     SelectionContainer {
-                        Text(bubble.body, style = textStyle, color = fg)
+                        // Styled (phone/USSD still distinguished) but the
+                        // text itself is the raw body, so partial
+                        // selection and Copy are unchanged.
+                        if (annotated != null) {
+                            Text(annotated, style = textStyle, color = fg)
+                        } else {
+                            Text(bubble.body, style = textStyle, color = fg)
+                        }
                     }
                     Text(
                         stringResource(R.string.mm_select_text_hint),
@@ -3667,63 +3744,12 @@ private fun MessageBubble(
                         linkColor = accent
                     )
                 } else {
-                    val annotated = remember(bubble.body, spans, fg, accent) {
-                        buildAnnotatedString {
-                            var cursor = 0
-                            spans.forEachIndexed { index, span ->
-                                if (span.start > cursor) {
-                                    withStyle(SpanStyle(color = fg)) {
-                                        append(
-                                            bubble.body.substring(
-                                                cursor, span.start
-                                            )
-                                        )
-                                    }
-                                }
-                                pushStringAnnotation("smart", index.toString())
-                                withStyle(
-                                    SpanStyle(
-                                        color = accent,
-                                        fontWeight = if (
-                                            span.kind == SmartKind.OTP
-                                        ) {
-                                            FontWeight.Bold
-                                        } else {
-                                            FontWeight.SemiBold
-                                        },
-                                        textDecoration = when (span.kind) {
-                                            SmartKind.URL, SmartKind.EMAIL,
-                                            SmartKind.PHONE ->
-                                                TextDecoration.Underline
-                                            else -> TextDecoration.None
-                                        },
-                                        background = if (
-                                            span.kind == SmartKind.OTP
-                                        ) {
-                                            accent.copy(alpha = 0.18f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                ) {
-                                    append(span.text)
-                                }
-                                pop()
-                                cursor = span.end
-                            }
-                            if (cursor < bubble.body.length) {
-                                withStyle(SpanStyle(color = fg)) {
-                                    append(bubble.body.substring(cursor))
-                                }
-                            }
-                        }
-                    }
                     @Suppress("DEPRECATION")
                     ClickableText(
-                        text = annotated,
+                        text = annotated!!,
                         style = textStyle.copy(color = fg),
                         onClick = { offset ->
-                            annotated.getStringAnnotations(
+                            annotated!!.getStringAnnotations(
                                 "smart", offset, offset
                             ).firstOrNull()?.let { annotation ->
                                 annotation.item.toIntOrNull()

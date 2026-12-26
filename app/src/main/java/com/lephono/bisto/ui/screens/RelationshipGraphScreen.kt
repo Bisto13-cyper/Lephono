@@ -1,6 +1,8 @@
 package com.lephono.bisto.ui.screens
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -34,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -668,6 +673,11 @@ fun RelationshipGraphScreen(
                                     nodeKeys.size <= 18
                             Relations.Lod.DETAIL -> true
                         }
+                        // Keyed by contact so node identity (and its
+                        // photo load) follows the person when the node
+                        // set changes, instead of whichever node happens
+                        // to land in this composition slot.
+                        key(key) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -700,21 +710,12 @@ fun RelationshipGraphScreen(
                                     }
                                 }
                         ) {
-                            Box(
-                                Modifier.size(nodeDp.dp).clip(CircleShape)
-                                    .background(colourFor(contact, styles)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    contact.initials,
-                                    style = if (nodeDp < 44f) {
-                                        MaterialTheme.typography.labelLarge
-                                    } else {
-                                        MaterialTheme.typography.titleMedium
-                                    },
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
+                            GraphNodeAvatar(
+                                contact = contact,
+                                colour = colourFor(contact, styles),
+                                sizeDp = nodeDp,
+                                focused = focused
+                            )
                             if (showName) {
                                 Surface(
                                     color = if (focused) {
@@ -737,6 +738,7 @@ fun RelationshipGraphScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -994,6 +996,71 @@ fun RelationshipGraphScreen(
                 }
             }
         )
+    }
+}
+
+/**
+ * One graph node face (1.9.23 item 3): the contact photo, loaded async
+ * through the shared PhotoLoader cache, over the initials circle. The
+ * initials are always composed underneath, so they are the fallback
+ * while the photo loads and when it is missing/unreadable — and the box
+ * is a fixed size either way, so a photo arriving never moves the node
+ * or its neighbours. A changed photoUri restarts the load and clears
+ * the old bitmap first, so a node never shows the previous photo.
+ */
+@Composable
+private fun GraphNodeAvatar(
+    contact: Contact,
+    colour: androidx.compose.ui.graphics.Color,
+    sizeDp: Float,
+    focused: Boolean
+) {
+    val context = LocalContext.current
+    var bitmap by remember(contact.photoUri) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(contact.photoUri) {
+        bitmap = if (contact.photoUri.isNullOrBlank()) {
+            null
+        } else {
+            com.lephono.bisto.data.PhotoLoader.load(context, contact.photoUri)
+        }
+    }
+    Box(
+        Modifier.size(sizeDp.dp).clip(CircleShape)
+            .background(colour)
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        2.dp, MaterialTheme.colorScheme.primary, CircleShape
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            contact.initials,
+            style = if (sizeDp < 44f) {
+                MaterialTheme.typography.labelLarge
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+            softWrap = false
+        )
+        bitmap?.let { bmp ->
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = stringResource(
+                    R.string.ft3_node_photo, contact.name
+                ),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 

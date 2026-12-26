@@ -321,10 +321,25 @@ object SmartTextRecognizer {
         "طلب", "فاتورة", "حساب", "حجز",
     )
 
+    private fun isDigitChar(c: Char): Boolean =
+        c in '0'..'9' || c in '\u0660'..'\u0669' ||
+            c in '\u06F0'..'\u06F9' || c in '\uFF10'..'\uFF19'
+
     private fun collectOtp(text: String, out: MutableList<Cand>) {
         for (m in OTP_SHAPE.findAll(text)) {
             val start = m.range.first
             val end = m.range.last + 1
+            // Item 10 root cause: a fragment of a longer grouped number is
+            // not an OTP. "Your code was sent to 010 1234 5678" used to
+            // surface OTP "1234 5678" (priority above PHONE) and swallow
+            // the phone number entirely. A digit group touching another
+            // digit group across one space/dash belongs to that number.
+            if (start >= 2 && text[start - 1] in " \u00A0\u202F-" &&
+                isDigitChar(text[start - 2])
+            ) continue
+            if (end + 1 < text.length && text[end] in " \u00A0\u202F-" &&
+                isDigitChar(text[end + 1])
+            ) continue
             if (currencyAdjacent(text, start, end)) continue
             val (before, after) = context(text, start, end)
             if (hasKeyword(before, after, OTP_EXCLUSION_LATIN, OTP_EXCLUSION_ARABIC)) continue
@@ -524,6 +539,14 @@ object SmartTextRecognizer {
         return remainder == 1
     }
 
+    /** Labels that genuinely name a technical code (not promo/discount). */
+    private val TECH_EXPLICIT_LATIN = Regex(
+        """\b(?:serial|model|sku|barcode|ean|upc|imei|imsi|iccid|part\s*(?:number|no\.?)|seriennummer|modellnummer|artikelnummer)\b"""
+    )
+    private val TECH_EXPLICIT_ARABIC = listOf(
+        "التسلسلي", "موديل", "الموديل", "باركود", "الباركود",
+    )
+
     private fun collectTech(text: String, out: MutableList<Cand>) {
         fun plain(m: MatchResult, normalized: String) =
             add(out, SmartKind.TECH_CODE, m.range.first, m.range.last + 1, normalized)
@@ -603,6 +626,22 @@ object SmartTextRecognizer {
             val tech = hasKeyword(before, after, TECH_CONTEXT_LATIN, TECH_CONTEXT_ARABIC, 32)
             if (!barcode && !tech) continue
             if (barcode && digits.length !in 8..14) continue
+            // Item 10 root cause: a phone-shaped digit run near a promo /
+            // discount word ("خصم 50% اتصل 010…", carrier offers) was
+            // reclassified TECH_CODE (priority above PHONE), so the number
+            // lost its underline and its Call action. Only an explicit
+            // technical label right before the digits may claim a
+            // phone-shaped run ("Serial number: 010…", "الموديل 010…").
+            if (looksLikePhoneDigits(digits)) {
+                val labelDistance = keywordDistance(
+                    before, "", TECH_EXPLICIT_LATIN, TECH_EXPLICIT_ARABIC
+                )
+                if (labelDistance == null || labelDistance > 18) continue
+                val phoneDistance = keywordDistance(
+                    before, after, PHONE_CONTEXT_LATIN, PHONE_CONTEXT_ARABIC
+                )
+                if (phoneDistance != null && phoneDistance < labelDistance) continue
+            }
             add(out, SmartKind.TECH_CODE, start, end, digits)
         }
     }
@@ -647,9 +686,20 @@ object SmartTextRecognizer {
         "رقم الطلب", "رقم الفاتورة", "رقم الحساب", "رقم الحجز", "رقم الشحنة",
         "رقم التتبع", "طلب رقم", "فاتورة رقم",
     )
-    private val HOTLINE_CONTEXT_LATIN = Regex("""\b(?:hotline|call|phone)\b""")
-    private val HOTLINE_CONTEXT_ARABIC = listOf("الخط الساخن", "خط ساخن", "اتصل")
+    private val HOTLINE_CONTEXT_LATIN = Regex(
+        """\b(?:hotline|helpline|call|phone|customer\s+(?:service|support)|support|inquiries|enquiries|contact\s+us|call\s+us|kundenservice|kundenhotline|servicenummer)\b"""
+    )
+    private val HOTLINE_CONTEXT_ARABIC = listOf(
+        "الخط الساخن", "خط ساخن", "اتصل", "خدمة العملاء", "للاستفسار",
+        "الاستفسار", "للتواصل", "تواصل معنا", "الدعم الفني", "مركز الاتصال",
+        "خدمة الدعم", "للمساعدة",
+    )
     private val PHONE_HOTLINE = Regex(LB + """${D}{4,6}""" + LA)
+    private val PHONE_HOTLINE_GROUPED = Regex(
+        LB + """${D}{2}[ .\-/\u00A0\u202F]${D}{3}""" + LA
+    )
+    /** Contiguous national numbers classified by prefix in collectPhone. */
+    private val PHONE_CONTIGUOUS = Regex(LB + """${D}{10,12}""" + LA)
 
     private fun collectPhone(text: String, out: MutableList<Cand>) {
         fun phone(m: MatchResult, normalized: String) {
@@ -736,22 +786,53 @@ object SmartTextRecognizer {
             if (digits[0] !in '2'..'9') continue
             phone(m, "+1$digits")
         }
+        // Contiguous national numbers whose prefix is specific enough to
+        // stand alone (item 10): German mobiles/service numbers and
+        // 05x mobiles (Saudi/UAE style) written without separators, plus
+        // Egypt's country code without '+' or separators. Normalized
+        // keeps the national form where no country is certain, so dialling
+        // behaves exactly as typing the number. The order/invoice label
+        // guard in phone() still suppresses labelled look-alikes, and an
+        // Egyptian-landline reading of the same span (added above) wins
+        // the tie for 050/055/057… area codes.
+        for (m in PHONE_CONTIGUOUS.findAll(text)) {
+            val digits = digitsOnly(m.value)
+            val normalized = when {
+                digits.length == 12 && digits.startsWith("201") &&
+                    digits[3] in "0125" -> "+$digits"
+                digits.length == 11 && digits.take(3) in
+                    setOf("015", "016", "017") -> digits
+                digits.length in 10..11 && digits.startsWith("0800") -> digits
+                digits.length == 11 && digits.startsWith("0180") -> digits
+                digits.length == 10 && digits.startsWith("05") -> digits
+                else -> continue
+            }
+            phone(m, normalized)
+        }
         // Short hotlines (EG 19xxx/16xxx style) only with explicit
         // hotline/call context nearby — a bare 5-digit run is far more
         // often a price, a year fragment or a code.
-        for (m in PHONE_HOTLINE.findAll(text)) {
+        for (m in PHONE_HOTLINE.findAll(text) + PHONE_HOTLINE_GROUPED.findAll(text)) {
             val digits = digitsOnly(m.value)
             if (digits.length !in 4..6 || digits[0] != '1') continue
             val (before, after) = context(text, m.range.first, m.range.last + 1)
             // The label precedes the number ("hotline 19999"). Context
             // after it must not count: "code 123456, call 010…" would
             // otherwise turn the code into a hotline.
-            if (!hasKeyword(
-                    before, "", HOTLINE_CONTEXT_LATIN, HOTLINE_CONTEXT_ARABIC, 24
-                )
-            ) continue
-            // An OTP/order label nearer than the hotline word wins.
-            if (hasKeyword(before, after, OTP_EXCLUSION_LATIN, OTP_EXCLUSION_ARABIC, 16)) {
+            val hotlineDistance = keywordDistance(
+                before, "", HOTLINE_CONTEXT_LATIN, HOTLINE_CONTEXT_ARABIC
+            )
+            if (hotlineDistance == null || hotlineDistance > 24) continue
+            // An OTP/order label nearer than the hotline word wins — but
+            // only nearer: "customer" is an exclusion word, yet in
+            // "Customer service: 19999" the hotline phrase ends closer
+            // to the digits and must not be vetoed by its own first word.
+            val exclusionDistance = keywordDistance(
+                before, after, OTP_EXCLUSION_LATIN, OTP_EXCLUSION_ARABIC
+            )
+            if (exclusionDistance != null && exclusionDistance <= 16 &&
+                exclusionDistance < hotlineDistance
+            ) {
                 continue
             }
             phone(m, digits)

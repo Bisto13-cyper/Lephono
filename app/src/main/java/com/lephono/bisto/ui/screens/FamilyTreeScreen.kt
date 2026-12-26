@@ -2,6 +2,7 @@ package com.lephono.bisto.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -13,14 +14,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,9 +53,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -59,17 +65,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.FamilyTree
+import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.TreeBuilder
 import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.TreeStore
 import com.lephono.bisto.ui.ContactColours
-import com.lephono.bisto.ui.ContactPickerDialog
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.lephonoActionIcon
 import kotlinx.coroutines.Dispatchers
@@ -183,6 +190,15 @@ fun FamilyTreeScreen(
     var pan by remember { mutableStateOf(Offset.Zero) }
     var fittedFor by remember { mutableStateOf("") }
     var centreNodeId by remember { mutableStateOf<String?>(null) }
+    // Tree text colours: persisted separately from the workspace, so
+    // undo/redo of tree edits never reverts them. Null = theme default.
+    var textColors by remember {
+        mutableStateOf(TreeStore.loadTextColors(context))
+    }
+    var textColorsOpen by remember { mutableStateOf(false) }
+    val nameTextColor = textColors.nameArgb?.let { Color(it) }
+    val relationTextColor = textColors.relationArgb?.let { Color(it) }
+    val otherTextColor = textColors.otherArgb?.let { Color(it) }
 
     fun commit(next: TreeBuilder.Workspace, undoable: Boolean = true) {
         history = if (undoable) history.push(next)
@@ -202,6 +218,11 @@ fun FamilyTreeScreen(
                     TreeBuilder.Problem.NON_REPEATABLE -> context.getString(
                         R.string.tb_problem_once,
                         relationLabels[result.detail] ?: result.detail
+                    )
+                    TreeBuilder.Problem.RELATION_LIMIT -> context.getString(
+                        R.string.ft7_limit_reached,
+                        relationLabels[result.detail] ?: result.detail,
+                        workspace.relation(result.detail)?.effectiveLimit ?: 0
                     )
                     else -> context.getString(R.string.tb_problem_generic)
                 }
@@ -299,12 +320,15 @@ fun FamilyTreeScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     stringResource(R.string.tb_title),
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    color = otherTextColor
+                        ?: MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     stringResource(R.string.tb_subtitle),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = otherTextColor
+                        ?: MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             IconButton(
@@ -343,12 +367,17 @@ fun FamilyTreeScreen(
                     Text(
                         stringResource(R.string.tb_empty),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = otherTextColor
+                            ?: MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.size(16.dp))
                     Button(onClick = { newTreeName = "" }) {
                         Text(stringResource(R.string.tb_create_first))
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    TextButton(onClick = { textColorsOpen = true }) {
+                        Text(stringResource(R.string.ft9_text_colors))
                     }
                 }
             }
@@ -378,13 +407,16 @@ fun FamilyTreeScreen(
                     Text(
                         tree.name.ifBlank { stringResource(R.string.tb_title) },
                         style = MaterialTheme.typography.titleSmall,
+                        color = otherTextColor
+                            ?: MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         stringResource(R.string.tb_nodes_count, tree.nodes.size),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = otherTextColor
+                            ?: MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(
@@ -431,6 +463,11 @@ fun FamilyTreeScreen(
                         apply(TreeBuilder.setAllCollapsed(workspace, tree.id, false))
                     },
                     label = { Text(stringResource(R.string.tb_expand_all)) }
+                )
+                FilterChip(
+                    selected = textColorsOpen,
+                    onClick = { textColorsOpen = true },
+                    label = { Text(stringResource(R.string.ft9_text_colors)) }
                 )
                 FilterChip(
                     selected = false,
@@ -483,11 +520,16 @@ fun FamilyTreeScreen(
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(node.name, Modifier.weight(1f))
+                                Text(
+                                    node.name, Modifier.weight(1f),
+                                    color = nameTextColor
+                                        ?: MaterialTheme.colorScheme.onSurface
+                                )
                                 Text(
                                     relationLabels[node.relationId] ?: "",
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
+                                    color = relationTextColor
+                                        ?: MaterialTheme.colorScheme
+                                            .onSurfaceVariant
                                 )
                             }
                         }
@@ -503,22 +545,35 @@ fun FamilyTreeScreen(
                     val centre = Offset(widthPx / 2f, heightPx / 2f)
                     val unitPx = with(density) { 1.dp.toPx() }
                     val layout = remember(tree) { TreeBuilder.layout(tree) }
-                    fun screenPos(nodeId: String): Offset? {
-                        val p = layout[nodeId] ?: return null
-                        return centre + pan + Offset(
-                            p.x * scale * unitPx, p.y * scale * unitPx
+                    // One transform for everything: layout positions,
+                    // node visuals and connector points all multiply by
+                    // the same scale, so connectors stay attached
+                    // edge-of-circle to edge-of-circle at any pan/zoom.
+                    fun screenPoint(point: TreeBuilder.Point): Offset =
+                        centre + pan + Offset(
+                            point.x * scale * unitPx,
+                            point.y * scale * unitPx
                         )
-                    }
+                    fun screenPos(nodeId: String): Offset? =
+                        layout[nodeId]?.let { screenPoint(it) }
                     fun fit() {
                         if (layout.isEmpty()) return
-                        val minX = layout.values.minOf { it.x }
-                        val maxX = layout.values.maxOf { it.x }
-                        val minY = layout.values.minOf { it.y }
-                        val maxY = layout.values.maxOf { it.y }
+                        // Bounds include the visuals, not just centres:
+                        // label pill below each circle, half label each
+                        // side, so nothing is clipped after fitting.
+                        val minX = layout.values.minOf { it.x } -
+                            TreeBuilder.LABEL_WIDTH / 2f
+                        val maxX = layout.values.maxOf { it.x } +
+                            TreeBuilder.LABEL_WIDTH / 2f
+                        val minY = layout.values.minOf { it.y } -
+                            TreeBuilder.CIRCLE_RADIUS
+                        val maxY = layout.values.maxOf {
+                            TreeBuilder.labelRect(it).bottom
+                        }
                         scale = minOf(
-                            (maxWidth.value - 150f).coerceAtLeast(90f) /
+                            (maxWidth.value - 16f).coerceAtLeast(90f) /
                                 maxOf(maxX - minX, 1f),
-                            (maxHeight.value - 190f).coerceAtLeast(90f) /
+                            (maxHeight.value - 16f).coerceAtLeast(90f) /
                                 maxOf(maxY - minY, 1f)
                         ).coerceIn(0.2f, 1.4f)
                         pan = Offset(
@@ -561,49 +616,53 @@ fun FamilyTreeScreen(
                         }
                     ) {
                         Canvas(Modifier.fillMaxSize()) {
+                            fun drawConnector(
+                                points: List<TreeBuilder.Point>,
+                                colour: Color, widthDp: Float
+                            ) {
+                                if (points.size < 2) return
+                                val screen = points.map { screenPoint(it) }
+                                drawPath(
+                                    Path().apply {
+                                        moveTo(screen.first().x, screen.first().y)
+                                        screen.drop(1).forEach {
+                                            lineTo(it.x, it.y)
+                                        }
+                                    },
+                                    colour,
+                                    style = Stroke(
+                                        width = maxOf(
+                                            0.75f * unitPx,
+                                            widthDp * scale * unitPx
+                                        )
+                                    )
+                                )
+                            }
                             for (node in tree.nodes.values) {
-                                if (node.id !in layout) continue
-                                val a = screenPos(node.id) ?: continue
-                                if (!node.collapsed) {
-                                    for (childId in node.children) {
-                                        val b = screenPos(childId) ?: continue
-                                        val midY = (a.y + b.y) / 2f
-                                        drawPath(
-                                            Path().apply {
-                                                moveTo(a.x, a.y + 34f * unitPx)
-                                                lineTo(a.x, midY)
-                                                lineTo(b.x, midY)
-                                                lineTo(b.x, b.y - 34f * unitPx)
-                                            },
-                                            lineColour.copy(alpha = 0.7f),
-                                            style = Stroke(width = 2f * unitPx)
-                                        )
-                                    }
-                                    for (sideId in listOfNotNull(
-                                        node.leftId, node.rightId
-                                    )) {
-                                        val b = screenPos(sideId) ?: continue
-                                        drawLine(
-                                            sideColour,
-                                            Offset(
-                                                a.x + if (b.x > a.x) {
-                                                    62f * unitPx
-                                                } else {
-                                                    -62f * unitPx
-                                                },
-                                                a.y
-                                            ),
-                                            Offset(
-                                                b.x + if (b.x > a.x) {
-                                                    -62f * unitPx
-                                                } else {
-                                                    62f * unitPx
-                                                },
-                                                b.y
-                                            ),
-                                            strokeWidth = 2.5f * unitPx
-                                        )
-                                    }
+                                val anchor = layout[node.id] ?: continue
+                                if (node.collapsed) continue
+                                for (childId in node.children) {
+                                    val child = layout[childId] ?: continue
+                                    drawConnector(
+                                        TreeBuilder.childConnector(
+                                            anchor, child
+                                        ),
+                                        lineColour.copy(alpha = 0.7f), 2f
+                                    )
+                                }
+                                // Left stays physical left, right stays
+                                // physical right (absolute canvas
+                                // coordinates, never mirrored for RTL).
+                                for (sideId in listOfNotNull(
+                                    node.leftId, node.rightId
+                                )) {
+                                    val side = layout[sideId] ?: continue
+                                    drawConnector(
+                                        TreeBuilder.sideConnector(
+                                            anchor, side
+                                        ),
+                                        sideColour, 2.5f
+                                    )
                                 }
                             }
                         }
@@ -618,23 +677,36 @@ fun FamilyTreeScreen(
                             } else {
                                 0
                             }
+                            // Visuals scale with zoom exactly like the
+                            // positions and connectors (see screenPoint):
+                            // circle centre is the layout point, label
+                            // pill is TreeBuilder.labelRect of it.
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .offset {
                                         IntOffset(
-                                            (pos.x - 62f * unitPx).roundToInt(),
-                                            (pos.y - 34f * unitPx).roundToInt()
+                                            (pos.x - TreeBuilder.LABEL_WIDTH /
+                                                2f * scale * unitPx)
+                                                .roundToInt(),
+                                            (pos.y - TreeBuilder.CIRCLE_RADIUS *
+                                                scale * unitPx).roundToInt()
                                         )
                                     }
-                                    .width(124.dp)
+                                    .width(
+                                        (TreeBuilder.LABEL_WIDTH * scale).dp
+                                    )
                                     .clickable {
                                         selectedId = nodeId
                                         infoId = nodeId
                                     }
                             ) {
                                 Box(
-                                    Modifier.size(60.dp)
+                                    Modifier
+                                        .size(
+                                            (TreeBuilder.CIRCLE_RADIUS *
+                                                2f * scale).dp
+                                        )
                                         .clip(CircleShape)
                                         .background(
                                             if (isRoot) {
@@ -647,6 +719,18 @@ fun FamilyTreeScreen(
                                                     )
                                                 ]
                                             }
+                                        )
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(
+                                                    (2f * scale)
+                                                        .coerceAtLeast(1f).dp,
+                                                    MaterialTheme.colorScheme
+                                                        .primary, CircleShape
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -656,7 +740,9 @@ fun FamilyTreeScreen(
                                             initials = contact.initials,
                                             colour = MaterialTheme.colorScheme
                                                 .surfaceVariant,
-                                            size = 60
+                                            size = (TreeBuilder.CIRCLE_RADIUS *
+                                                2f * scale).roundToInt()
+                                                .coerceAtLeast(1)
                                         )
                                     } else {
                                         Text(
@@ -666,12 +752,22 @@ fun FamilyTreeScreen(
                                                 .joinToString("") { it.take(1) }
                                                 .uppercase().ifBlank { "?" },
                                             style = MaterialTheme.typography
-                                                .titleMedium,
-                                            color = MaterialTheme.colorScheme
-                                                .onPrimary
+                                                .titleMedium.copy(
+                                                    fontSize = (16f * scale).sp,
+                                                    lineHeight = (18f * scale).sp
+                                                ),
+                                            color = otherTextColor
+                                                ?: MaterialTheme.colorScheme
+                                                    .onPrimary,
+                                            maxLines = 1
                                         )
                                     }
                                 }
+                                Spacer(
+                                    Modifier.height(
+                                        (TreeBuilder.LABEL_GAP * scale).dp
+                                    )
+                                )
                                 Surface(
                                     color = if (selected || isRoot) {
                                         MaterialTheme.colorScheme.primaryContainer
@@ -679,19 +775,45 @@ fun FamilyTreeScreen(
                                         MaterialTheme.colorScheme.surface
                                             .copy(alpha = 0.94f)
                                     },
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(
+                                        (8f * scale).dp
+                                    ),
+                                    modifier = Modifier
+                                        .widthIn(
+                                            max = (TreeBuilder.LABEL_WIDTH *
+                                                scale).dp
+                                        )
+                                        .height(
+                                            (TreeBuilder.LABEL_HEIGHT *
+                                                scale).dp
+                                        )
                                 ) {
                                     Column(
                                         horizontalAlignment =
                                             Alignment.CenterHorizontally,
+                                        verticalArrangement =
+                                            Arrangement.Center,
                                         modifier = Modifier.padding(
-                                            horizontal = 6.dp, vertical = 2.dp
+                                            horizontal = (6f * scale).dp,
+                                            vertical = (1f * scale).dp
                                         )
                                     ) {
                                         Text(
                                             displayName,
                                             style = MaterialTheme.typography
-                                                .labelMedium,
+                                                .labelMedium.copy(
+                                                    fontSize = (12f * scale).sp,
+                                                    lineHeight = (14f * scale).sp
+                                                ),
+                                            color = nameTextColor ?: if (
+                                                selected || isRoot
+                                            ) {
+                                                MaterialTheme.colorScheme
+                                                    .onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .onSurface
+                                            },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center
@@ -707,10 +829,22 @@ fun FamilyTreeScreen(
                                                     ""
                                                 },
                                             style = MaterialTheme.typography
-                                                .labelSmall,
-                                            color = MaterialTheme.colorScheme
-                                                .onSurfaceVariant,
-                                            maxLines = 1
+                                                .labelSmall.copy(
+                                                    fontSize = (11f * scale).sp,
+                                                    lineHeight = (13f * scale).sp
+                                                ),
+                                            color = relationTextColor ?: if (
+                                                selected || isRoot
+                                            ) {
+                                                MaterialTheme.colorScheme
+                                                    .onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
                                         )
                                     }
                                 }
@@ -825,7 +959,7 @@ fun FamilyTreeScreen(
         )
     }
     if (rootPickerOpen && pendingTreeName != null) {
-        ContactPickerDialog(
+        TreeContactPickerDialog(
             contacts = contacts,
             title = stringResource(R.string.tb_choose_self),
             onPick = { contact ->
@@ -939,14 +1073,7 @@ fun FamilyTreeScreen(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
-                            if (!def.repeatable) {
-                                Text(
-                                    stringResource(R.string.tb_relation_once),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
+                            RelationLimitBadge(def, allowed)
                         }
                     }
                 }
@@ -984,7 +1111,7 @@ fun FamilyTreeScreen(
         )
     }
     if (request != null && request.relationId != null && request.sourceChosen) {
-        ContactPickerDialog(
+        TreeContactPickerDialog(
             contacts = contacts,
             title = stringResource(R.string.tb_pick_contact),
             // No exclusions: the same contact may be reused as a new
@@ -1205,14 +1332,7 @@ fun FamilyTreeScreen(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
-                            if (!def.repeatable) {
-                                Text(
-                                    stringResource(R.string.tb_relation_once),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
+                            RelationLimitBadge(def, allowed)
                         }
                     }
                 }
@@ -1265,6 +1385,18 @@ fun FamilyTreeScreen(
                     Text(stringResource(R.string.close))
                 }
             }
+        )
+    }
+
+    if (textColorsOpen) {
+        TreeTextColorsDialog(
+            initial = textColors,
+            onSave = { colors ->
+                textColors = colors
+                TreeStore.saveTextColors(context, colors)
+                textColorsOpen = false
+            },
+            onDismiss = { textColorsOpen = false }
         )
     }
 }
@@ -1350,6 +1482,8 @@ fun RelationshipManagerScreen() {
                 )
                 TreeBuilder.Problem.NON_REPEATABLE ->
                     context.getString(R.string.tb_rel_cannot_once)
+                TreeBuilder.Problem.RELATION_LIMIT ->
+                    context.getString(R.string.ft7_cannot_lower)
                 TreeBuilder.Problem.BUILTIN ->
                     context.getString(R.string.tb_rel_builtin_note)
                 TreeBuilder.Problem.DUPLICATE_ID ->
@@ -1387,7 +1521,7 @@ fun RelationshipManagerScreen() {
         workspace.relationships.filter { it.builtin }.forEach { def ->
             RelationRow(
                 label = labels[def.id] ?: def.id,
-                repeatable = def.repeatable,
+                def = def,
                 used = TreeBuilder.usageCount(workspace, def.id),
                 onClick = { editing = def }
             )
@@ -1403,7 +1537,7 @@ fun RelationshipManagerScreen() {
             customs.forEach { def ->
                 RelationRow(
                     label = labels[def.id] ?: def.id,
-                    repeatable = def.repeatable,
+                    def = def,
                     used = TreeBuilder.usageCount(workspace, def.id),
                     onClick = { editing = def }
                 )
@@ -1422,9 +1556,10 @@ fun RelationshipManagerScreen() {
             title = stringResource(R.string.tb_rel_add),
             initialName = "",
             initialRepeatable = true,
+            initialMaxCount = 0,
             nameEditable = true,
             showDelete = false,
-            onSave = { name, repeatable ->
+            onSave = { name, repeatable, maxCount ->
                 if (nameTaken(name, null)) {
                     problemText = context.getString(R.string.tb_rel_duplicate)
                 } else if (
@@ -1432,7 +1567,7 @@ fun RelationshipManagerScreen() {
                         TreeBuilder.addRelationship(
                             workspace,
                             "custom:" + UUID.randomUUID().toString(),
-                            name, repeatable
+                            name, repeatable, maxCount
                         )
                     )
                 ) {
@@ -1448,16 +1583,18 @@ fun RelationshipManagerScreen() {
             title = stringResource(R.string.tb_rel_edit),
             initialName = labels[def.id] ?: def.id,
             initialRepeatable = def.repeatable,
+            initialMaxCount = def.maxCount,
             nameEditable = !def.builtin,
             showDelete = !def.builtin,
-            onSave = { name, repeatable ->
+            onSave = { name, repeatable, maxCount ->
                 if (!def.builtin && nameTaken(name, def.id)) {
                     problemText = context.getString(R.string.tb_rel_duplicate)
                 } else if (
                     apply(
                         TreeBuilder.updateRelationship(
                             workspace, def.id,
-                            if (def.builtin) null else name, repeatable
+                            if (def.builtin) null else name, repeatable,
+                            maxCount
                         )
                     )
                 ) {
@@ -1520,7 +1657,7 @@ fun RelationshipManagerScreen() {
 @Composable
 private fun RelationRow(
     label: String,
-    repeatable: Boolean,
+    def: TreeBuilder.RelationDef,
     used: Int,
     onClick: () -> Unit
 ) {
@@ -1538,10 +1675,14 @@ private fun RelationRow(
             )
         }
         Text(
-            stringResource(
-                if (repeatable) R.string.tb_rel_repeatable
-                else R.string.tb_rel_once_only
-            ),
+            when {
+                !def.repeatable ->
+                    stringResource(R.string.tb_rel_once_only)
+                def.maxCount > 0 -> stringResource(
+                    R.string.ft7_rel_limited, def.maxCount
+                )
+                else -> stringResource(R.string.tb_rel_repeatable)
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1554,9 +1695,10 @@ private fun RelationEditDialog(
     title: String,
     initialName: String,
     initialRepeatable: Boolean,
+    initialMaxCount: Int,
     nameEditable: Boolean,
     showDelete: Boolean,
-    onSave: (String, Boolean) -> Unit,
+    onSave: (String, Boolean, Int) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1564,6 +1706,17 @@ private fun RelationEditDialog(
     var repeatable by remember(initialRepeatable) {
         mutableStateOf(initialRepeatable)
     }
+    // Limited-repeat cap as typed: blank = unlimited. Kept (but
+    // hidden and unenforced) while repeatable is off, matching the
+    // stored definition.
+    var maxText by remember(initialMaxCount) {
+        mutableStateOf(
+            if (initialMaxCount > 0) initialMaxCount.toString() else ""
+        )
+    }
+    val maxCount = maxText.trim().toIntOrNull()
+    val maxValid = maxText.isBlank() ||
+        (maxCount != null && maxCount in 2..TreeBuilder.MAX_RELATION_COUNT)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -1594,6 +1747,38 @@ private fun RelationEditDialog(
                         onCheckedChange = { repeatable = it }
                     )
                 }
+                if (repeatable) {
+                    OutlinedTextField(
+                        value = maxText,
+                        onValueChange = { typed ->
+                            maxText = typed.filter { it.isDigit() }
+                                .take(3)
+                        },
+                        label = {
+                            Text(stringResource(R.string.ft7_max_label))
+                        },
+                        placeholder = {
+                            Text(stringResource(R.string.ft7_max_hint))
+                        },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (maxValid) {
+                                        R.string.ft7_max_body
+                                    } else {
+                                        R.string.ft7_max_invalid
+                                    }
+                                )
+                            )
+                        },
+                        isError = !maxValid,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 if (showDelete) {
                     TextButton(onClick = onDelete) {
                         Text(
@@ -1606,8 +1791,13 @@ private fun RelationEditDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, repeatable) },
-                enabled = name.isNotBlank()
+                onClick = {
+                    onSave(
+                        name, repeatable,
+                        if (maxText.isBlank()) 0 else maxCount ?: 0
+                    )
+                },
+                enabled = name.isNotBlank() && maxValid
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
@@ -1616,4 +1806,353 @@ private fun RelationEditDialog(
             }
         }
     )
+}
+
+/**
+ * Cap badge beside a relation in the add/edit pickers: once-only for
+ * non-repeatable types, "Max N per node" for limited-repeat types,
+ * plus a clear limit-reached note when this anchor is already full.
+ */
+@Composable
+private fun RelationLimitBadge(
+    def: TreeBuilder.RelationDef,
+    allowed: Boolean
+) {
+    val limit = def.effectiveLimit ?: return
+    Column(horizontalAlignment = Alignment.End) {
+        Text(
+            if (!def.repeatable) {
+                stringResource(R.string.tb_relation_once)
+            } else {
+                stringResource(R.string.ft7_limit_badge, limit)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (!allowed) {
+            Text(
+                stringResource(R.string.ft7_limit_reached_short),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+/**
+ * Add-node contact picker with as-you-type search by partial name or
+ * partial number ([TreeBuilder.searchContacts]). Tree-local instead
+ * of the shared picker: that one's number test let a letters-only
+ * query match every contact with a number. Validation is unchanged
+ * from the shared picker — contacts without a lookup key are not
+ * offered and each contact is offered once — while picking the same
+ * contact again for another node stays allowed (no exclusions).
+ */
+@Composable
+private fun TreeContactPickerDialog(
+    contacts: List<Contact>,
+    title: String,
+    onPick: (Contact?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val matches = remember(contacts, query) {
+        val eligible = contacts
+            .filter { it.lookupKey.isNotBlank() }
+            .distinctBy { it.lookupKey }
+        TreeBuilder.searchContacts(
+            eligible, query, limit = Int.MAX_VALUE,
+            name = { it.name },
+            numbers = { contact -> contact.numbers.map { it.number } }
+        )
+    }
+    val queryDigits = TreeBuilder.normalizeSearchDigits(query)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text(stringResource(R.string.ft4_search_hint)) },
+                    leadingIcon = {
+                        Icon(
+                            lephonoActionIcon("search"),
+                            contentDescription = null
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (query.isNotBlank()) {
+                    Text(
+                        stringResource(R.string.ft4_match_count, matches.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 8.dp)
+                ) {
+                    if (matches.isEmpty()) {
+                        Text(
+                            if (query.isBlank()) {
+                                stringResource(R.string.contact_picker_empty)
+                            } else {
+                                stringResource(
+                                    R.string.ft4_search_none, query.trim()
+                                )
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    }
+                    matches.take(60).forEach { contact ->
+                        // Show the number that matched, not only the
+                        // primary, so a secondary-number hit is obvious.
+                        val matchedNumber = if (queryDigits.isEmpty()) {
+                            null
+                        } else {
+                            contact.numbers.firstOrNull {
+                                TreeBuilder.numberMatches(
+                                    queryDigits, it.number
+                                )
+                            }?.number
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(contact) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    contact.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val shown = listOfNotNull(
+                                    matchedNumber,
+                                    contact.primary?.number
+                                ).distinct()
+                                shown.forEach { number ->
+                                    Text(
+                                        Phones.format(number),
+                                        style = MaterialTheme.typography
+                                            .bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/** Palette for tree text colours: dark set for light themes, light
+ * set for dark themes; Default (theme) is always offered first. */
+private val TreeTextPalette: List<Long> = listOf(
+    0xFFB3261EL, 0xFFAD1457L, 0xFF7B1FA2L, 0xFF4527A0L,
+    0xFF1565C0L, 0xFF00838FL, 0xFF00695CL, 0xFF2E7D32L,
+    0xFF558B2FL, 0xFFE65100L, 0xFF4E342EL, 0xFF37474FL,
+    0xFFF2B8B5L, 0xFFD0BCFFL, 0xFFA8C7FAL, 0xFF7FD8BEL,
+    0xFFA5D6A7L, 0xFFFFCC80L, 0xFFBCAAA4L, 0xFFB0BEC5L
+)
+
+/**
+ * Tree text colours, edited inside the tree screen (not Settings):
+ * node names, relationship labels and other fixed tree text are
+ * chosen independently, each defaulting to the contrast-safe theme
+ * colour, from a palette or a custom hex value.
+ */
+@Composable
+private fun TreeTextColorsDialog(
+    initial: TreeBuilder.TextColors,
+    onSave: (TreeBuilder.TextColors) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var colors by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ft9_title)) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    stringResource(R.string.ft9_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                // Preview on the same surfaces the tree uses.
+                Column {
+                    Text(
+                        stringResource(R.string.ft9_preview),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(
+                                stringResource(R.string.ft9_name),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.nameArgb?.let { Color(it) }
+                                    ?: MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                stringResource(R.string.ft9_relation),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.relationArgb?.let { Color(it) }
+                                    ?: MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                            )
+                            Text(
+                                stringResource(R.string.ft9_other),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.otherArgb?.let { Color(it) }
+                                    ?: MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+                TreeTextColorSection(
+                    title = stringResource(R.string.ft9_name),
+                    body = null,
+                    value = colors.nameArgb,
+                    onChange = { colors = colors.copy(nameArgb = it) }
+                )
+                TreeTextColorSection(
+                    title = stringResource(R.string.ft9_relation),
+                    body = null,
+                    value = colors.relationArgb,
+                    onChange = { colors = colors.copy(relationArgb = it) }
+                )
+                TreeTextColorSection(
+                    title = stringResource(R.string.ft9_other),
+                    body = stringResource(R.string.ft9_other_body),
+                    value = colors.otherArgb,
+                    onChange = { colors = colors.copy(otherArgb = it) }
+                )
+                TextButton(
+                    onClick = { colors = TreeBuilder.TextColors() },
+                    enabled = !colors.isDefault
+                ) {
+                    Text(stringResource(R.string.ft9_reset_all))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(colors) }) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun TreeTextColorSection(
+    title: String,
+    body: String?,
+    value: Long?,
+    onChange: (Long?) -> Unit
+) {
+    var hexText by remember(value) {
+        mutableStateOf(value?.let { TreeBuilder.formatHexColor(it) } ?: "")
+    }
+    val hexParsed = TreeBuilder.parseHexColor(hexText)
+    val hexInvalid = hexText.isNotBlank() && hexParsed == null
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        if (body != null) {
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = value == null,
+                onClick = { onChange(null) },
+                label = { Text(stringResource(R.string.ft9_default)) }
+            )
+            TreeTextPalette.forEach { argb ->
+                Box(
+                    Modifier.size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(
+                            width = if (value == argb) 3.dp else 1.dp,
+                            color = if (value == argb) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = CircleShape
+                        )
+                        .clickable { onChange(argb) }
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = hexText,
+                onValueChange = { hexText = it.take(9) },
+                label = { Text(stringResource(R.string.ft9_custom_hex)) },
+                placeholder = { Text("#RRGGBB") },
+                supportingText = if (hexInvalid) {
+                    { Text(stringResource(R.string.ft9_hex_invalid)) }
+                } else {
+                    null
+                },
+                isError = hexInvalid,
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = { hexParsed?.let { onChange(it) } },
+                enabled = hexParsed != null && hexParsed != value
+            ) {
+                Text(stringResource(R.string.ft9_apply_hex))
+            }
+        }
+    }
 }

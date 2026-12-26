@@ -67,6 +67,21 @@ object ActivityLogStore {
         )
     }
 
+    /** Backup v6 restore: merge by id, newest first, capped. Returns added. */
+    fun restoreAll(context: Context, entries: List<ActivityLog.Entry>): Int {
+        val existing = all(context)
+        val known = existing.map { it.id }.toSet()
+        val added = entries.filter { it.id.isNotBlank() && it.id !in known }
+        if (added.isNotEmpty()) {
+            val merged = (existing + added)
+                .sortedByDescending { it.timeMillis }
+                .take(ActivityLog.MAX_ENTRIES)
+            prefs(context).edit()
+                .putString(KEY, ActivityLog.encode(merged)).apply()
+        }
+        return added.size
+    }
+
     fun clear(context: Context) {
         try {
             prefs(context).edit().remove(KEY).apply()

@@ -126,6 +126,8 @@ fun ContactDetailScreen(
     var stack by remember(contact.id) { mutableStateOf(listOf(contact.id)) }
     val all = model.contacts.collectAsState().value
     val shown = all.firstOrNull { it.id == stack.last() } ?: contact
+    // Item 2: system Back pops the related-contact stack first.
+    BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
     ContactDetailContent(
         model = model,
         contact = shown,

@@ -1,5 +1,10 @@
 package com.lephono.bisto.core
 
+import java.text.Normalizer
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
 /**
  * General Tree Builder (Batch B): several named trees, each rooted at
  * "self", built from independent nodes. A node is an *instance* that
@@ -19,8 +24,11 @@ package com.lephono.bisto.core
  * Manager: built-in defaults plus user customs, each with a
  * repeatable flag that is ENFORCED here — a non-repeatable relation
  * (Father, Mother, Husband, …) may occur at most once among the nodes
- * directly attached to one anchor. Enforcement is per node instance,
- * not per contact, because nodes are independent.
+ * directly attached to one anchor. A repeatable relation may also
+ * carry a user-set maximum ([RelationDef.maxCount], 0 = unlimited),
+ * so "limited-repeat" types (e.g. at most two Wives per node) are
+ * enforced the same way. Enforcement is per node instance, not per
+ * contact, because nodes are independent.
  *
  * Pure logic, no Android imports: migration from the old single
  * [FamilyTree], layout, search, reorder and undo history are all
@@ -35,8 +43,32 @@ object TreeBuilder {
         /** User-given name for custom relations; "" for built-ins (localised by id). */
         val customName: String = "",
         val repeatable: Boolean = true,
-        val builtin: Boolean = false
-    )
+        val builtin: Boolean = false,
+        /**
+         * Limited-repeat cap: the most nodes carrying this relation that
+         * may be attached to one anchor. 0 = no explicit cap (unlimited
+         * when [repeatable], once when not). Ignored while
+         * [repeatable] is false, where the cap is always 1; the stored
+         * value is kept so turning repeatable back on restores it.
+         */
+        val maxCount: Int = 0
+    ) {
+        /**
+         * The cap actually enforced per anchor, or null for unlimited:
+         * non-repeatable is always 1, repeatable honours [maxCount]
+         * when set. A repeatable cap of 1 is honoured as 1 (the
+         * Manager UI steers users to non-repeatable for that instead).
+         */
+        val effectiveLimit: Int?
+            get() = when {
+                !repeatable -> 1
+                maxCount > 0 -> maxCount.coerceAtMost(MAX_RELATION_COUNT)
+                else -> null
+            }
+    }
+
+    /** Sanity ceiling for a user-set [RelationDef.maxCount]. */
+    const val MAX_RELATION_COUNT = 999
 
     /** Built-in relation types with their default repeatable flags. */
     val DEFAULT_RELATIONS: List<RelationDef> = listOf(
@@ -117,7 +149,9 @@ object TreeBuilder {
 
     enum class Problem {
         NOT_FOUND, SIDE_OCCUPIED, NON_REPEATABLE, UNKNOWN_RELATION,
-        ROOT, DUPLICATE_ID, INVALID, RELATION_IN_USE, BUILTIN
+        ROOT, DUPLICATE_ID, INVALID, RELATION_IN_USE, BUILTIN,
+        /** A limited-repeat cap ([RelationDef.maxCount]) is already full. */
+        RELATION_LIMIT
     }
 
     sealed class Result {
@@ -131,10 +165,14 @@ object TreeBuilder {
     /** Missing built-ins are (re)added; user flag edits and customs are kept. */
     fun ensureDefaults(ws: Workspace): Workspace {
         val byId = ws.relationships.associateBy { it.id }
-        val merged = DEFAULT_RELATIONS.map { def ->
+        val merged = (DEFAULT_RELATIONS.map { def ->
             byId[def.id]?.copy(builtin = true, customName = "") ?: def
         } + ws.relationships.filter { rel ->
             DEFAULT_RELATIONS.none { it.id == rel.id }
+        }).map { rel ->
+            // A restored/hand-edited cap outside the sane range is
+            // clamped, never trusted as-is.
+            rel.copy(maxCount = rel.maxCount.coerceIn(0, MAX_RELATION_COUNT))
         }
         val active = when {
             ws.trees.any { it.id == ws.activeTreeId } -> ws.activeTreeId
@@ -239,22 +277,49 @@ object TreeBuilder {
     }
 
     /**
-     * True when [relationId] may still be attached to [anchorId]: unknown
-     * relations never, repeatable relations always, non-repeatable only
-     * when no directly attached node of the anchor already carries it
-     * ([exceptNodeId] is the node being edited, which does not block itself).
+     * How many nodes directly attached to [anchorId] (children and both
+     * side nodes share one count) already carry [relationId].
+     * [exceptNodeId] is the node being edited, which never counts
+     * against itself. -1 when the anchor does not exist.
+     */
+    fun relationCountOnAnchor(
+        tree: Tree, anchorId: String, relationId: String,
+        exceptNodeId: String? = null
+    ): Int {
+        val anchor = tree.nodes[anchorId] ?: return -1
+        return anchor.attached.count { id ->
+            id != exceptNodeId && tree.nodes[id]?.relationId == relationId
+        }
+    }
+
+    /**
+     * True when [relationId] may still be attached to [anchorId]:
+     * unknown relations and missing anchors never, unlimited repeatable
+     * relations always, and capped relations (non-repeatable = cap 1,
+     * limited-repeat = [RelationDef.maxCount]) only while the count
+     * already attached to the anchor is below the cap
+     * ([exceptNodeId] is the node being edited, which does not block
+     * itself — so re-saving a node at a full cap stays allowed).
      */
     fun relationAllowed(
         ws: Workspace, tree: Tree, anchorId: String,
         relationId: String, exceptNodeId: String? = null
     ): Boolean {
         val def = ws.relation(relationId) ?: return false
-        if (def.repeatable) return true
-        val anchor = tree.nodes[anchorId] ?: return false
-        return anchor.attached.none { id ->
-            id != exceptNodeId && tree.nodes[id]?.relationId == relationId
-        }
+        val count = relationCountOnAnchor(tree, anchorId, relationId, exceptNodeId)
+        if (count < 0) return false
+        val limit = def.effectiveLimit ?: return true
+        return count < limit
     }
+
+    /**
+     * The failure for attaching [def] past its cap: the historic
+     * once-only problem for non-repeatable types, the limit problem
+     * (whose message names the cap) for limited-repeat types.
+     */
+    private fun limitProblem(def: RelationDef): Problem =
+        if (!def.repeatable) Problem.NON_REPEATABLE
+        else Problem.RELATION_LIMIT
 
     /**
      * Attach a brand-new independent node to [anchorId] as a child, or as
@@ -282,7 +347,9 @@ object TreeBuilder {
             Slot.CHILD -> Unit
         }
         if (!relationAllowed(ws, tree, anchorId, node.relationId)) {
-            return fail(Problem.NON_REPEATABLE, node.relationId)
+            return fail(
+                limitProblem(ws.relation(node.relationId)!!), node.relationId
+            )
         }
         val newAnchor = when (slot) {
             Slot.CHILD -> anchor.copy(children = anchor.children + node.id)
@@ -306,7 +373,7 @@ object TreeBuilder {
         val anchorId = parentOf(tree, nodeId)?.first
             ?: return fail(Problem.NOT_FOUND)
         if (!relationAllowed(ws, tree, anchorId, relationId, exceptNodeId = nodeId)) {
-            return fail(Problem.NON_REPEATABLE, relationId)
+            return fail(limitProblem(ws.relation(relationId)!!), relationId)
         }
         val nodes = tree.nodes + (nodeId to node.copy(relationId = relationId))
         return ok(replaceTree(ws, tree.copy(nodes = nodes)), nodeId)
@@ -404,7 +471,7 @@ object TreeBuilder {
     ): List<Node> {
         val q = query.trim().lowercase()
         if (q.isBlank()) return emptyList()
-        val digits = q.filter { it.isDigit() }
+        val digits = normalizeSearchDigits(q)
         val order = ArrayList<String>()
         val stack = ArrayDeque<String>()
         if (tree.rootId in tree.nodes) stack.add(tree.rootId)
@@ -419,9 +486,185 @@ object TreeBuilder {
         return order.mapNotNull { tree.nodes[it] }.filter { node ->
             node.name.lowercase().contains(q) ||
                 relationLabel(node.relationId).lowercase().contains(q) ||
-                (digits.isNotEmpty() &&
-                    node.number.filter { it.isDigit() }.contains(digits))
+                (digits.isNotEmpty() && numberMatches(digits, node.number))
         }
+    }
+
+    // ---- Add-node contact search -------------------------------------------------
+    //
+    // As-you-type matching for the contact picker behind "add node"
+    // (and choosing a new tree's root). This replaces reuse of the
+    // shared picker, whose number test compared digit strings without
+    // guarding the empty case: a letters-only query produced "" and
+    // every number "contains" "", so typing a partial name matched
+    // every contact that had a number. Matching here is explicit:
+    // letter tokens must appear in the (normalised) name, digit tokens
+    // must appear in one of the numbers, and a mixed query must
+    // satisfy both. An empty query matches everything (the picker
+    // shows the full list before typing).
+
+    /**
+     * Name normalisation for search: case-folded, accents and Arabic
+     * vowel marks stripped, common Arabic letter variants folded
+     * (أ/إ/آ→ا, ى→ي, ة→ه, ؤ→و, ئ→ي), tatweel removed, and anything
+     * that is not a letter or digit becomes a single space.
+     */
+    fun normalizeSearchText(text: String): String {
+        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
+        val out = StringBuilder(decomposed.length)
+        for (ch in decomposed) {
+            when {
+                Character.getType(ch) == Character.NON_SPACING_MARK.toInt() ->
+                    Unit
+                ch == 'ـ' -> Unit // tatweel
+                ch == 'أ' || ch == 'إ' || ch == 'آ' || ch == 'ٱ' ->
+                    out.append('ا')
+                ch == 'ى' -> out.append('ي')
+                ch == 'ة' -> out.append('ه')
+                ch == 'ؤ' -> out.append('و')
+                ch == 'ئ' -> out.append('ي')
+                ch.isLetterOrDigit() -> out.append(ch.lowercaseChar())
+                else -> out.append(' ')
+            }
+        }
+        return out.toString().trim().replace(Regex("\\s+"), " ")
+    }
+
+    /** ASCII digits only; Arabic-Indic (٠-٩) and Eastern (۰-۹) fold too. */
+    fun normalizeSearchDigits(text: String): String {
+        val out = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                in '0'..'9' -> out.append(ch)
+                in '٠'..'٩' -> out.append('0' + (ch - '٠'))
+                in '۰'..'۹' -> out.append('0' + (ch - '۰'))
+                in '０'..'９' -> out.append('0' + (ch - '０'))
+                else -> Unit
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Partial-number test: [queryDigits] (already normalised) inside
+     * [number]'s digits, tolerating formatting, a leading trunk 0
+     * typed against a stored country code (0100… vs +20 100…) and the
+     * reverse (full international typed, local stored), plus the
+     * 00 international prefix on either side.
+     */
+    fun numberMatches(queryDigits: String, number: String): Boolean {
+        if (queryDigits.isEmpty()) return false
+        val stored = normalizeSearchDigits(number)
+        if (stored.isEmpty()) return false
+        val queryVariants = LinkedHashSet<String>()
+        queryVariants.add(queryDigits)
+        queryVariants.add(queryDigits.removePrefix("00"))
+        queryVariants.add(queryDigits.removePrefix("0"))
+        // Partial international query against a locally stored number
+        // ("+20 111 222" vs "0111 222 …"): also try dropping a 1-3
+        // digit country code. Guarded to longer queries so a short
+        // partial cannot match by accident.
+        if (queryDigits.length >= 8) {
+            for (ccLength in 1..3) {
+                val rest = queryDigits.drop(ccLength)
+                if (rest.length >= 6) {
+                    queryVariants.add(rest)
+                    queryVariants.add("0$rest")
+                }
+            }
+        }
+        val storedVariants = LinkedHashSet<String>()
+        storedVariants.add(stored)
+        storedVariants.add(stored.removePrefix("00"))
+        storedVariants.add(stored.removePrefix("0"))
+        for (q in queryVariants) {
+            if (q.isEmpty()) continue
+            for (n in storedVariants) {
+                if (n.isNotEmpty() && n.contains(q)) return true
+            }
+        }
+        // Full international query against a locally stored number (and
+        // vice versa): the local form is the tail of the other side.
+        // Only for near-complete numbers, so short partials cannot
+        // match by accident.
+        val localQuery = queryDigits.removePrefix("00").removePrefix("0")
+        val localStored = stored.removePrefix("00").removePrefix("0")
+        if (localStored.length >= 7 &&
+            queryDigits.length > localStored.length &&
+            queryDigits.endsWith(localStored)
+        ) {
+            return true
+        }
+        if (localQuery.length >= 7 &&
+            stored.length > localQuery.length &&
+            stored.endsWith(localQuery)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * One contact against an as-you-type [query]: every letter part
+     * must match as a partial (normalised) name, and all digits in
+     * the query together must match as a partial number on any of
+     * [numbers] (so "+20 111 222" works as typed). Blank query
+     * matches (full list).
+     */
+    fun contactMatches(name: String, numbers: List<String>, query: String): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return true
+        val normalizedName = normalizeSearchText(name)
+        // Letter parts must all appear in the name (partial, any
+        // order). All digits in the query form ONE partial number, so
+        // a formatted "+20 111 222" or "0100 123" is matched as a
+        // whole instead of token by token.
+        val letterParts = trimmed.split(Regex("\\s+"))
+            .map { token -> token.filter { it.isLetter() } }
+            .filter { it.isNotEmpty() }
+        val nameOk = letterParts.all { part ->
+            normalizedName.contains(normalizeSearchText(part))
+        }
+        if (!nameOk) return false
+        val digits = normalizeSearchDigits(trimmed)
+        if (digits.isEmpty()) return true
+        return numbers.any { numberMatches(digits, it) } ||
+            normalizedName.contains(digits)
+    }
+
+    /**
+     * Ranked picker results: name-prefix hits first, then word-prefix,
+     * then other name hits, then number-only hits; alphabetical inside
+     * each band. Eligibility (lookup key present, de-duplication) is
+     * the caller's validation and is applied before this is called.
+     */
+    fun <T> searchContacts(
+        items: List<T>,
+        query: String,
+        limit: Int = 60,
+        name: (T) -> String,
+        numbers: (T) -> List<String>
+    ): List<T> {
+        val normalizedQuery = normalizeSearchText(query)
+        fun rank(item: T): Int {
+            if (normalizedQuery.isEmpty()) return 0
+            val normalizedName = normalizeSearchText(name(item))
+            return when {
+                normalizedName.startsWith(normalizedQuery) -> 0
+                normalizedName.split(' ').any {
+                    it.startsWith(normalizedQuery)
+                } -> 1
+                normalizedName.contains(normalizedQuery) -> 2
+                else -> 3 // matched by number (or mixed tokens)
+            }
+        }
+        return items
+            .filter { contactMatches(name(it), numbers(it), query) }
+            .sortedWith(
+                compareBy<T> { rank(it) }
+                    .thenBy { normalizeSearchText(name(it)) }
+            )
+            .take(limit.coerceAtLeast(0))
     }
 
     // ---- Relationship Manager --------------------------------------------------
@@ -433,37 +676,59 @@ object TreeBuilder {
         }
 
     fun addRelationship(
-        ws: Workspace, id: String, name: String, repeatable: Boolean
+        ws: Workspace, id: String, name: String, repeatable: Boolean,
+        maxCount: Int = 0
     ): Result {
         if (id.isBlank() || name.isBlank()) return fail(Problem.INVALID)
+        if (maxCount !in 0..MAX_RELATION_COUNT) return fail(Problem.INVALID)
         if (ws.relation(id) != null) return fail(Problem.DUPLICATE_ID)
-        val def = RelationDef(id, name.trim(), repeatable, builtin = false)
+        val def = RelationDef(
+            id, name.trim(), repeatable, builtin = false, maxCount = maxCount
+        )
         return ok(ws.copy(relationships = ws.relationships + def))
     }
 
     /**
-     * Rename a custom relation and/or change its repeatable flag.
-     * Switching to non-repeatable is refused while some anchor already
-     * has the relation twice — the flag must never describe a lie.
+     * Rename a custom relation and/or change its repeatable flag and
+     * limited-repeat cap ([maxCount] null keeps the stored cap, 0
+     * clears it to unlimited). Tightening the cap — switching to
+     * non-repeatable, or lowering [maxCount] — is refused while some
+     * anchor already carries the relation more times than the new cap
+     * allows: the definition must never describe a lie, and existing
+     * nodes are never silently removed to satisfy it.
      */
     fun updateRelationship(
-        ws: Workspace, id: String, name: String?, repeatable: Boolean
+        ws: Workspace, id: String, name: String?, repeatable: Boolean,
+        maxCount: Int? = null
     ): Result {
         val def = ws.relation(id) ?: return fail(Problem.NOT_FOUND)
-        if (!repeatable && def.repeatable) {
+        if (maxCount != null && maxCount !in 0..MAX_RELATION_COUNT) {
+            return fail(Problem.INVALID)
+        }
+        val updated = def.copy(
+            customName = if (def.builtin) "" else (name?.trim() ?: def.customName),
+            repeatable = repeatable,
+            maxCount = maxCount ?: def.maxCount
+        )
+        val newLimit = updated.effectiveLimit
+        val oldLimit = def.effectiveLimit
+        // Only a tightening is checked against existing nodes, so a
+        // rename (or loosening) still works on restored/migrated data
+        // that already sits over its cap.
+        if (newLimit != null &&
+            (oldLimit == null || newLimit < oldLimit)
+        ) {
             for (tree in ws.trees) {
                 for (node in tree.nodes.values) {
                     val count = node.attached.count {
                         tree.nodes[it]?.relationId == id
                     }
-                    if (count > 1) return fail(Problem.NON_REPEATABLE, id)
+                    if (count > newLimit) {
+                        return fail(limitProblem(updated), id)
+                    }
                 }
             }
         }
-        val updated = def.copy(
-            customName = if (def.builtin) "" else (name?.trim() ?: def.customName),
-            repeatable = repeatable
-        )
         if (!def.builtin && updated.customName.isBlank()) {
             return fail(Problem.INVALID)
         }
@@ -670,6 +935,140 @@ object TreeBuilder {
         )
     }
 
+    // ---- Text colours --------------------------------------------------------------
+    //
+    // Independently configurable colours for the tree's fixed text.
+    // A null colour means "theme default": the UI resolves it from the
+    // current Material colour scheme (onSurface / onSurfaceVariant /
+    // onPrimary as appropriate), which is contrast-safe in both light
+    // and dark mode. A set colour is an ARGB value the user picked and
+    // is used verbatim. Persisted by TreeStore outside the workspace,
+    // so undo/redo of tree edits never reverts a colour choice.
+
+    data class TextColors(
+        /** Node name labels. */
+        val nameArgb: Long? = null,
+        /** Relationship labels (including the hidden-count suffix). */
+        val relationArgb: Long? = null,
+        /** Other fixed tree text: circle initials, tree name/count. */
+        val otherArgb: Long? = null
+    ) {
+        val isDefault: Boolean
+            get() = nameArgb == null && relationArgb == null &&
+                otherArgb == null
+    }
+
+    /** Parse "#RRGGBB" / "RRGGBB" / "#AARRGGBB" to ARGB, or null. */
+    fun parseHexColor(text: String): Long? {
+        val hex = text.trim().removePrefix("#")
+        if (hex.length != 6 && hex.length != 8) return null
+        if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return null
+        }
+        val value = hex.toLongOrNull(16) ?: return null
+        return if (hex.length == 6) 0xFF000000L or value else value
+    }
+
+    /** "#RRGGBB" for an ARGB value (alpha dropped; colours are opaque). */
+    fun formatHexColor(argb: Long): String =
+        "#%06X".format(argb and 0xFFFFFFL)
+
+    // ---- Node geometry -------------------------------------------------------------
+    //
+    // One coordinate system for layout, node visuals and connectors:
+    // layout units, node centres from [layout]. The UI multiplies
+    // every value here — positions, circle, label and connector
+    // points alike — by the same zoom scale, so connectors stay
+    // attached edge-of-circle to edge-of-circle at any pan/zoom and
+    // labels never cover a connector. (Previously node visuals were a
+    // fixed 124dp while positions scaled, and side connectors started
+    // 62dp from the centre — floating 32dp clear of the 30dp-radius
+    // circle — while child connectors started inside the label pill.)
+
+    /** Layout box width per node; labels and channels fit inside it. */
+    const val NODE_BOX_WIDTH = 150f
+    const val ROW_HEIGHT = 175f
+    const val CIRCLE_RADIUS = 30f
+    const val LABEL_WIDTH = 124f
+    const val LABEL_HEIGHT = 34f
+    /** Gap between circle bottom and label top. */
+    const val LABEL_GAP = 8f
+    /** Child-connector side channel, clear of the label (half = 62). */
+    const val CHANNEL_X = 68f
+
+    data class Rect(
+        val left: Float, val top: Float,
+        val right: Float, val bottom: Float
+    )
+
+    /** The label pill under a node centred at [centre]. */
+    fun labelRect(centre: Point): Rect = Rect(
+        left = centre.x - LABEL_WIDTH / 2f,
+        top = centre.y + CIRCLE_RADIUS + LABEL_GAP,
+        right = centre.x + LABEL_WIDTH / 2f,
+        bottom = centre.y + CIRCLE_RADIUS + LABEL_GAP + LABEL_HEIGHT
+    )
+
+    /** Point on [centre]'s circle edge towards [toward]. */
+    fun circleEdgePoint(centre: Point, toward: Point): Point {
+        val dx = toward.x - centre.x
+        val dy = toward.y - centre.y
+        val length = hypot(dx, dy)
+        if (length == 0f) return Point(centre.x, centre.y + CIRCLE_RADIUS)
+        return Point(
+            centre.x + dx / length * CIRCLE_RADIUS,
+            centre.y + dy / length * CIRCLE_RADIUS
+        )
+    }
+
+    /**
+     * Side-node connector: a straight horizontal line from the edge of
+     * the anchor's circle to the edge of the side node's circle. Side
+     * nodes share the anchor's row in [layout], so the line runs at
+     * circle-centre height, clear above both labels. Physical left
+     * stays left and right stays right in every locale: the UI draws
+     * in absolute canvas coordinates, never mirrored.
+     */
+    fun sideConnector(anchor: Point, side: Point): List<Point> = listOf(
+        circleEdgePoint(anchor, side),
+        circleEdgePoint(side, anchor)
+    )
+
+    /**
+     * Child connector: edge of the parent's circle to edge of the
+     * child's circle, routed around the parent's label pill instead of
+     * behind it. It leaves the circle on its lower flank (50° from
+     * vertical, towards the child's side), runs to a channel just
+     * clear of the label, down to the mid-row bus, across, and into
+     * the top edge of the child's circle. Every segment stays clear
+     * of both label pills and of the horizontal side connector.
+     */
+    fun childConnector(parent: Point, child: Point): List<Point> {
+        val sign = if (child.x >= parent.x) 1f else -1f
+        val angle = Math.toRadians(50.0)
+        val start = Point(
+            parent.x + sign * CIRCLE_RADIUS * sin(angle).toFloat(),
+            parent.y + CIRCLE_RADIUS * cos(angle).toFloat()
+        )
+        val channelX = parent.x + sign * CHANNEL_X
+        // Above the label top (centre + 38), below the circle bottom.
+        val jogY = parent.y + CIRCLE_RADIUS + LABEL_GAP / 2f
+        val busY = maxOf(
+            (parent.y + child.y) / 2f,
+            labelRect(parent).bottom + 6f
+        )
+        val points = listOf(
+            start,
+            Point(channelX, jogY),
+            Point(channelX, busY),
+            Point(child.x, busY),
+            Point(child.x, child.y - CIRCLE_RADIUS)
+        )
+        return points.filterIndexed { index, point ->
+            index == 0 || point != points[index - 1]
+        }
+    }
+
     // ---- Layout ------------------------------------------------------------------
 
     data class Point(val x: Float, val y: Float)
@@ -712,8 +1111,8 @@ object TreeBuilder {
      */
     fun layout(
         tree: Tree,
-        nodeWidth: Float = 150f,
-        rowHeight: Float = 175f,
+        nodeWidth: Float = NODE_BOX_WIDTH,
+        rowHeight: Float = ROW_HEIGHT,
         gap: Float = 26f
     ): Map<String, Point> {
         if (tree.rootId !in tree.nodes) return emptyMap()

@@ -62,6 +62,8 @@ import com.lephono.bisto.ui.screens.CodesScreen
 import com.lephono.bisto.ui.screens.ContactDetailScreen
 import com.lephono.bisto.ui.screens.ContactEditScreen
 import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.NavDestination
+import com.lephono.bisto.core.NavStack
 import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.ui.screens.ContactsScreen
 import com.lephono.bisto.ui.screens.FamilyTreeScreen
@@ -188,27 +190,83 @@ private fun AppRoot(
     val context = LocalContext.current
     val settings = model.settings.collectAsState().value
 
-    var tab by remember { mutableStateOf(Tab.Phone) }
-    var openContact by remember { mutableStateOf<Long?>(null) }
-    var openThread by remember { mutableStateOf<Triple<Long, String, String>?>(null) }
-    // Message to jump to/highlight in the open thread (search hit tap).
-    var openThreadHighlight by remember { mutableStateOf(-1L) }
-    var addingContact by remember { mutableStateOf(false) }
-    var showCodes by remember { mutableStateOf(false) }
-    var showBlocked by remember { mutableStateOf(false) }
-    var showFamilyTree by remember { mutableStateOf(false) }
-    var openNoteId by remember { mutableStateOf<String?>(null) }
-    var phonePrefill by remember { mutableStateOf(dialPrefill) }
-    var phonePrefillTick by remember { mutableStateOf(0) }
-    LaunchedEffect(dialPrefill) {
-        if (dialPrefill != null) {
-            phonePrefill = dialPrefill
-            phonePrefillTick++
-        }
-    }
     // Saveable so a language change (which recreates the activity) lands back
     // on the settings screen instead of dropping to the Phone tab.
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // 1.9.23 item 2: one explicit back stack of whole destinations (see
+    // core/NavStack.kt for the root cause it replaces). Encoded saveable
+    // so recreation restores both the current destination and where Back
+    // goes from it. The vars below are rendering state for the current
+    // destination only; every navigation goes through navigate()/goBack()
+    // which keep stack and vars in step. Nothing else may set them.
+    var navHistoryEncoded by rememberSaveable { mutableStateOf("") }
+    val navStack = remember {
+        val restored = NavDestination.decodeStack(navHistoryEncoded)
+        val stack = NavStack(
+            restored.firstOrNull() ?: NavDestination(Tab.Phone.key)
+        )
+        restored.drop(1).forEach { stack.navigate(it) }
+        if (restored.isEmpty() && showSettings) {
+            // First run after the update, recreated inside Settings by a
+            // language change: Settings sits above the Phone root, as the
+            // old flag-based Back behaved, instead of Back exiting.
+            stack.navigate(
+                NavDestination(Tab.Phone.key)
+                    .withOverlay(NavDestination.OVERLAY_SETTINGS)
+            )
+        }
+        stack
+    }
+    var navTick by remember { mutableStateOf(0) }
+    val initialDest = remember { navStack.current }
+    fun tabForKey(key: String): Tab =
+        Tab.values().firstOrNull { it.key == key } ?: Tab.Phone
+    var tab by remember { mutableStateOf(tabForKey(initialDest.tabKey)) }
+    var openContact by remember {
+        mutableStateOf(
+            initialDest.contactId.takeIf {
+                initialDest.overlay == NavDestination.OVERLAY_CONTACT && it >= 0
+            }
+        )
+    }
+    var openThread by remember {
+        mutableStateOf(
+            if (initialDest.overlay == NavDestination.OVERLAY_THREAD) {
+                Triple(
+                    initialDest.threadId,
+                    initialDest.threadTitle,
+                    initialDest.threadAddress
+                )
+            } else {
+                null
+            }
+        )
+    }
+    // Message to jump to/highlight in the open thread (search hit tap).
+    var openThreadHighlight by remember {
+        mutableStateOf(initialDest.threadHighlight)
+    }
+    var addingContact by remember {
+        mutableStateOf(
+            initialDest.overlay == NavDestination.OVERLAY_ADDING_CONTACT
+        )
+    }
+    var showCodes by remember {
+        mutableStateOf(initialDest.overlay == NavDestination.OVERLAY_CODES)
+    }
+    var showBlocked by remember {
+        mutableStateOf(initialDest.overlay == NavDestination.OVERLAY_BLOCKED)
+    }
+    var showFamilyTree by remember {
+        mutableStateOf(
+            initialDest.overlay == NavDestination.OVERLAY_FAMILY_TREE
+        )
+    }
+    var openNoteId by remember {
+        mutableStateOf(initialDest.openNoteId.ifBlank { null })
+    }
+    var phonePrefill by remember { mutableStateOf(dialPrefill) }
+    var phonePrefillTick by remember { mutableStateOf(0) }
     var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
     // 1.9.17: Settings navigation stack + scroll live here, not in the
     // Settings composable, so entering a sub-screen and coming Back
@@ -225,36 +283,229 @@ private fun AppRoot(
     val settingsManagerScrolls = remember {
         mutableMapOf<String, androidx.compose.foundation.ScrollState>()
     }
-    var contactsGroups by rememberSaveable { mutableStateOf(false) }
-    var messagesGroups by rememberSaveable { mutableStateOf(false) }
+    var contactsGroups by rememberSaveable {
+        mutableStateOf(initialDest.contactsGroups)
+    }
+    var messagesGroups by rememberSaveable {
+        mutableStateOf(initialDest.messagesGroups)
+    }
     var permsTick by remember { mutableStateOf(0) }
 
     // Five-section pager (Batch 1): swipe and bottom bar share [tab] as the
     // single selected-section state. The pager is only composed on the main
     // surface; overlays (settings, detail, thread...) replace it, so a tab
     // change made from an overlay is applied to the pager when it returns.
-    val pagerState = rememberPagerState(initialPage = Tab.Phone.ordinal) {
+    val pagerState = rememberPagerState(
+        initialPage = tabForKey(initialDest.tabKey).ordinal
+    ) {
         Tab.values().size
     }
     val scope = rememberCoroutineScope()
     val overlayOpen = openContact != null || openThread != null || showCodes ||
         showSettings || addingContact || showBlocked || showFamilyTree
-    fun goToTab(target: Tab, animate: Boolean) {
-        tab = target
-        if (animate && !overlayOpen) {
-            scope.launch { pagerState.animateScrollToPage(target.ordinal) }
+
+    // ---- Navigation (1.9.23 item 2) ------------------------------------
+    // Every destination change funnels through navigate()/goBack() so the
+    // back stack always matches what is on screen. Header back buttons
+    // call goBack() too; clearing a flag directly would leave the stack
+    // pointing at a screen that is no longer showing, and the next Back
+    // would resurrect it or appear dead.
+    var expectedPage by remember { mutableStateOf<Int?>(null) }
+    var pagerSyncing by remember { mutableStateOf(false) }
+
+    fun applyDestination(dest: NavDestination) {
+        tab = tabForKey(dest.tabKey)
+        openContact = dest.contactId.takeIf {
+            dest.overlay == NavDestination.OVERLAY_CONTACT && it >= 0
+        }
+        openThread = if (dest.overlay == NavDestination.OVERLAY_THREAD) {
+            Triple(dest.threadId, dest.threadTitle, dest.threadAddress)
+        } else {
+            null
+        }
+        openThreadHighlight = dest.threadHighlight
+        addingContact =
+            dest.overlay == NavDestination.OVERLAY_ADDING_CONTACT
+        showCodes = dest.overlay == NavDestination.OVERLAY_CODES
+        showBlocked = dest.overlay == NavDestination.OVERLAY_BLOCKED
+        showFamilyTree = dest.overlay == NavDestination.OVERLAY_FAMILY_TREE
+        showSettings = dest.overlay == NavDestination.OVERLAY_SETTINGS
+        contactsGroups = dest.contactsGroups
+        messagesGroups = dest.messagesGroups
+        openNoteId = dest.openNoteId.ifBlank { null }
+    }
+
+    fun syncNavHistory() {
+        navHistoryEncoded = NavDestination.encodeStack(navStack.entries)
+        navTick++
+    }
+
+    /**
+     * Bring the pager to [target] after a programmatic tab change. The
+     * expected page is remembered so the settled-page effect below can
+     * tell this scroll apart from a user swipe: the old code keyed on
+     * currentPage, so an animated jump wrote every intermediate page
+     * into [tab] (header flicker, refreshes, and a wrong selected tab
+     * if the user grabbed the pager mid-animation).
+     */
+    fun syncPager(target: Tab, animate: Boolean) {
+        if (pagerState.currentPage == target.ordinal &&
+            pagerState.settledPage == target.ordinal
+        ) {
+            expectedPage = null
+            return
+        }
+        expectedPage = target.ordinal
+        scope.launch {
+            pagerSyncing = true
+            try {
+                if (animate) {
+                    pagerState.animateScrollToPage(target.ordinal)
+                } else {
+                    pagerState.scrollToPage(target.ordinal)
+                }
+            } finally {
+                pagerSyncing = false
+                if (pagerState.settledPage == target.ordinal) {
+                    expectedPage = null
+                }
+            }
         }
     }
-    // User swipe settles on a page -> that becomes the selected section.
-    LaunchedEffect(pagerState.currentPage) {
-        val pageTab = Tab.values()[pagerState.currentPage]
-        if (!overlayOpen && pageTab != tab) tab = pageTab
+
+    fun navigate(dest: NavDestination, animateTab: Boolean = false) {
+        val wasOverlay = navStack.current.overlay != NavDestination.OVERLAY_NONE
+        if (!navStack.navigate(dest)) return
+        applyDestination(dest)
+        syncNavHistory()
+        // From an overlay the pager is not composed yet; the overlay
+        // effect below lands it on the tab when it returns.
+        if (!wasOverlay && dest.overlay == NavDestination.OVERLAY_NONE) {
+            syncPager(tabForKey(dest.tabKey), animateTab)
+        }
     }
-    // Returning from an overlay (or a widget/bubble jump) lands the pager on
-    // the selected section without animation.
+
+    /** Plain tab destination keeping tab-level state (groups views). */
+    fun tabDestination(target: Tab): NavDestination =
+        navStack.current.plain().copy(tabKey = target.key, openNoteId = "")
+
+    fun goToTab(target: Tab, animate: Boolean) {
+        navigate(tabDestination(target), animateTab = animate)
+    }
+
+    /** Overlay destination over the current tab. */
+    fun overlayDestination(overlay: String): NavDestination =
+        navStack.current.withOverlay(overlay)
+
+    fun openContactDestination(id: Long) {
+        navigate(
+            overlayDestination(NavDestination.OVERLAY_CONTACT)
+                .copy(contactId = id)
+        )
+    }
+
+    fun openThreadDestination(
+        id: Long,
+        title: String,
+        address: String,
+        highlight: Long = -1L
+    ) {
+        navigate(
+            overlayDestination(NavDestination.OVERLAY_THREAD).copy(
+                threadId = id,
+                threadTitle = title,
+                threadAddress = address,
+                threadHighlight = highlight
+            )
+        )
+    }
+
+    /**
+     * Back to the actual previous destination. False at the root, where
+     * the system Back may exit. When an overlay is somehow current at
+     * the root (restored state), closing it to its tab is the only
+     * sensible step and never a jump to a default tab.
+     */
+    fun goBack(): Boolean {
+        val wasOverlay =
+            navStack.current.overlay != NavDestination.OVERLAY_NONE
+        val previous = navStack.back()
+        if (previous == null) {
+            val current = navStack.current
+            if (current.overlay != NavDestination.OVERLAY_NONE) {
+                navigate(current.plain())
+                return true
+            }
+            return false
+        }
+        applyDestination(previous)
+        syncNavHistory()
+        if (!wasOverlay &&
+            previous.overlay == NavDestination.OVERLAY_NONE
+        ) {
+            syncPager(tabForKey(previous.tabKey), animate = false)
+        }
+        return true
+    }
+
+    // A restored stack is the truth for whether Settings is showing.
+    LaunchedEffect(Unit) {
+        val settingsShowing =
+            navStack.current.overlay == NavDestination.OVERLAY_SETTINGS
+        if (showSettings != settingsShowing) showSettings = settingsShowing
+    }
+
+    // User swipe settles on a page -> that is a navigation to that tab,
+    // recorded like any other, so Back returns to the tab swiped from.
+    // Programmatic scrolls are recognised by expectedPage and ignored;
+    // if the user interrupts one and settles elsewhere, that settled
+    // page wins once the programmatic scroll is no longer running.
+    LaunchedEffect(pagerState.settledPage) {
+        val settled = pagerState.settledPage
+        if (overlayOpen) return@LaunchedEffect
+        if (expectedPage != null) {
+            if (settled == expectedPage) {
+                expectedPage = null
+            } else if (!pagerSyncing) {
+                expectedPage = null
+                val pageTab = Tab.values()[settled]
+                if (pageTab != tab) navigate(tabDestination(pageTab))
+            }
+            return@LaunchedEffect
+        }
+        val pageTab = Tab.values()[settled]
+        if (pageTab != tab) navigate(tabDestination(pageTab))
+    }
+    // Returning from an overlay lands the pager on the selected section
+    // without animation. expectedPage is set first so the settled-page
+    // effect cannot mistake the pager's old page for a user swipe back
+    // to it (that was a Back loop: overlay -> tab -> old tab).
     LaunchedEffect(overlayOpen) {
         if (!overlayOpen && pagerState.currentPage != tab.ordinal) {
-            pagerState.scrollToPage(tab.ordinal)
+            expectedPage = tab.ordinal
+            pagerSyncing = true
+            try {
+                pagerState.scrollToPage(tab.ordinal)
+            } finally {
+                pagerSyncing = false
+                if (pagerState.settledPage == tab.ordinal) {
+                    expectedPage = null
+                }
+            }
+        }
+    }
+
+    // A tel: intent (cold start or onNewIntent) lands on the Phone tab
+    // with the number filled in. Cold start is already there, so this
+    // only navigates when the user was somewhere else — and Back then
+    // returns to that place instead of the intent stranding them.
+    LaunchedEffect(dialPrefill) {
+        if (dialPrefill != null) {
+            phonePrefill = dialPrefill
+            phonePrefillTick++
+            if (navStack.current != tabDestination(Tab.Phone)) {
+                goToTab(Tab.Phone, animate = false)
+            }
         }
     }
 
@@ -304,14 +555,20 @@ private fun AppRoot(
     // conversation, then clear the request so recomposition cannot replay it.
     LaunchedEffect(navRequest) {
         val request = navRequest ?: return@LaunchedEffect
-        Tab.values().firstOrNull { it.key == request.tabKey }?.let { goToTab(it, animate = true) }
-        if (request.thread != null) {
-            tab = Tab.Messages
-            openThread = request.thread
-            openContact = null
-            showCodes = false
-            showSettings = false
-            showBlocked = false
+        val thread = request.thread
+        if (thread != null) {
+            navigate(
+                tabDestination(Tab.Messages)
+                    .withOverlay(NavDestination.OVERLAY_THREAD)
+                    .copy(
+                        threadId = thread.first,
+                        threadTitle = thread.second,
+                        threadAddress = thread.third
+                    )
+            )
+        } else {
+            Tab.values().firstOrNull { it.key == request.tabKey }
+                ?.let { goToTab(it, animate = true) }
         }
         onNavConsumed()
     }
@@ -418,34 +675,14 @@ private fun AppRoot(
         }
     }
 
-    BackHandler(
-        enabled = openContact != null || openThread != null || showCodes || showSettings ||
-            addingContact || showBlocked || showFamilyTree
-    ) {
-        when {
-            showFamilyTree -> showFamilyTree = false
-            showBlocked -> showBlocked = false
-            addingContact -> addingContact = false
-            openContact != null -> openContact = null
-            openThread != null -> openThread = null
-            showCodes -> showCodes = false
-            // Back inside Settings walks its stack first; only the main
-            // Settings list closes Settings. Never exits the app.
-            showSettings -> {
-                val (stack, result) = com.lephono.bisto.core.SettingsNav.back(
-                    com.lephono.bisto.core.SettingsNav.Stack(
-                        settingsCategory, settingsManager
-                    )
-                )
-                settingsCategory = stack.category
-                settingsManager = stack.manager
-                if (result ==
-                    com.lephono.bisto.core.SettingsNav.BackResult.CLOSE_SETTINGS
-                ) {
-                    showSettings = false
-                }
-            }
-        }
+    // System Back pops the destination stack. Screens with their own
+    // internal stack register their BackHandler later (Settings
+    // manager/category, contact edit/dirty, call details, dialogs), so
+    // theirs runs first and this one only sees Back at their root —
+    // where it returns to the actual previous destination. At the root
+    // destination the handler is disabled and Back exits, as it should.
+    BackHandler(enabled = navTick >= 0 && navStack.canGoBack) {
+        goBack()
     }
 
     androidx.compose.runtime.CompositionLocalProvider(
@@ -504,14 +741,10 @@ private fun AppRoot(
                     NavigationBarItem(
                         selected = tabSelected,
                         onClick = {
-                            val animate = !overlayOpen
-                            openContact = null
-                            openThread = null
-                            showCodes = false
-                            showSettings = false
-                            showBlocked = false
-                            showFamilyTree = false
-                            goToTab(t, animate)
+                            // One destination change, overlay included:
+                            // Back from the tapped tab returns to where
+                            // the user actually was, overlay and all.
+                            goToTab(t, animate = !overlayOpen)
                         },
                         icon = {
                             // CallLog.Calls.MISSED_TYPE is 3 and isNew marks what the owner
@@ -538,12 +771,12 @@ private fun AppRoot(
         Box(Modifier.fillMaxSize().padding(padding)) {
             val contact = openContact?.let { id -> model.contacts.collectAsState().value.firstOrNull { it.id == id } }
             when {
-                addingContact -> ContactEditScreen(model = model, onDone = { addingContact = false })
+                addingContact -> ContactEditScreen(model = model, onDone = { goBack() })
 
                 contact != null -> ContactDetailScreen(
                     model = model,
                     contact = contact,
-                    onBack = { openContact = null },
+                    onBack = { goBack() },
                     onCall = { call(it, contactSubId = model.styleFor(contact.lookupKey).lineSubId) }
                 )
 
@@ -552,17 +785,16 @@ private fun AppRoot(
                     threadId = openThread!!.first,
                     title = openThread!!.second,
                     address = openThread!!.third,
-                    onBack = { openThread = null },
+                    onBack = { goBack() },
                     highlightMessageId = openThreadHighlight
                 )
 
                 showFamilyTree -> FamilyTreeScreen(
                     model = model,
-                    onBack = { showFamilyTree = false },
-                    onOpenContact = { id ->
-                        showFamilyTree = false
-                        openContact = id
-                    },
+                    onBack = { goBack() },
+                    // Pushed over the tree, so Back from the contact
+                    // returns to the tree (the old flags dropped it).
+                    onOpenContact = { id -> openContactDestination(id) },
                     onCall = { number -> call(number) },
                     onMessage = { name, number ->
                         val tail = com.lephono.bisto.core.Phones.tail(
@@ -573,14 +805,13 @@ private fun AppRoot(
                                 com.lephono.bisto.core.Phones.normalize(it.address)
                             ) == tail && tail.length >= 7
                         }
-                        showFamilyTree = false
-                        openThread = Triple(
+                        openThreadDestination(
                             existing?.threadId ?: -1L, name, number
                         )
                     }
                 )
 
-                showBlocked -> BlockedScreen(model = model, onBack = { showBlocked = false })
+                showBlocked -> BlockedScreen(model = model, onBack = { goBack() })
 
                 showCodes -> if (com.lephono.bisto.data.AppLock.shouldLock(
                         settings, com.lephono.bisto.data.AppLockGate.VAULT
@@ -594,7 +825,7 @@ private fun AppRoot(
                         title = stringResource(R.string.tab_settings),
                         onUnlocked = { vaultTick++ }
                     )
-                } else CodesScreen(model = model, onBack = { showCodes = false })
+                } else CodesScreen(model = model, onBack = { goBack() })
 
                 showSettings -> Box(
                     Modifier.fillMaxSize().settingsEdgeSwipe(
@@ -609,7 +840,6 @@ private fun AppRoot(
                                     val next = Tab.values()
                                         .getOrNull(tab.ordinal + delta)
                                     if (next != null) {
-                                        showSettings = false
                                         goToTab(next, animate = false)
                                     }
                                 }
@@ -632,7 +862,13 @@ private fun AppRoot(
                         if (intent != null) roleLauncher.launch(intent)
                         else Role.openDefaultApps(context)
                     },
-                    onOpenBlocked = { showBlocked = true },
+                    onOpenBlocked = {
+                        navigate(
+                            overlayDestination(
+                                NavDestination.OVERLAY_BLOCKED
+                            )
+                        )
+                    },
                     category = settingsCategory,
                     manager = settingsManager,
                     onCategoryChange = { settingsCategory = it },
@@ -641,11 +877,22 @@ private fun AppRoot(
                     categoryScrolls = settingsCategoryScrolls,
                     managerScrolls = settingsManagerScrolls,
                     onBack = {
-                        // Header back mirrors system Back: walk the stack.
-                        when {
-                            settingsManager != null -> settingsManager = null
-                            settingsCategory != null -> settingsCategory = null
-                            else -> showSettings = false
+                        // Header back mirrors system Back: walk the
+                        // Settings stack first, then the destination
+                        // stack to wherever Settings was opened from.
+                        val (stack, result) =
+                            com.lephono.bisto.core.SettingsNav.back(
+                                com.lephono.bisto.core.SettingsNav.Stack(
+                                    settingsCategory, settingsManager
+                                )
+                            )
+                        settingsCategory = stack.category
+                        settingsManager = stack.manager
+                        if (result ==
+                            com.lephono.bisto.core.SettingsNav
+                                .BackResult.CLOSE_SETTINGS
+                        ) {
+                            goBack()
                         }
                     }
                 ) }
@@ -662,7 +909,13 @@ private fun AppRoot(
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { showFamilyTree = true }) {
+                        IconButton(onClick = {
+                            navigate(
+                                overlayDestination(
+                                    NavDestination.OVERLAY_FAMILY_TREE
+                                )
+                            )
+                        }) {
                             Icon(
                                 lephonoActionIcon("person_hair"),
                                 contentDescription = stringResource(
@@ -680,7 +933,11 @@ private fun AppRoot(
                                 com.lephono.bisto.core.SettingsNav
                                     .initialCategory(settingsSection)
                             settingsManager = null
-                            showSettings = true
+                            navigate(
+                                overlayDestination(
+                                    NavDestination.OVERLAY_SETTINGS
+                                )
+                            )
                         }) {
                             Icon(
                                 lephonoActionIcon("settings"),
@@ -692,7 +949,11 @@ private fun AppRoot(
                     HorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
-                        beyondViewportPageCount = 1
+                        // No pre-composed neighbours: an adjacent page's
+                        // BackHandler (call details, Recent selection)
+                        // would otherwise steal Back from the visible
+                        // tab and act on a screen nobody can see.
+                        beyondViewportPageCount = 0
                     ) { page ->
                         val pageTab = Tab.values()[page]
                         val lockGate = when (pageTab) {
@@ -720,7 +981,13 @@ private fun AppRoot(
                                 PhoneScreen(
                                 model = model,
                                 useArabicDigits = settings.arabicDigits,
-                                onOpenCodes = { showCodes = true },
+                                onOpenCodes = {
+                                    navigate(
+                                        overlayDestination(
+                                            NavDestination.OVERLAY_CODES
+                                        )
+                                    )
+                                },
                                 onCallNumber = { call(it) },
                                 initialNumber = phonePrefill ?: "",
                                 onCallNumberOnLine = { n, sub -> call(n, sub) },
@@ -744,9 +1011,26 @@ private fun AppRoot(
                                     showGroups = settings.showGroups,
                                     favouritesFirst = settings.favouritesFirst,
                                     groupsTab = contactsGroups,
-                                    onGroupsTab = { contactsGroups = it },
-                                    onOpenContact = { openContact = it },
-                                    onAddContact = { addingContact = true },
+                                    onGroupsTab = { groups ->
+                                        if (groups != contactsGroups) {
+                                            navigate(
+                                                navStack.current.copy(
+                                                    contactsGroups = groups
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onOpenContact = {
+                                        openContactDestination(it)
+                                    },
+                                    onAddContact = {
+                                        navigate(
+                                            overlayDestination(
+                                                NavDestination
+                                                    .OVERLAY_ADDING_CONTACT
+                                            )
+                                        )
+                                    },
                                     onCallNumber = { call(it) }
                                 )
                             } else {
@@ -766,10 +1050,19 @@ private fun AppRoot(
                                 MessagesScreen(
                                     model = model,
                                     groupsTab = messagesGroups,
-                                    onGroupsTab = { messagesGroups = it },
+                                    onGroupsTab = { groups ->
+                                        if (groups != messagesGroups) {
+                                            navigate(
+                                                navStack.current.copy(
+                                                    messagesGroups = groups
+                                                )
+                                            )
+                                        }
+                                    },
                                     onOpenThread = { id, title, address, highlight ->
-                                        openThreadHighlight = highlight
-                                        openThread = Triple(id, title, address)
+                                        openThreadDestination(
+                                            id, title, address, highlight
+                                        )
                                     }
                                 )
                             } else {
@@ -788,28 +1081,63 @@ private fun AppRoot(
                             Tab.Recent -> if (callsGranted) {
                                 RecentScreen(
                                     model = model,
-                                    onOpenCodes = { showCodes = true },
+                                    onOpenCodes = {
+                                        navigate(
+                                            overlayDestination(
+                                                NavDestination.OVERLAY_CODES
+                                            )
+                                        )
+                                    },
                                     onCall = { call(it) },
-                                    onOpenBlocked = { showBlocked = true },
-                                    onOpenContact = { openContact = it },
+                                    onOpenBlocked = {
+                                        navigate(
+                                            overlayDestination(
+                                                NavDestination.OVERLAY_BLOCKED
+                                            )
+                                        )
+                                    },
+                                    onOpenContact = {
+                                        openContactDestination(it)
+                                    },
                                     onOpenThread = { id, title, address ->
-                                        openThread = Triple(id, title, address)
+                                        openThreadDestination(
+                                            id, title, address
+                                        )
                                     },
                                     onOpenNote = { noteId ->
-                                        openNoteId = noteId
-                                        goToTab(Tab.Notes, animate = true)
+                                        navigate(
+                                            tabDestination(Tab.Notes)
+                                                .copy(openNoteId = noteId),
+                                            animateTab = true
+                                        )
                                     },
                                     onOpenMessagesGroups = {
-                                        messagesGroups = true
-                                        goToTab(Tab.Messages, animate = true)
+                                        navigate(
+                                            tabDestination(Tab.Messages)
+                                                .copy(messagesGroups = true),
+                                            animateTab = true
+                                        )
                                     },
-                                    onOpenFamilyTree = { showFamilyTree = true },
+                                    onOpenFamilyTree = {
+                                        navigate(
+                                            overlayDestination(
+                                                NavDestination
+                                                    .OVERLAY_FAMILY_TREE
+                                            )
+                                        )
+                                    },
                                     onOpenPhoneInput = { text ->
                                         phonePrefill = text
                                         phonePrefillTick++
                                         goToTab(Tab.Phone, animate = true)
                                     },
-                                    onOpenSettings = { showSettings = true }
+                                    onOpenSettings = {
+                                        navigate(
+                                            overlayDestination(
+                                                NavDestination.OVERLAY_SETTINGS
+                                            )
+                                        )
+                                    }
                                 )
                             } else {
                                 PermissionCard(
@@ -830,7 +1158,14 @@ private fun AppRoot(
                             Tab.Notes -> NotesScreen(
                                 model = model,
                                 openNoteId = openNoteId,
-                                onOpenNoteConsumed = { openNoteId = null }
+                                onOpenNoteConsumed = {
+                                        openNoteId = null
+                                        navStack.replaceCurrent(
+                                            navStack.current
+                                                .copy(openNoteId = "")
+                                        )
+                                        syncNavHistory()
+                                    }
                             )
                         }
                     }

@@ -148,10 +148,17 @@ object ContactCsvTransfer {
             return changed
         }
 
-        fun applyTags(key: String, names: List<String>): Boolean {
+        fun applyTags(
+            key: String,
+            names: List<String>,
+            phones: List<String> = emptyList(),
+            emails: List<String> = emptyList()
+        ): Boolean {
             if (names.isEmpty()) return false
             val existingIds = ContactTags.idsFor(context, key)
+            val priorFields = ContactTags.fieldTagsFor(context, key)
             val ids = existingIds.toMutableSet()
+            val resolved = ArrayList<ContactTags.Tag>()
             for (name in names) {
                 val tag = ContactTags.all(context).firstOrNull {
                     it.name.equals(name, ignoreCase = true) &&
@@ -159,10 +166,40 @@ object ContactCsvTransfer {
                 } ?: ContactTags.all(context).firstOrNull {
                     it.name.equals(name, ignoreCase = true)
                 } ?: ContactTags.create(context, name)
-                if (tag != null) ids.add(tag.id)
+                if (tag != null) {
+                    ids.add(tag.id)
+                    resolved.add(tag)
+                }
             }
-            if (ids == existingIds) return false
+            // CSV carries tag names only (no category, no field pin):
+            // pin each to the first phone, else first email, so the
+            // per-field model holds instead of a bare assignment.
+            val pinKind = when {
+                phones.isNotEmpty() -> TagDefs.PHONE
+                emails.isNotEmpty() -> TagDefs.EMAIL
+                else -> null
+            }
+            val pinValue = phones.firstOrNull() ?: emails.firstOrNull()
+            val newFields = if (pinKind != null && pinValue != null) {
+                resolved.map {
+                    ContactTags.FieldTag(it.id, pinKind, pinValue)
+                }
+            } else {
+                emptyList()
+            }
+            val fieldsChanged = newFields.any { field ->
+                priorFields.none {
+                    TagDefs.attachmentKey(it.tagId, it.kind, it.value) ==
+                        TagDefs.attachmentKey(
+                            field.tagId, field.kind, field.value
+                        )
+                }
+            }
+            if (ids == existingIds && !fieldsChanged) return false
             ContactTags.setFor(context, key, ids)
+            ContactTags.setFieldTags(
+                context, key, priorFields + newFields
+            )
             return true
         }
 
@@ -220,7 +257,7 @@ object ContactCsvTransfer {
             )
             applyCustomFields(key, row.customFields, row.displayName)
             applyGroups(key, created.rawContactId, row.groups)
-            applyTags(key, row.tags)
+            applyTags(key, row.tags, row.phones, row.emails)
             return Target(key, created.contactId, row)
         }
 
@@ -347,7 +384,10 @@ object ContactCsvTransfer {
                 )
             }
             if (ContactCsv.Field.TAGS in fields &&
-                applyTags(key, row.tags)
+                applyTags(
+                    key, row.tags,
+                    updated.phones, updated.emails
+                )
             ) {
                 changed = true
                 updated = updated.copy(

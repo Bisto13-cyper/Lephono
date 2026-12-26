@@ -24,7 +24,15 @@ import com.lephono.bisto.core.SmartKind
 import com.lephono.bisto.core.SimIdentitiesCodec
 import com.lephono.bisto.core.SimIdentity
 import com.lephono.bisto.core.SimManualNumber
+import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.FamilyTree
+import com.lephono.bisto.core.NotificationMode
+import com.lephono.bisto.core.UssdHistoryEntry
 import com.lephono.bisto.platform.Lines
+import com.lephono.bisto.platform.ScreeningAction
+import com.lephono.bisto.platform.ScreeningConfig
+import com.lephono.bisto.platform.ScreeningLogEntry
+import com.lephono.bisto.platform.ScreeningPrefs
 import com.lephono.bisto.core.ThemeEngine
 import com.lephono.bisto.core.TreeBuilder
 import org.json.JSONArray
@@ -54,11 +62,39 @@ import java.util.Locale
  * tree and the Relationship Manager definitions, as its own selective
  * section) and message drafts (per-conversation composer drafts,
  * carried with the messages section).
- * v1/v2/v3/v4 files still restore; absent sections simply stay untouched.
+ * v6 (1.9.22-debug): + appData section closing every undisclosed
+ * wipe-vs-backup gap found in the store audit — saved themes,
+ * call-screening config + log, call-screen config, hidden contact
+ * groups, per-contact meta (custom fields/relations/reminders/
+ * hidden/ringtone/local birthday) + contacts sort mode, activity
+ * log, USSD history, call-back reminders, legacy Family Tree state,
+ * hidden-photo tombstones, and the loose main-prefs choices
+ * (incoming style, notification mode, dialpad SIM, scheduled-backup
+ * on/off + interval, Android-Bubbles opt-in). Settings also now
+ * carries the post-call/reconnect fields it previously dropped.
+ * Item 6 (1.9.23) rich reminders ride the same v6 sections, no
+ * version bump: linked contacts, actions and the temporary-note text
+ * are extra keys on each appData contactMeta reminder, and the temp
+ * note itself is a Notes-section note (source "reminder", with its
+ * reminderKey). Either section alone can rebuild the other side on
+ * restore (see ContactReminders.reconcileTempNotes).
+ * v1-v5 files still restore; absent sections simply stay untouched.
+ * 1.9.23 item 8 (no version bump, optional fields only): contacts also
+ * carry lookupKey + emails when known, so a selective import can map
+ * group membership and per-field tag attachments (both keyed by
+ * lookup key) onto the contact it creates or matches. Older files
+ * without them still import; their associations map only where a
+ * bare-number member, a field-tag value or a duplicate match makes
+ * the target unambiguous, and the rest is reported, not guessed.
  *
  * Deliberately never included: the codes vault (its key lives in the
  * Keystore and cannot leave the device), the app-lock PIN hash, call
- * history, contact photos, and the scheduled-backup folder URI.
+ * history, contact photos and every other image file (call-screen
+ * backgrounds, group/message-group pictures, photo overrides),
+ * call recordings, the scheduled-backup folder URI, the Drive
+ * account, and transient state (pending outgoing-message status,
+ * pending call artifacts, last post-call card, crash log, backup
+ * last-run results).
  *
  * Google Drive (Batch D): real Drive backup/restore lives in
  * [DriveBackup] (Drive REST v3, drive.file scope, system account
@@ -69,14 +105,18 @@ import java.util.Locale
 object Backup {
 
     /** Newest backup format this build can restore (v5, Batch B). */
-    const val FORMAT_VERSION = 5
+    const val FORMAT_VERSION = 6
 
     const val HEADER =
-        "Lephono backup v5. May contain: settings, per-contact colours and ring modes, " +
-            "groups and their members, contacts, messages and message drafts, " +
-            "message/conversation meta and message groups, blocklist, tags, notes, " +
-            "call notes and callmarks, SIM identities, trees. " +
-            "Does not contain: call history, contact photos, the codes vault, or the app-lock PIN."
+        "Lephono backup v6. May contain: settings (incl. post-call/reconnect), " +
+            "per-contact colours and ring modes, groups and their members, contacts, " +
+            "messages and message drafts, message/conversation meta and message groups, " +
+            "blocklist, tags, notes, call notes and callmarks, SIM identities, trees, " +
+            "saved themes, call-screening and call-screen settings, hidden groups, " +
+            "per-contact extras, activity/USSD history and call-back reminders. " +
+            "Does not contain: call history, contact photos or any other image files " +
+            "(call backgrounds, group pictures, photo overrides), call recordings, " +
+            "the codes vault, the app-lock PIN, the backup folder, or the Drive account."
 
     const val SECTION_CONTACTS = "contacts"
     const val SECTION_MESSAGES = "messages"
@@ -86,15 +126,20 @@ object Backup {
     const val SECTION_NOTES = "notes"
     const val SECTION_SIMS = "sims"
     const val SECTION_TREES = "trees"
+    const val SECTION_APP_DATA = "appData"
     val ALL_SECTIONS = setOf(
         SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST,
-        SECTION_TAGS, SECTION_NOTES, SECTION_SIMS, SECTION_TREES
+        SECTION_TAGS, SECTION_NOTES, SECTION_SIMS, SECTION_TREES,
+        SECTION_APP_DATA
     )
 
     data class BackupContact(
         val name: String,
         val numbers: List<String>,
-        val starred: Boolean = false
+        val starred: Boolean = false,
+        /** Lookup key on the exporting device (1.9.23, optional). */
+        val lookupKey: String = "",
+        val emails: List<String> = emptyList()
     )
 
     data class BackupMessage(
@@ -164,7 +209,10 @@ object Backup {
                 mutedThreadIds.isEmpty() && savedTexts.isEmpty() &&
                 simMap.isEmpty() && notificationPrivacy.isEmpty() &&
                 notificationSound == null && deliveryReports == null &&
-                smartRecognition == null && textSizePercent == 0
+                smartRecognition == null && textSizePercent == 0 &&
+                smartDisabledKinds.isEmpty() && saveDrafts == null &&
+                partialSelection == null && copyIncludesSender == null &&
+                incomingBubbleColor == 0
         val count: Int
             get() = starredKeys.size + pinnedKeys.size + mutedThreadIds.size +
                 savedTexts.size + simMap.size
@@ -181,6 +229,52 @@ object Backup {
                 defaultBubbleColor == 0
     }
 
+    /** Loose main-prefs / conversation choices (v6, appData section). */
+    data class BackupExtraPrefs(
+        val incomingStyle: String = "",
+        val notificationMode: String = "",
+        /** -1 = Auto/none chosen. */
+        val dialpadSimSubId: Int = -1,
+        val scheduledBackupEnabled: Boolean = false,
+        val scheduledBackupIntervalDays: Int = 7,
+        val androidBubbles: Boolean = true
+    )
+
+    /**
+     * v6 appData section. A null field means the file does not carry
+     * that store (older file / partial export): restore leaves it
+     * untouched. A present-but-empty/default value is a real value
+     * from the exporting device and is applied.
+     */
+    data class BackupAppData(
+        val savedThemes: List<SavedThemes.SavedTheme>? = null,
+        val screening: ScreeningConfig? = null,
+        val screeningLog: List<ScreeningLogEntry>? = null,
+        /** Call-screen look; background image files are not included. */
+        val callScreen: CallScreenPrefs.Config? = null,
+        val hiddenGroups: Set<String>? = null,
+        val contactMeta: Map<String, ContactMeta.Meta>? = null,
+        val contactsSortMode: String? = null,
+        val activityLog: List<ActivityLog.Entry>? = null,
+        val ussdHistory: List<UssdHistoryEntry>? = null,
+        val callReminders: List<RecentActivityLog.ReminderEntry>? = null,
+        val legacyFamilyTree: FamilyTree.State? = null,
+        /** Lookup keys whose provider photo is hidden locally. */
+        val hiddenPhotoKeys: Set<String>? = null,
+        val extraPrefs: BackupExtraPrefs? = null
+    ) {
+        /** Rough item count for the selective-restore checkbox. */
+        val count: Int
+            get() = (savedThemes?.size ?: 0) + (screeningLog?.size ?: 0) +
+                (hiddenGroups?.size ?: 0) + (contactMeta?.size ?: 0) +
+                (activityLog?.size ?: 0) + (ussdHistory?.size ?: 0) +
+                (callReminders?.size ?: 0) + (hiddenPhotoKeys?.size ?: 0) +
+                (legacyFamilyTree?.members?.size ?: 0) +
+                (if (screening != null) 1 else 0) +
+                (if (callScreen != null) 1 else 0) +
+                (if (extraPrefs != null) 1 else 0)
+    }
+
     /** Which sections a restore applies (Backup Manager checkboxes). */
     data class RestoreSelection(
         val contacts: Boolean = true,
@@ -190,7 +284,8 @@ object Backup {
         val tags: Boolean = true,
         val notes: Boolean = true,
         val sims: Boolean = true,
-        val trees: Boolean = true
+        val trees: Boolean = true,
+        val appData: Boolean = true
     ) {
         fun includes(section: String): Boolean = when (section) {
             SECTION_CONTACTS -> contacts
@@ -201,6 +296,7 @@ object Backup {
             SECTION_NOTES -> notes
             SECTION_SIMS -> sims
             SECTION_TREES -> trees
+            SECTION_APP_DATA -> appData
             else -> false
         }
     }
@@ -222,6 +318,8 @@ object Backup {
         val trees: TreeBuilder.Workspace? = null,
         /** Message drafts by storage key (v5, with the messages section). */
         val messageDrafts: Map<String, String> = emptyMap(),
+        /** v6 appData section; null when the file has none (v1-v5). */
+        val appData: BackupAppData? = null,
         /** Sections actually present in the file (v1 files: settings only). */
         val sectionsPresent: Set<String> = emptySet(),
         /** Backup format version from the file, 0 when absent/unknown. */
@@ -236,7 +334,7 @@ object Backup {
                 messageMeta.isEmpty && conversationMeta.isEmpty &&
                 messageGroups.isEmpty() &&
                 (trees == null || trees.trees.isEmpty()) &&
-                messageDrafts.isEmpty()
+                messageDrafts.isEmpty() && appData == null
     }
 
     data class Applied(
@@ -252,13 +350,14 @@ object Backup {
         val messageMetaApplied: Int = 0,
         val treesApplied: Int = 0,
         val draftsApplied: Int = 0,
+        val appDataApplied: Int = 0,
         /** Restored identities no inserted SIM matched (kept, unmatched). */
         val simsUnmatched: List<String> = emptyList()
     ) {
         val anyApplied: Boolean
             get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
                 blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0 ||
-                treesApplied > 0 || draftsApplied > 0
+                treesApplied > 0 || draftsApplied > 0 || appDataApplied > 0
     }
 
     /** Why a candidate backup file can or cannot be restored. */
@@ -326,11 +425,12 @@ object Backup {
         conversationMeta: BackupConversationMeta = BackupConversationMeta(),
         messageGroups: List<MessageGroup> = emptyList(),
         trees: TreeBuilder.Workspace? = null,
-        messageDrafts: Map<String, String> = emptyMap()
+        messageDrafts: Map<String, String> = emptyMap(),
+        appData: BackupAppData? = null
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
-        root.put("version", 5)
+        root.put("version", FORMAT_VERSION)
         root.put("note", HEADER)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("sections", JSONArray(sections.sorted()))
@@ -374,6 +474,12 @@ object Backup {
                         put("name", c.name)
                         put("numbers", JSONArray(c.numbers))
                         put("starred", c.starred)
+                        if (c.lookupKey.isNotBlank()) {
+                            put("lookupKey", c.lookupKey)
+                        }
+                        if (c.emails.isNotEmpty()) {
+                            put("emails", JSONArray(c.emails))
+                        }
                     }
                 )
             }
@@ -426,6 +532,9 @@ object Backup {
         if (SECTION_SIMS in sections) root.put("sims", simsToJson(sims))
         if (SECTION_TREES in sections && trees != null) {
             root.put("trees", TreeStore.toJson(trees))
+        }
+        if (SECTION_APP_DATA in sections && appData != null) {
+            root.put("appData", appDataToJson(appData))
         }
         return root.toString(2)
     }
@@ -590,7 +699,352 @@ object Backup {
         s.put("appLockMessages", settings.appLockMessages)
         s.put("appLockVault", settings.appLockVault)
         s.put("hideContacts", settings.hideContacts)
+        // v6: post-call bar + fast reconnect (dropped before 1.9.22).
+        s.put("postCallBar", settings.postCallBar)
+        s.put("postCallDismissSec", settings.postCallDismissSec)
+        s.put("postCallSkipShort", settings.postCallSkipShort)
+        s.put("postCallSkipBlocked", settings.postCallSkipBlocked)
+        s.put("reconnectPrompt", settings.reconnectPrompt)
+        s.put("reconnectCountdownSec", settings.reconnectCountdownSec)
+        s.put("showSpeedDialStrip", settings.showSpeedDialStrip)
+        s.put("showDialpadEditToolbar", settings.showDialpadEditToolbar)
         return s
+    }
+
+    // ---- v6 appData codec ---------------------------------------------------
+
+    private fun appDataToJson(data: BackupAppData): JSONObject {
+        val o = JSONObject()
+        data.savedThemes?.let {
+            o.put("savedThemes", JSONArray(SavedThemes.encode(it)))
+        }
+        data.screening?.let { c ->
+            o.put("screening", JSONObject()
+                .put("enabled", c.enabled)
+                .put("blocklistAction", c.blocklistAction.name)
+                .put("privateAction", c.privateAction.name)
+                .put("unknownAction", c.unknownAction.name)
+                .put("spamAction", c.spamAction.name)
+                .put("spamPrefixes", JSONArray(c.spamPrefixes.sorted()))
+                .put("internationalAction", c.internationalAction.name)
+                .put("homeCountryCode", c.homeCountryCode)
+                .put("allowContacts", c.allowContacts)
+                .put("repeatAllowMinutes", c.repeatAllowMinutes))
+        }
+        data.screeningLog?.let { log ->
+            val arr = JSONArray()
+            log.forEach { e ->
+                arr.put(JSONObject()
+                    .put("t", e.timeMillis).put("n", e.number)
+                    .put("nn", e.normalized).put("a", e.action.name)
+                    .put("r", e.reason))
+            }
+            o.put("screeningLog", arr)
+        }
+        data.callScreen?.let { c ->
+            // Look only: background image files stay on the device.
+            o.put("callScreen", JSONObject()
+                .put("dim", c.dim.toDouble())
+                .put("blurDp", c.blurRadiusDp.toDouble())
+                .put("endStyle", c.endStyle.name)
+                .put("endColorHex", c.endColorHex)
+                .put("endSizeDp", c.endSizeDp)
+                .put("endShowLabel", c.endShowLabel)
+                .put("endIcon", c.endIcon.name)
+                .put("showRecord", c.showRecord)
+                .put("showBluetooth", c.showBluetooth)
+                .put("showMore", c.showMore))
+        }
+        data.hiddenGroups?.let {
+            o.put("hiddenGroups", JSONArray(it.sorted()))
+        }
+        data.contactMeta?.let { metas ->
+            val m = JSONObject()
+            for ((key, meta) in metas) {
+                m.put(key, JSONObject()
+                    .put("hidden", meta.hidden)
+                    .put("name", meta.contactName)
+                    .put("fields", JSONArray(meta.customFields.map { f ->
+                        JSONObject().put("l", f.label).put("v", f.value)
+                    }))
+                    .put("relations", JSONArray(meta.relations.map { r ->
+                        JSONObject().put("k", r.lookupKey)
+                            .put("n", r.nameSnapshot).put("kind", r.kind)
+                            .put("l", r.label).put("mode", r.mode)
+                            .put("il", r.inverseLabel).put("pair", r.pairId)
+                    }))
+                    .put("reminders", JSONArray(meta.reminders.map { r ->
+                        // Item 6 rich fields ride the same v6 appData
+                        // section; older readers ignore the extra keys,
+                        // older files simply lack them (legacy reminder).
+                        JSONObject().put("id", r.id).put("t", r.title)
+                            .put("at", r.triggerAt).put("kind", r.kind)
+                            .put("b", r.birthday)
+                            .put("contacts", JSONArray(r.contacts.map { c ->
+                                JSONObject().put("k", c.lookupKey)
+                                    .put("n", c.name).put("num", c.number)
+                            }))
+                            .put("actions", JSONArray(r.actions.map { a ->
+                                JSONObject().put("kind", a.kind)
+                                    .put("k", a.lookupKey)
+                                    .put("n", a.name).put("num", a.number)
+                            }))
+                            .put("note", r.noteText)
+                    }))
+                    .put("ring", meta.ringtoneUri ?: "")
+                    .put("ringTitle", meta.ringtoneTitle ?: "")
+                    .apply {
+                        if (meta.localBirthday != null) {
+                            put("lb", meta.localBirthday)
+                        }
+                    })
+            }
+            o.put("contactMeta", m)
+        }
+        data.contactsSortMode?.let { o.put("contactsSortMode", it) }
+        data.activityLog?.let {
+            o.put("activityLog", ActivityLog.encode(it))
+        }
+        data.ussdHistory?.let {
+            o.put("ussdHistory",
+                com.lephono.bisto.core.UssdHistoryCodec.encode(it))
+        }
+        data.callReminders?.let { reminders ->
+            val arr = JSONArray()
+            reminders.forEach { r ->
+                arr.put(JSONObject()
+                    .put("number", r.number).put("title", r.title)
+                    .put("triggerAt", r.triggerAt)
+                    .put("createdAt", r.createdAt).put("id", r.id)
+                    .put("requestCode", r.requestCode)
+                    .put("body", r.body))
+            }
+            o.put("callReminders", arr)
+        }
+        data.legacyFamilyTree?.let {
+            o.put("legacyFamilyTree", JSONObject(FamilyTreeStore.encode(it)))
+        }
+        data.hiddenPhotoKeys?.let {
+            o.put("hiddenPhotoKeys", JSONArray(it.sorted()))
+        }
+        data.extraPrefs?.let { e ->
+            o.put("extraPrefs", JSONObject()
+                .put("incomingStyle", e.incomingStyle)
+                .put("notificationMode", e.notificationMode)
+                .put("dialpadSimSubId", e.dialpadSimSubId)
+                .put("scheduledBackupEnabled", e.scheduledBackupEnabled)
+                .put("scheduledBackupIntervalDays",
+                    e.scheduledBackupIntervalDays)
+                .put("androidBubbles", e.androidBubbles))
+        }
+        return o
+    }
+
+    private fun appDataFromJson(o: JSONObject): BackupAppData {
+        fun <T> arr(key: String, map: (JSONObject) -> T?): List<T>? {
+            val a = o.optJSONArray(key) ?: return null
+            val out = ArrayList<T>()
+            for (i in 0 until a.length()) {
+                a.optJSONObject(i)?.let { map(it)?.let { v -> out.add(v) } }
+            }
+            return out
+        }
+        val screening = o.optJSONObject("screening")?.let { c ->
+            val d = ScreeningConfig()
+            ScreeningConfig(
+                enabled = c.optBoolean("enabled", d.enabled),
+                blocklistAction = ScreeningAction.fromName(
+                    c.optString("blocklistAction"), d.blocklistAction),
+                privateAction = ScreeningAction.fromName(
+                    c.optString("privateAction"), d.privateAction),
+                unknownAction = ScreeningAction.fromName(
+                    c.optString("unknownAction"), d.unknownAction),
+                spamAction = ScreeningAction.fromName(
+                    c.optString("spamAction"), d.spamAction),
+                spamPrefixes = stringSet(c.optJSONArray("spamPrefixes"))
+                    .map { ScreeningPrefs.normalizePrefix(it) }
+                    .filter { it.isNotEmpty() }.toSet(),
+                internationalAction = ScreeningAction.fromName(
+                    c.optString("internationalAction"),
+                    d.internationalAction),
+                homeCountryCode = ScreeningPrefs.normalizePrefix(
+                    c.optString("homeCountryCode", "")),
+                allowContacts = c.optBoolean("allowContacts", d.allowContacts),
+                repeatAllowMinutes = c.optInt(
+                    "repeatAllowMinutes", d.repeatAllowMinutes)
+                    .coerceIn(0, 24 * 60)
+            )
+        }
+        val callScreen = o.optJSONObject("callScreen")?.let { c ->
+            val d = CallScreenPrefs.Config()
+            CallScreenPrefs.Config(
+                generalBackgroundPath = null,
+                dim = c.optDouble("dim", d.dim.toDouble()).toFloat()
+                    .coerceIn(0f, 0.8f),
+                blurRadiusDp = c.optDouble("blurDp", d.blurRadiusDp.toDouble())
+                    .toFloat().coerceIn(0f, CallScreenPrefs.MAX_BLUR_DP),
+                endStyle = CallScreenPrefs.EndButtonStyle.entries
+                    .firstOrNull { it.name == c.optString("endStyle") }
+                    ?: d.endStyle,
+                endColorHex = c.optString("endColorHex")
+                    .takeIf { CallScreenPrefs.parseColorHexOrNull(it) != null }
+                    ?: d.endColorHex,
+                endSizeDp = c.optInt("endSizeDp", d.endSizeDp).coerceIn(
+                    CallScreenPrefs.MIN_END_SIZE_DP,
+                    CallScreenPrefs.MAX_END_SIZE_DP),
+                endShowLabel = c.optBoolean("endShowLabel", d.endShowLabel),
+                endIcon = CallScreenPrefs.EndButtonIcon.entries
+                    .firstOrNull { it.name == c.optString("endIcon") }
+                    ?: d.endIcon,
+                showRecord = c.optBoolean("showRecord", d.showRecord),
+                showBluetooth = c.optBoolean("showBluetooth", d.showBluetooth),
+                showMore = c.optBoolean("showMore", d.showMore)
+            )
+        }
+        val contactMeta = o.optJSONObject("contactMeta")?.let { m ->
+            val out = LinkedHashMap<String, ContactMeta.Meta>()
+            for (key in m.keys()) {
+                if (key.isBlank()) continue
+                val e = m.optJSONObject(key) ?: continue
+                fun <T> objs(field: String, map: (JSONObject) -> T?): List<T> {
+                    val a = e.optJSONArray(field) ?: return emptyList()
+                    val list = ArrayList<T>()
+                    for (i in 0 until a.length()) {
+                        a.optJSONObject(i)?.let {
+                            map(it)?.let { v -> list.add(v) }
+                        }
+                    }
+                    return list
+                }
+                out[key] = ContactMeta.Meta(
+                    hidden = e.optBoolean("hidden", false),
+                    customFields = objs("fields") { f ->
+                        ContactMeta.CustomField(
+                            f.optString("l"), f.optString("v"))
+                            .takeIf { it.label.isNotBlank() ||
+                                it.value.isNotBlank() }
+                    },
+                    relations = objs("relations") { r ->
+                        ContactMeta.Relation(
+                            lookupKey = r.optString("k"),
+                            nameSnapshot = r.optString("n"),
+                            kind = r.optString(
+                                "kind", ContactMeta.Relation.CUSTOM),
+                            label = r.optString("l"),
+                            mode = r.optString("mode",
+                                com.lephono.bisto.core.Relations.MODE_ONEWAY),
+                            inverseLabel = r.optString("il"),
+                            pairId = r.optString("pair")
+                        ).takeIf { it.lookupKey.isNotBlank() }
+                    },
+                    reminders = objs("reminders") { r ->
+                        fun <T> sub(field: String, map: (JSONObject) -> T): List<T> {
+                            val a = r.optJSONArray(field) ?: return emptyList()
+                            val list = ArrayList<T>()
+                            for (i in 0 until a.length()) {
+                                a.optJSONObject(i)?.let { list.add(map(it)) }
+                            }
+                            return list
+                        }
+                        ContactMeta.Reminder(
+                            id = r.optLong("id"),
+                            title = r.optString("t"),
+                            triggerAt = r.optLong("at"),
+                            kind = r.optString("kind",
+                                ContactMeta.Reminder.KIND_CUSTOM),
+                            birthday = r.optString("b"),
+                            // Absent in pre-item-6 files: empty here,
+                            // owner-contact migration happens on read
+                            // in ContactMeta.load, not in the codec.
+                            contacts = com.lephono.bisto.core.ReminderCore
+                                .normalizeContacts(sub("contacts") { c ->
+                                    com.lephono.bisto.core.ReminderCore
+                                        .ContactRef(
+                                            c.optString("k"),
+                                            c.optString("n"),
+                                            c.optString("num")
+                                        )
+                                }),
+                            actions = com.lephono.bisto.core.ReminderCore
+                                .normalizeActions(sub("actions") { a ->
+                                    com.lephono.bisto.core.ReminderCore.Action(
+                                        a.optString("kind"),
+                                        a.optString("k"),
+                                        a.optString("n"),
+                                        a.optString("num")
+                                    )
+                                }),
+                            noteText = r.optString("note")
+                        ).takeIf { it.triggerAt > 0 }
+                    },
+                    ringtoneUri = e.optString("ring").ifBlank { null },
+                    ringtoneTitle = e.optString("ringTitle").ifBlank { null },
+                    contactName = e.optString("name"),
+                    localBirthday = if (e.has("lb")) e.optString("lb")
+                        else null
+                )
+            }
+            out
+        }
+        return BackupAppData(
+            savedThemes = o.optJSONArray("savedThemes")?.let {
+                SavedThemes.decode(it.toString())
+                    .mapNotNull { theme -> SavedThemes.sanitized(theme) }
+            },
+            screening = screening,
+            screeningLog = arr("screeningLog") { e ->
+                ScreeningLogEntry(
+                    timeMillis = e.optLong("t"),
+                    number = e.optString("n"),
+                    normalized = e.optString("nn"),
+                    action = ScreeningAction.fromName(
+                        e.optString("a"), ScreeningAction.ALLOW),
+                    reason = e.optString("r")
+                )
+            },
+            callScreen = callScreen,
+            hiddenGroups = o.optJSONArray("hiddenGroups")
+                ?.let { stringSet(it) },
+            contactMeta = contactMeta,
+            contactsSortMode = o.optString("contactsSortMode")
+                .takeIf { o.has("contactsSortMode") && it.isNotBlank() },
+            activityLog = if (o.has("activityLog")) {
+                ActivityLog.decode(o.optString("activityLog"))
+            } else null,
+            ussdHistory = if (o.has("ussdHistory")) {
+                com.lephono.bisto.core.UssdHistoryCodec.decode(
+                    o.optString("ussdHistory"))
+            } else null,
+            callReminders = arr("callReminders") { r ->
+                RecentActivityLog.ReminderEntry(
+                    number = r.optString("number"),
+                    title = r.optString("title"),
+                    triggerAt = r.optLong("triggerAt"),
+                    createdAt = r.optLong("createdAt"),
+                    id = r.optLong("id", r.optLong("createdAt")),
+                    requestCode = r.optInt("requestCode", 0),
+                    body = r.optString("body")
+                ).takeIf { it.number.isNotBlank() && it.triggerAt > 0 }
+            },
+            legacyFamilyTree = o.optJSONObject("legacyFamilyTree")?.let {
+                FamilyTreeStore.decode(it.toString())
+            },
+            hiddenPhotoKeys = o.optJSONArray("hiddenPhotoKeys")
+                ?.let { stringSet(it) },
+            extraPrefs = o.optJSONObject("extraPrefs")?.let { e ->
+                BackupExtraPrefs(
+                    incomingStyle = e.optString("incomingStyle"),
+                    notificationMode = e.optString("notificationMode"),
+                    dialpadSimSubId = e.optInt("dialpadSimSubId", -1),
+                    scheduledBackupEnabled =
+                        e.optBoolean("scheduledBackupEnabled", false),
+                    scheduledBackupIntervalDays =
+                        e.optInt("scheduledBackupIntervalDays", 7)
+                            .coerceIn(1, 90),
+                    androidBubbles = e.optBoolean("androidBubbles", true)
+                )
+            }
+        )
     }
 
     /**
@@ -708,6 +1162,46 @@ object Backup {
         } catch (t: Throwable) {
             emptyMap()
         }
+        // v6 appData: every remaining user-data store (see class doc).
+        // Each read is isolated so one broken store cannot empty the rest.
+        fun <T> safe(block: () -> T): T? = try {
+            block()
+        } catch (t: Throwable) {
+            null
+        }
+        val prefs = Prefs(context)
+        val appData = BackupAppData(
+            savedThemes = safe { SavedThemes.all(context) },
+            screening = safe { ScreeningPrefs.load(context) },
+            screeningLog = safe { ScreeningPrefs.log(context) },
+            callScreen = safe {
+                CallScreenPrefs.load(context)
+                    .copy(generalBackgroundPath = null)
+            },
+            hiddenGroups = safe { GroupPrefs.hiddenKeys(context) },
+            contactMeta = safe { ContactMeta.all(context) },
+            contactsSortMode = safe { ContactMeta.sortMode(context) },
+            activityLog = safe { ActivityLogStore.all(context) },
+            ussdHistory = safe { UssdHistoryStore.all(context) },
+            callReminders = safe { RecentActivityLog.reminders(context) },
+            legacyFamilyTree = safe { FamilyTreeStore.load(context) },
+            hiddenPhotoKeys = safe {
+                ContactPhotoOverrides.all(context)
+                    .filterValues { it == null }.keys
+            },
+            extraPrefs = safe {
+                BackupExtraPrefs(
+                    incomingStyle = prefs.incomingStyle().name,
+                    notificationMode = prefs.notificationMode().name,
+                    dialpadSimSubId = prefs.dialpadSimSubId() ?: -1,
+                    scheduledBackupEnabled = prefs.scheduledBackupEnabled(),
+                    scheduledBackupIntervalDays =
+                        prefs.scheduledBackupIntervalDays(),
+                    androidBubbles =
+                        ConversationMeta.androidBubblesEnabled(context)
+                )
+            }
+        )
         return exportFull(
             settings = settings,
             styles = styles,
@@ -723,15 +1217,68 @@ object Backup {
             conversationMeta = conversationMeta,
             messageGroups = messageGroups,
             trees = trees,
-            messageDrafts = messageDrafts
+            messageDrafts = messageDrafts,
+            appData = appData
         )
     }
 
     fun Contact.toBackupContact(): BackupContact = BackupContact(
         name = name,
         numbers = numbers.map { it.number }.filter { it.isNotBlank() },
-        starred = starred
+        starred = starred,
+        lookupKey = lookupKey,
+        emails = emails.map { it.address }.filter { it.isNotBlank() }
     )
+
+    /**
+     * Selected-contacts backup (item 8 export): same file format, but
+     * only the contacts section plus their groups and tags - no
+     * settings, messages or anything else rides along. [groups] is
+     * (title, member lookup keys / bare-number keys) already filtered
+     * to the selection by the caller; [tags] likewise. The file
+     * imports through the selective importer and is also a valid
+     * (partial) backup for Backup Manager restore.
+     */
+    fun exportSelectedContacts(
+        contacts: List<BackupContact>,
+        groups: List<Pair<String, List<String>>>,
+        tags: BackupTags
+    ): String {
+        val root = JSONObject()
+        root.put("format", "lephono-backup")
+        root.put("version", FORMAT_VERSION)
+        root.put("note", HEADER)
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put(
+            "sections",
+            JSONArray(listOf(SECTION_CONTACTS, SECTION_TAGS, "groups"))
+        )
+        val arr = JSONArray()
+        contacts.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", c.name)
+                    put("numbers", JSONArray(c.numbers))
+                    put("starred", c.starred)
+                    if (c.lookupKey.isNotBlank()) put("lookupKey", c.lookupKey)
+                    if (c.emails.isNotEmpty()) put("emails", JSONArray(c.emails))
+                }
+            )
+        }
+        root.put("contacts", arr)
+        val groupArray = JSONArray()
+        groups.forEach { (title, members) ->
+            groupArray.put(
+                JSONObject().apply {
+                    put("title", title)
+                    put("members", JSONArray(members))
+                }
+            )
+        }
+        root.put("groups", groupArray)
+        root.put("tags", tagsToJson(tags))
+        return root.toString(2)
+    }
 
     /** All SMS (newest [limit]), oldest first in the file. Empty without READ_SMS. */
     fun collectMessages(context: Context, limit: Int = 10000): List<BackupMessage> {
@@ -787,6 +1334,7 @@ object Backup {
                 if (root.has("notes")) present.add(SECTION_NOTES)
                 if (root.has("sims")) present.add(SECTION_SIMS)
                 if (root.has("trees")) present.add(SECTION_TREES)
+                if (root.has("appData")) present.add(SECTION_APP_DATA)
                 if (root.has("messageMeta") || root.has("conversationMeta") ||
                     root.has("messageGroups") || root.has("messageDrafts")
                 ) {
@@ -831,11 +1379,20 @@ object Backup {
                                 n.optString(j).takeIf { it.isNotBlank() }?.let { numbers.add(it) }
                             }
                         }
+                        val emails = ArrayList<String>()
+                        o.optJSONArray("emails")?.let { e ->
+                            for (j in 0 until e.length()) {
+                                e.optString(j).takeIf { it.isNotBlank() }
+                                    ?.let { emails.add(it) }
+                            }
+                        }
                         contacts.add(
                             BackupContact(
                                 name = o.optString("name"),
                                 numbers = numbers,
-                                starred = o.optBoolean("starred", false)
+                                starred = o.optBoolean("starred", false),
+                                lookupKey = o.optString("lookupKey"),
+                                emails = emails
                             )
                         )
                     }
@@ -881,6 +1438,8 @@ object Backup {
                     messageDrafts = messageDraftsFromJson(
                         root.optJSONArray("messageDrafts")
                     ),
+                    appData = root.optJSONObject("appData")
+                        ?.let { appDataFromJson(it) },
                     sectionsPresent = present,
                     version = root.optInt("version", 1),
                     exportedAt = root.optLong("exportedAt", 0L)
@@ -1164,7 +1723,17 @@ object Backup {
             appLockContacts = it.optBoolean("appLockContacts", true),
             appLockMessages = it.optBoolean("appLockMessages", true),
             appLockVault = it.optBoolean("appLockVault", true),
-            hideContacts = it.optBoolean("hideContacts", false)
+            hideContacts = it.optBoolean("hideContacts", false),
+            postCallBar = it.optBoolean("postCallBar", true),
+            postCallDismissSec = it.optInt("postCallDismissSec", 12)
+                .coerceIn(0, 60),
+            postCallSkipShort = it.optBoolean("postCallSkipShort", true),
+            postCallSkipBlocked = it.optBoolean("postCallSkipBlocked", true),
+            reconnectPrompt = it.optBoolean("reconnectPrompt", true),
+            reconnectCountdownSec = it.optInt("reconnectCountdownSec", 10)
+                .coerceIn(0, 60),
+            showSpeedDialStrip = it.optBoolean("showSpeedDialStrip", true),
+            showDialpadEditToolbar = it.optBoolean("showDialpadEditToolbar", true)
         )
     }
 
@@ -1195,6 +1764,7 @@ object Backup {
         var messageMetaApplied = 0
         var treesApplied = 0
         var draftsApplied = 0
+        var appDataApplied = 0
         val simsUnmatched = ArrayList<String>()
         val db = Db(context.applicationContext)
 
@@ -1207,34 +1777,69 @@ object Backup {
                 val stylesRepo = StylesRepo(db)
                 restored.styles.forEach { stylesRepo.put(it) }
                 val groupsRepo = GroupsRepo(db)
-                val existingTitles = groupsRepo.all().map { it.title }.toSet()
+                // Merge, never skip-and-lose: a group whose title
+                // already exists gains the backup's members (union;
+                // nobody is removed, nothing overwritten).
+                val byTitle = groupsRepo.all()
+                    .associateBy { it.title.lowercase() }.toMutableMap()
                 for ((title, members) in restored.groups) {
-                    if (title.isBlank() || title in existingTitles) continue
-                    val id = groupsRepo.add(title)
-                    members.forEach { m -> groupsRepo.setMember(id, m, true) }
+                    if (title.isBlank()) continue
+                    val existing = byTitle[title.lowercase()]
+                    val id = existing?.id ?: groupsRepo.add(title).also {
+                        if (it > 0) {
+                            byTitle[title.lowercase()] =
+                                Group(it, title, system = false, count = 0)
+                        }
+                    }
+                    if (id > 0) {
+                        members.forEach { m ->
+                            groupsRepo.setMember(id, m, true)
+                        }
+                    }
                 }
             } catch (t: Throwable) {
             }
         }
 
         if (selection.contacts && restored.contacts.isNotEmpty()) {
-            val existingNumbers = HashSet<String>()
-            try {
-                ContactsRepo(context).load().contacts.forEach { c ->
-                    c.numbers.forEach { n ->
-                        Phones.normalize(n.number).takeIf { it.isNotEmpty() }
-                            ?.let { existingNumbers.add(it) }
-                    }
+            // Same duplicate rules as every import route (item 8):
+            // any shared normalised number or email, or a name-only
+            // match. The old "skip only when ALL numbers exist" rule
+            // created a near-duplicate whenever a backup contact had
+            // one new number beside a known one.
+            val existingRefs = try {
+                ContactsRepo(context).load().contacts.map { c ->
+                    com.lephono.bisto.core.ContactTransfer.ExistingRef(
+                        c.lookupKey, c.name,
+                        c.numbers.map { it.number },
+                        c.emails.map { it.address }
+                    )
                 }
             } catch (t: Throwable) {
+                emptyList()
             }
-            for (contact in restored.contacts) {
-                val normalized = contact.numbers.map { Phones.normalize(it) }
-                if (contact.name.isBlank() && contact.numbers.isEmpty()) {
+            val candidates = restored.contacts.mapIndexed { index, c ->
+                com.lephono.bisto.core.ContactTransfer.Candidate(
+                    index = index, name = c.name, numbers = c.numbers,
+                    emails = c.emails, sourceKey = c.lookupKey
+                )
+            }
+            val classified = com.lephono.bisto.core.ContactTransfer
+                .classify(candidates, existingRefs)
+            for ((index, contact) in restored.contacts.withIndex()) {
+                if (contact.name.isBlank() && contact.numbers.isEmpty() &&
+                    contact.emails.isEmpty()
+                ) {
                     contactsSkipped++
                     continue
                 }
-                if (normalized.isNotEmpty() && normalized.all { it in existingNumbers }) {
+                if (classified.getOrNull(index)?.classification !=
+                    com.lephono.bisto.core.ContactTransfer
+                        .DuplicateClass.NEW
+                ) {
+                    // Duplicate of an existing contact or of an earlier
+                    // contact in this same file: skipped, never
+                    // overwritten and never duplicated silently.
                     contactsSkipped++
                     continue
                 }
@@ -1245,12 +1850,14 @@ object Backup {
                         givenName = parts.firstOrNull() ?: contact.name.trim(),
                         familyName = parts.drop(1).joinToString(" "),
                         phones = contact.numbers.map { ContactsWriter.PhoneEntry(it) },
+                        emails = contact.emails.map {
+                            ContactsWriter.EmailEntry(it)
+                        },
                         starred = contact.starred
                     )
                 )
                 if (created != null) {
                     contactsAdded++
-                    existingNumbers.addAll(normalized)
                 } else {
                     contactsSkipped++
                 }
@@ -1360,6 +1967,8 @@ object Backup {
                     )
                 }
 
+                // Restored groups exist: never re-seed from contact groups.
+                MessageGroups.markSeeded(context)
                 val existingTitles = MessageGroups.all(context)
                     .map { it.title.lowercase() }.toSet()
                 for (group in restored.messageGroups) {
@@ -1512,6 +2121,165 @@ object Backup {
             }
         }
 
+        if (selection.appData && restored.appData != null) {
+            val data = restored.appData
+            try {
+                data.savedThemes?.let { themes ->
+                    val existing = SavedThemes.all(context)
+                        .associateBy { it.id }
+                    for (theme in themes) {
+                        val current = existing[theme.id]
+                        if (current == null ||
+                            theme.updatedAt >= current.updatedAt
+                        ) {
+                            SavedThemes.upsert(context, theme)
+                            appDataApplied++
+                        }
+                    }
+                }
+                data.screening?.let {
+                    ScreeningPrefs.save(context, it)
+                    appDataApplied++
+                }
+                data.screeningLog?.let {
+                    appDataApplied += ScreeningPrefs.restoreLog(context, it)
+                }
+                data.callScreen?.let { config ->
+                    // Keep this device's background image: files are not
+                    // in the backup, so restore must not clear the path.
+                    val current = CallScreenPrefs.load(context)
+                    CallScreenPrefs.save(
+                        context,
+                        config.copy(
+                            generalBackgroundPath =
+                                current.generalBackgroundPath
+                        )
+                    )
+                    appDataApplied++
+                }
+                data.hiddenGroups?.let {
+                    appDataApplied += GroupPrefs.restoreHiddenKeys(context, it)
+                }
+                data.contactMeta?.let { metas ->
+                    for ((key, meta) in metas) {
+                        val current = ContactMeta.load(context, key)
+                        val merged = ContactMeta.Meta(
+                            hidden = current.hidden || meta.hidden,
+                            customFields = (current.customFields +
+                                meta.customFields).distinct(),
+                            relations = (current.relations + meta.relations)
+                                .distinctBy {
+                                    Triple(it.lookupKey, it.kind, it.pairId)
+                                },
+                            reminders = (current.reminders + meta.reminders)
+                                .distinctBy { it.id },
+                            ringtoneUri = meta.ringtoneUri
+                                ?: current.ringtoneUri,
+                            ringtoneTitle = meta.ringtoneTitle
+                                ?: current.ringtoneTitle,
+                            contactName = meta.contactName.ifBlank {
+                                current.contactName
+                            },
+                            localBirthday = meta.localBirthday
+                                ?: current.localBirthday
+                        )
+                        if (merged != current) {
+                            ContactMeta.save(context, key, merged)
+                            appDataApplied++
+                        }
+                    }
+                    // Re-arm contact/birthday reminder alarms.
+                    try {
+                        ContactReminders.rescheduleAll(context)
+                    } catch (t: Throwable) {
+                    }
+                }
+                data.contactsSortMode?.let {
+                    ContactMeta.setSortMode(context, it)
+                    appDataApplied++
+                }
+                data.activityLog?.let {
+                    appDataApplied += ActivityLogStore.restoreAll(context, it)
+                }
+                data.ussdHistory?.let {
+                    appDataApplied += UssdHistoryStore.restoreAll(context, it)
+                }
+                data.callReminders?.let { reminders ->
+                    val added = RecentActivityLog.restoreReminders(
+                        context, reminders
+                    )
+                    // Re-arm future call-back alarms under their codes.
+                    val now = System.currentTimeMillis()
+                    for (entry in added) {
+                        if (entry.triggerAt > now &&
+                            entry.requestCode != 0
+                        ) {
+                            CallReminders.schedule(
+                                context, entry.number, entry.title,
+                                entry.body, entry.triggerAt,
+                                entry.requestCode
+                            )
+                        }
+                    }
+                    appDataApplied += added.size
+                }
+                data.legacyFamilyTree?.let { legacy ->
+                    if (legacy.members.isNotEmpty() &&
+                        FamilyTreeStore.load(context).members.isEmpty()
+                    ) {
+                        FamilyTreeStore.save(context, legacy)
+                        appDataApplied += legacy.members.size
+                    }
+                }
+                data.hiddenPhotoKeys?.let { keys ->
+                    for (key in keys) {
+                        ContactPhotoOverrides.hide(context, key)
+                        appDataApplied++
+                    }
+                }
+                data.extraPrefs?.let { extra ->
+                    val prefs = Prefs(context)
+                    IncomingCallStyle.entries
+                        .firstOrNull { it.name == extra.incomingStyle }
+                        ?.let { prefs.setIncomingStyle(it) }
+                    NotificationMode.fromName(extra.notificationMode)
+                        ?.let { prefs.setNotificationMode(it) }
+                    prefs.setDialpadSimSubId(
+                        extra.dialpadSimSubId.takeIf { it >= 0 }
+                    )
+                    prefs.setScheduledBackupEnabled(
+                        extra.scheduledBackupEnabled
+                    )
+                    prefs.setScheduledBackupIntervalDays(
+                        extra.scheduledBackupIntervalDays
+                    )
+                    ConversationMeta.setAndroidBubblesEnabled(
+                        context, extra.androidBubbles
+                    )
+                    try {
+                        ScheduledBackup.schedule(context)
+                    } catch (t: Throwable) {
+                    }
+                    appDataApplied++
+                }
+            } catch (t: Throwable) {
+            }
+        }
+
+        // Item 6: whichever of notes/appData was restored, make the
+        // temporary reminder notes match the reminders now on device —
+        // rebuild a mirror from a restored reminder's note text, drop
+        // a restored temp note whose reminder was not restored.
+        // Normal notes are never touched by this.
+        if ((selection.notes && !restored.notes.isEmpty) ||
+            (selection.appData && restored.appData?.contactMeta != null)
+        ) {
+            try {
+                ContactReminders.reconcileTempNotes(context)
+            } catch (t: Throwable) {
+            }
+        }
+
         return Applied(
             contactsAdded = contactsAdded,
             contactsSkipped = contactsSkipped,
@@ -1525,6 +2293,7 @@ object Backup {
             messageMetaApplied = messageMetaApplied,
             treesApplied = treesApplied,
             draftsApplied = draftsApplied,
+            appDataApplied = appDataApplied,
             simsUnmatched = simsUnmatched
         )
     }

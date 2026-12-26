@@ -119,7 +119,20 @@ data class Settings(
     /** Offer one-tap reconnect (redial last call, same SIM) after a drop/end. */
     val reconnectPrompt: Boolean = true,
     /** Seconds the reconnect prompt counts down before it goes away. */
-    val reconnectCountdownSec: Int = 10
+    val reconnectCountdownSec: Int = 10,
+
+    // ---- 1.9.23 item 12: dialpad chrome visibility (UI only) ---------------
+    /**
+     * Show the speed-dial slot strip on the Phone tab. Hiding it never
+     * clears the slots and never disables long-pressing a dialpad digit.
+     */
+    val showSpeedDialStrip: Boolean = true,
+    /**
+     * Show the Copy / Select all / Paste chip row under the dialpad
+     * entry. Hiding it leaves system text selection (long-press handles
+     * and its menu) fully working.
+     */
+    val showDialpadEditToolbar: Boolean = true
 ) {
     fun themeFor(tab: String): String = tabThemes[tab] ?: theme
 

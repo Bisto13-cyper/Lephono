@@ -146,6 +146,11 @@ object MessageGroups {
         return true
     }
 
+    /** Backup restore: restored groups mean the one-time seeding is done. */
+    fun markSeeded(context: Context) {
+        prefs(context).edit().putBoolean(KEY_SEEDED, true).apply()
+    }
+
     fun create(context: Context, title: String): MessageGroup? {
         val clean = title.trim()
         if (clean.isEmpty()) return null

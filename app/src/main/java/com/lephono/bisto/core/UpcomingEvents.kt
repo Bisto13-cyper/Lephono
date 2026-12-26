@@ -1,0 +1,177 @@
+package com.lephono.bisto.core
+
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+
+/**
+ * Pure upcoming-events logic for Recent > Events (1.9.23 item 1): merge
+ * contact birthdays with contact/call reminders into one chronological
+ * list. Android stores (contacts provider, ContactMeta, RecentActivityLog)
+ * are read by the UI layer and handed in as plain inputs, so ordering,
+ * next-occurrence and de-duplication rules are unit-testable.
+ */
+object UpcomingEvents {
+
+    enum class Kind { BIRTHDAY, REMINDER, CALL_REMINDER }
+
+    data class BirthdayInput(
+        val contactId: Long,
+        val lookupKey: String,
+        val name: String,
+        val photoUri: String?,
+        val initials: String,
+        /** Stored value: YYYY-MM-DD or --MM-DD (see [Birthday]). */
+        val birthday: String
+    )
+
+    data class ReminderInput(
+        /** Stable unique id across both reminder stores, e.g. "call-42". */
+        val id: String,
+        val kind: Kind,
+        val title: String,
+        /** Who / number line under the title; may be blank. */
+        val subtitle: String,
+        val triggerAt: Long,
+        val contactId: Long? = null,
+        val lookupKey: String = "",
+        val number: String = "",
+        val photoUri: String? = null,
+        val initials: String = "#",
+        /**
+         * True for the yearly birthday reminder ContactMeta arms beside a
+         * birthday: when the birthday itself is listed for the same day,
+         * the reminder is the same event and must not appear twice.
+         */
+        val isBirthdayReminder: Boolean = false
+    )
+
+    data class Event(
+        val id: String,
+        val kind: Kind,
+        val title: String,
+        val subtitle: String,
+        val date: LocalDate,
+        /** Sort instant; birthdays sort at 09:00, like their reminder. */
+        val sortMillis: Long,
+        /** Reminder trigger instant; null for birthdays (all-day). */
+        val triggerAt: Long?,
+        val daysUntil: Long,
+        /** Age the contact turns on [date]; null when the year is unknown. */
+        val turningAge: Int?,
+        val contactId: Long?,
+        val lookupKey: String,
+        val number: String,
+        val photoUri: String?,
+        val initials: String
+    )
+
+    /**
+     * Next occurrence of a birthday on or after [today]. A 29 Feb
+     * birthday falls on 1 Mar in non-leap years, matching [Birthday.ageOn]
+     * and the reminder scheduler. Null when the value does not parse.
+     */
+    fun nextBirthdayDate(birthday: String, today: LocalDate): LocalDate? {
+        val parts = Birthday.parse(birthday) ?: return null
+        fun inYear(year: Int): LocalDate = try {
+            LocalDate.of(year, parts.month, parts.day)
+        } catch (t: Throwable) {
+            // Only 29 Feb can fail: it is observed on 1 Mar that year.
+            LocalDate.of(year, 3, 1)
+        }
+        val thisYear = inYear(today.year)
+        return if (thisYear.isBefore(today)) inYear(today.year + 1) else thisYear
+    }
+
+    /**
+     * Merged upcoming events, soonest first, capped at [limit].
+     * Birthdays always contribute their next occurrence (today included).
+     * Reminders are kept from the start of today onward, so one that
+     * fired earlier today is still visible today instead of vanishing.
+     */
+    fun build(
+        today: LocalDate,
+        zone: ZoneId,
+        birthdays: List<BirthdayInput>,
+        reminders: List<ReminderInput>,
+        limit: Int = 100
+    ): List<Event> {
+        val startOfToday = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val out = ArrayList<Event>()
+
+        val seenContacts = HashSet<String>()
+        for (input in birthdays) {
+            if (input.lookupKey.isNotBlank() && !seenContacts.add(input.lookupKey)) {
+                continue
+            }
+            val date = nextBirthdayDate(input.birthday, today) ?: continue
+            val birthYear = Birthday.parse(input.birthday)?.year
+            out.add(
+                Event(
+                    id = "birthday-" + input.lookupKey.ifBlank {
+                        input.contactId.toString()
+                    },
+                    kind = Kind.BIRTHDAY,
+                    title = input.name,
+                    subtitle = "",
+                    date = date,
+                    sortMillis = date.atTime(9, 0).atZone(zone)
+                        .toInstant().toEpochMilli(),
+                    triggerAt = null,
+                    daysUntil = ChronoUnit.DAYS.between(today, date),
+                    turningAge = birthYear?.let { date.year - it }
+                        ?.takeIf { it > 0 },
+                    contactId = input.contactId,
+                    lookupKey = input.lookupKey,
+                    number = "",
+                    photoUri = input.photoUri,
+                    initials = input.initials
+                )
+            )
+        }
+
+        val birthdayDays = out
+            .filter { it.kind == Kind.BIRTHDAY }
+            .map { it.lookupKey to it.date }
+            .toSet()
+        val seenReminders = HashSet<String>()
+        for (input in reminders) {
+            if (!seenReminders.add(input.id)) continue
+            if (input.triggerAt < startOfToday) continue
+            val date = java.time.Instant.ofEpochMilli(input.triggerAt)
+                .atZone(zone).toLocalDate()
+            if (input.isBirthdayReminder &&
+                (input.lookupKey to date) in birthdayDays
+            ) {
+                continue
+            }
+            out.add(
+                Event(
+                    id = "reminder-" + input.id,
+                    kind = input.kind,
+                    title = input.title,
+                    subtitle = input.subtitle,
+                    date = date,
+                    sortMillis = input.triggerAt,
+                    triggerAt = input.triggerAt,
+                    daysUntil = ChronoUnit.DAYS.between(today, date),
+                    turningAge = null,
+                    contactId = input.contactId,
+                    lookupKey = input.lookupKey,
+                    number = input.number,
+                    photoUri = input.photoUri,
+                    initials = input.initials
+                )
+            )
+        }
+
+        return out
+            .sortedWith(
+                compareBy<Event> { it.sortMillis }
+                    .thenBy { it.kind.ordinal }
+                    .thenBy { it.title.lowercase() }
+                    .thenBy { it.id }
+            )
+            .take(limit.coerceAtLeast(0))
+    }
+}

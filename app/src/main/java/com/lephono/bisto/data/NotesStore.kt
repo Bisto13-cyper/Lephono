@@ -26,13 +26,30 @@ object NotesStore {
         val contactLookupKey: String = "",
         val contactName: String = "",
         val number: String = "",
-        /** Provenance: "" = written in Notes, "call" = saved during a call. */
+        /**
+         * Provenance: "" = written in Notes, "call" = saved during a
+         * call, [SOURCE_REMINDER] = a reminder's temporary note (item 6):
+         * visible in Notes while its reminder is active and removed when
+         * the reminder is completed/deleted. Normal notes never carry
+         * that source, so cleanup can never touch them.
+         */
         val source: String = "",
         /** Call start (epoch ms) for call notes; 0 otherwise. */
         val callStart: Long = 0L,
         /** Seconds into the call when a call note was saved; -1 otherwise. */
-        val callOffsetSec: Long = -1L
+        val callOffsetSec: Long = -1L,
+        /**
+         * For [SOURCE_REMINDER] notes: ReminderCore.reminderKey(owner, id)
+         * of the owning reminder; "" for every other note.
+         */
+        val reminderKey: String = ""
     )
+
+    const val SOURCE_REMINDER = "reminder"
+
+    /** True only for a reminder's temporary note, never a normal note. */
+    fun isReminderNote(note: Note): Boolean =
+        note.source == SOURCE_REMINDER && note.reminderKey.isNotBlank()
 
     private const val PREFS = "lephono_notes"
     private const val KEY_NOTES = "notes"
@@ -135,6 +152,60 @@ object NotesStore {
         )
     }
 
+    /**
+     * Build (or rebuild) the temporary Notes-section note mirroring a
+     * reminder's note text (item 6). The id is deterministic per
+     * reminder, so re-saving a reminder updates its one temp note
+     * instead of stacking duplicates. [existing] keeps the original
+     * creation time / pin across edits.
+     */
+    fun reminderNote(
+        ownerKey: String,
+        reminderId: Long,
+        reminderTitle: String,
+        text: String,
+        contactLookupKey: String,
+        contactName: String,
+        number: String,
+        existing: Note? = null,
+        now: Long = System.currentTimeMillis()
+    ): Note = Note(
+        id = com.lephono.bisto.core.ReminderCore.tempNoteId(ownerKey, reminderId),
+        title = reminderTitle.trim(),
+        body = text.trim(),
+        createdAt = existing?.createdAt ?: now,
+        updatedAt = now,
+        pinned = existing?.pinned ?: false,
+        contactLookupKey = contactLookupKey,
+        contactName = contactName.trim(),
+        number = number.trim(),
+        source = SOURCE_REMINDER,
+        reminderKey = com.lephono.bisto.core.ReminderCore
+            .reminderKey(ownerKey, reminderId)
+    )
+
+    /**
+     * Temp-note lifecycle, pure: ids of reminder notes whose reminder
+     * is no longer active (completed, deleted, or never restored).
+     * Normal and call notes are never returned, whatever their fields.
+     */
+    fun orphanReminderNoteIds(
+        notes: List<Note>,
+        activeReminderKeys: Set<String>
+    ): List<String> = notes
+        .filter { isReminderNote(it) && it.reminderKey !in activeReminderKeys }
+        .map { it.id }
+
+    /** [notes] with every orphaned reminder temp note removed. */
+    fun withoutOrphanReminderNotes(
+        notes: List<Note>,
+        activeReminderKeys: Set<String>
+    ): List<Note> {
+        val orphans = orphanReminderNoteIds(notes, activeReminderKeys).toSet()
+        return if (orphans.isEmpty()) notes
+        else notes.filter { it.id !in orphans }
+    }
+
     private fun store(context: Context, notes: List<Note>) {
         prefs(context).edit().putString(KEY_NOTES, encode(notes)).apply()
     }
@@ -199,6 +270,7 @@ object NotesStore {
                     .put("source", note.source)
                     .put("callStart", note.callStart)
                     .put("callOffsetSec", note.callOffsetSec)
+                    .put("reminderKey", note.reminderKey)
             )
         }
         return array.toString()
@@ -224,7 +296,9 @@ object NotesStore {
                     number = o.optString("number"),
                     source = o.optString("source"),
                     callStart = o.optLong("callStart"),
-                    callOffsetSec = o.optLong("callOffsetSec", -1L)
+                    callOffsetSec = o.optLong("callOffsetSec", -1L),
+                    // Absent in pre-item-6 notes/backups: a normal note.
+                    reminderKey = o.optString("reminderKey")
                 )
             )
         }

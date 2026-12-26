@@ -70,6 +70,7 @@ import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.ContactTransferDialog
 import com.lephono.bisto.ui.CsvImportExportActions
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.GroupSourceBadge
@@ -125,6 +126,7 @@ fun ContactsScreen(
     var metaTick by remember { mutableStateOf(0) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
+    var showTransfer by remember { mutableStateOf(false) }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
@@ -269,19 +271,45 @@ fun ContactsScreen(
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            importStatus = context.getString(R.string.ft8_cancelled)
+        } else {
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val text = try {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                // MIME-filtered picker + content validation: a
+                // mislabelled file is refused, not parsed on trust.
+                val outcome = try {
+                    val file = com.lephono.bisto.data.ContactTransferData
+                        .readImportFile(context, uri)
+                    when (com.lephono.bisto.core.ContactTransfer.validate(
+                        file.mime, file.displayName, file.text,
+                        setOf(
+                            com.lephono.bisto.core.ContactTransfer
+                                .Format.VCF
+                        )
+                    )) {
+                        is com.lephono.bisto.core.ContactTransfer
+                            .Validation.Accepted ->
+                            VCard.parse(file.text) to null
+                        is com.lephono.bisto.core.ContactTransfer
+                            .Validation.Rejected ->
+                            emptyList<VCard.Parsed>() to context.getString(
+                                R.string.ft8_unsupported,
+                                file.displayName ?: file.mime ?: ""
+                            )
+                    }
                 } catch (t: Throwable) {
-                    ""
+                    emptyList<VCard.Parsed>() to context.getString(
+                        R.string.ft8_import_failed,
+                        t.message ?: t.javaClass.simpleName
+                    )
                 }
-                val parsed = VCard.parse(text)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    if (parsed.isEmpty()) {
-                        importStatus = context.getString(R.string.c18_import_none)
-                    } else {
-                        pendingImport = parsed
+                    val (parsed, error) = outcome
+                    when {
+                        error != null -> importStatus = error
+                        parsed.isEmpty() -> importStatus =
+                            context.getString(R.string.c18_import_none)
+                        else -> pendingImport = parsed
                     }
                 }
             }
@@ -291,20 +319,37 @@ fun ContactsScreen(
     val exportAllLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/x-vcard")
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            importStatus = context.getString(R.string.ft8_cancelled)
+        } else {
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val text = VCard.buildAll(visibleContacts) { c ->
-                    val extras = ContactExtras.load(context, c.id)
-                    Triple(
-                        extras.birthday, extras.websites,
-                        ContactMeta.load(context, c.lookupKey).customFields
+                // Groups (CATEGORIES) and per-field tags ride along;
+                // success/failure is reported, never silent.
+                val message = try {
+                    val text = com.lephono.bisto.data.ContactTransferData
+                        .buildExport(
+                            context,
+                            com.lephono.bisto.core.ContactTransfer
+                                .Format.VCF,
+                            visibleContacts, systemGroups, myGroups,
+                            myMembership
+                        )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("no output stream")
+                    context.getString(
+                        R.string.ft8_export_done, visibleContacts.size, "VCF"
+                    )
+                } catch (t: Throwable) {
+                    context.getString(
+                        R.string.ft8_export_failed,
+                        t.message ?: t.javaClass.simpleName
                     )
                 }
-                try {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(text.toByteArray())
-                    }
-                } catch (t: Throwable) {
+                kotlinx.coroutines.withContext(
+                    kotlinx.coroutines.Dispatchers.Main
+                ) {
+                    importStatus = message
                 }
             }
         }
@@ -713,7 +758,9 @@ fun ContactsScreen(
                         )
                     }
                     TextButton(onClick = {
-                        importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
+                        importLauncher.launch(
+                            com.lephono.bisto.core.ContactTransfer.VCF_MIMES
+                        )
                     }) { Text(stringResource(R.string.c18_import_vcf)) }
                     TextButton(onClick = { exportAllLauncher.launch("lephono-contacts.vcf") }) {
                         Text(stringResource(R.string.c18_export_all))
@@ -725,6 +772,9 @@ fun ContactsScreen(
                         onStatus = { importStatus = it },
                         onImported = { metaTick++ }
                     )
+                    TextButton(onClick = { showTransfer = true }) {
+                        Text(stringResource(R.string.ft8_open))
+                    }
                 }
                 if (importStatus != null) {
                     Row(
@@ -1502,6 +1552,13 @@ fun ContactsScreen(
                 }
             }
         )
+    }
+
+    if (showTransfer) {
+        ContactTransferDialog(model) {
+            showTransfer = false
+            metaTick++
+        }
     }
 
     if (pickingGroup) {

@@ -13,11 +13,18 @@ import org.json.JSONObject
  * First load after the upgrade migrates the legacy single Family Tree
  * ([FamilyTreeStore]) into one named tree and saves it in the new
  * format; the legacy store is left untouched as a fallback. The same
- * JSON shape is what Backup v5 carries.
+ * JSON shape is what Backup carries (v5+, still current in v6): the
+ * workspace — including each relation's limited-repeat cap
+ * ([TreeBuilder.RelationDef.maxCount]) — is embedded via [toJson] /
+ * [fromJson], so the cap round-trips through backup/restore with no
+ * Backup-side change. Tree text colours live under their own key in
+ * the same preferences file (wiped with all app data, like the
+ * workspace; not part of the backup workspace payload).
  */
 object TreeStore {
 
     private const val KEY = "tree_builder_v1"
+    private const val TEXT_COLORS_KEY = "tree_text_colors_v1"
 
     private fun prefs(context: Context) =
         context.applicationContext
@@ -49,6 +56,45 @@ object TreeStore {
         prefs(context).edit().remove(KEY).apply()
     }
 
+    // ---- Tree text colours (own key: not undoable, not in backup) ----
+
+    fun loadTextColors(context: Context): TreeBuilder.TextColors = try {
+        decodeTextColors(prefs(context).getString(TEXT_COLORS_KEY, null))
+    } catch (t: Throwable) {
+        TreeBuilder.TextColors()
+    }
+
+    fun saveTextColors(context: Context, colors: TreeBuilder.TextColors) {
+        prefs(context).edit()
+            .putString(TEXT_COLORS_KEY, encodeTextColors(colors))
+            .apply()
+    }
+
+    fun encodeTextColors(colors: TreeBuilder.TextColors): String =
+        JSONObject()
+            .put("name", colors.nameArgb ?: JSONObject.NULL)
+            .put("relation", colors.relationArgb ?: JSONObject.NULL)
+            .put("other", colors.otherArgb ?: JSONObject.NULL)
+            .toString()
+
+    fun decodeTextColors(raw: String?): TreeBuilder.TextColors {
+        if (raw.isNullOrBlank()) return TreeBuilder.TextColors()
+        return try {
+            val o = JSONObject(raw)
+            fun colour(key: String): Long? =
+                if (o.isNull(key)) null
+                else o.optLong(key, Long.MIN_VALUE)
+                    .takeIf { it != Long.MIN_VALUE }
+            TreeBuilder.TextColors(
+                nameArgb = colour("name"),
+                relationArgb = colour("relation"),
+                otherArgb = colour("other")
+            )
+        } catch (t: Throwable) {
+            TreeBuilder.TextColors()
+        }
+    }
+
     // ---- JSON (tolerant decode: bad rows are skipped, never fatal) ----
 
     fun encode(workspace: TreeBuilder.Workspace): String =
@@ -72,6 +118,7 @@ object TreeStore {
                     .put("name", rel.customName)
                     .put("repeatable", rel.repeatable)
                     .put("builtin", rel.builtin)
+                    .put("maxCount", rel.maxCount)
             )
         }
         val trees = JSONArray()
@@ -117,7 +164,11 @@ object TreeStore {
                     id = id,
                     customName = o.optString("name"),
                     repeatable = o.optBoolean("repeatable", true),
-                    builtin = o.optBoolean("builtin", false)
+                    builtin = o.optBoolean("builtin", false),
+                    // Absent in pre-cap payloads: 0 = unlimited/once
+                    // exactly as the repeatable flag already meant.
+                    maxCount = o.optInt("maxCount", 0)
+                        .coerceIn(0, TreeBuilder.MAX_RELATION_COUNT)
                 )
             )
         }
