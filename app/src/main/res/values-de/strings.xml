@@ -1137,7 +1137,7 @@
     <string name="b7_clear_cache_warn_body">Gelöscht: nur temporäre Cache-Dateien (%1$s).\n\nBleibt: alles andere — Notizen, Aufzeichnungen, Einstellungen, Gruppen und gespeicherte Designs werden nicht berührt. Lephono kann Cache-Dateien bei Bedarf neu erstellen.</string>
     <string name="b7_clear_data">App-Daten löschen</string>
     <string name="b7_clear_data_warn_title">Alle Lephono-App-Daten löschen?</string>
-    <string name="b7_clear_data_warn_body">Dies setzt Lephono wie eine Neuinstallation zurück. Endgültig gelöscht:\n• Einstellungen\n• Notizen (%1$d) sowie Anrufnotizen, Marken und Erinnerungen\n• Anrufaufzeichnungen (%2$d) und ihr Index\n• Kontakt-Extras: Beziehungen, Tags, Ausblendungen, Foto-Overrides, Gruppeneinstellungen und Bilder\n• Nachrichten-Gruppen- und Unterhaltungseinstellungen\n• SIM-Identitäten und Badges\n• Code-Tresor, Stile, Gruppen und Sperrlisten-Datenbank\n• Gespeicherte Designs (%3$d)\n• Lokale Sicherungen und Diagnose\n• App-Sperr-PIN\n• Cache\n• Anruffilter-/Anrufbildschirm-Einstellungen, ausgeblendete Gruppen, Kontakt-Extras, Aktivitäts- und USSD-Verlauf\n\nEine Sicherung enthält weder Code-Tresor noch App-Sperr-PIN, Anrufliste, Fotos/Bilddateien oder Anrufaufzeichnungen — diese gehen beim Löschen auch nach einer Wiederherstellung verloren.\n\nBleibt:\n• Systemkontakte, Anrufliste und SMS (sie leben in Android, nicht in Lephono)\n• Exportierte Dateien außerhalb der App\n• Standard-App-Rollen und Berechtigungen\n\nAndroid erlaubt einer App nicht, die System-Schaltfläche \'Daten löschen\' selbst zu drücken, daher löscht Lephono alles, was es kontrolliert — derselbe Inhalt. Für die System-Schaltfläche nutzen Sie \'System-App-Info öffnen\' unten. Dies kann nicht rückgängig gemacht werden — exportieren Sie vorher eine Sicherung, wenn Sie unsicher sind.</string>
+    <string name="b7_clear_data_warn_body">Dies setzt Lephono wie eine Neuinstallation zurück. Endgültig gelöscht:\n• Einstellungen\n• Notizen (%1$d) sowie Anrufnotizen, Marken und Erinnerungen\n• Anrufaufzeichnungen (%2$d) und ihr Index\n• Kontakt-Extras: Beziehungen, Tags, Ausblendungen, Foto-Overrides, Gruppeneinstellungen und Bilder\n• Nachrichten-Gruppen- und Unterhaltungseinstellungen\n• SIM-Identitäten und Badges\n• Code-Tresor, Stile, Gruppen und Sperrlisten-Datenbank\n• Gespeicherte Designs (%3$d)\n• Familienstammbäume, Baum-Beziehungstypen und Baum-Textfarben\n• Lokale Sicherungen und Diagnose\n• App-Sperr-PIN\n• Cache\n• Anruffilter-/Anrufbildschirm-Einstellungen, ausgeblendete Gruppen, Kontakt-Extras, Aktivitäts- und USSD-Verlauf\n\nEine Sicherung enthält weder Code-Tresor noch App-Sperr-PIN, Anrufliste, Fotos/Bilddateien (Anruf-Hintergründe, Gruppenbilder, Foto-Overrides), Anrufaufzeichnungen, die Ordnerwahl für geplante Sicherungen noch das Drive-Konto und die Auto-Sicherung — diese gehen beim Löschen auch nach einer Wiederherstellung verloren und müssen neu eingerichtet werden.\n\nBleibt:\n• Systemkontakte, Anrufliste und SMS (sie leben in Android, nicht in Lephono)\n• Exportierte Dateien außerhalb der App\n• Standard-App-Rollen und Berechtigungen\n\nAndroid erlaubt einer App nicht, die System-Schaltfläche \'Daten löschen\' selbst zu drücken, daher löscht Lephono alles, was es kontrolliert — derselbe Inhalt. Für die System-Schaltfläche nutzen Sie \'System-App-Info öffnen\' unten. Dies kann nicht rückgängig gemacht werden — exportieren Sie vorher eine Sicherung, wenn Sie unsicher sind.</string>
     <string name="b7_open_app_info">System-App-Info öffnen</string>
     <string name="b7_auth_title">Bestätigen Sie Ihre Identität</string>
     <string name="b7_auth_body">App-Daten zu löschen ist destruktiv, bestätigen Sie daher zuerst Ihre Identität.</string>
@@ -1666,11 +1666,12 @@
     <string name="mm_ussd_handed_off">An die System-Telefon-App übergeben, die diese Codeart ausführt.</string>
     <string name="mm_ussd_confirm_note">Läuft nur, wenn du auf Ausführen tippst, auf der gewählten SIM. Nichts läuft von selbst aus der Nachricht.</string>
     <string name="ft1_events_tab">Termine</string>
-    <string name="ft1_events_hint">Anstehende Geburtstage und Erinnerungen, die nächsten zuerst.</string>
+    <string name="ft1_events_hint">Geburtstage und Erinnerungen der nächsten 7 Tage, die nächsten zuerst. Überfällige Erinnerungen bleiben sichtbar, bis sie erledigt sind.</string>
     <string name="ft1_events_loading">Termine werden geladen…</string>
-    <string name="ft1_events_empty">Keine anstehenden Geburtstage oder Erinnerungen.</string>
+    <string name="ft1_events_empty">Keine Geburtstage oder Erinnerungen in den nächsten 7 Tagen und nichts Überfälliges.</string>
     <string name="ft1_reason_reminder">Erinnerung</string>
     <string name="ft1_reason_call_reminder">Rückruf-Erinnerung</string>
+    <string name="ft1_overdue">Überfällig</string>
     <string name="ft1_today">Heute</string>
     <string name="ft1_tomorrow">Morgen</string>
     <string name="ft1_in_days">In %1$d Tagen</string>
@@ -1735,8 +1736,6 @@
     <string name="ft10_copy_number">Nummer kopieren</string>
     <string name="ft10_phone_note">Es wird nichts gewählt, bis Sie unten auf Anrufen tippen.</string>
     <string name="ft10_ussd_may_charge">Dieser Code kann Ihre Leitung oder Ihr Guthaben ändern. Prüfen Sie ihn vor dem Ausführen.</string>
-    <string name="ft12_show_speed_dial_title">Kurzwahl anzeigen</string>
-    <string name="ft12_show_speed_dial_summary">Kurzwahlplätze im Telefon-Tab</string>
     <string name="ft12_show_speed_dial_body">Die Leiste mit den Kurzwahlplätzen über der Wähltastatur anzeigen. Ausblenden versteckt nur die Leiste: Deine Plätze bleiben gespeichert und langes Drücken einer Ziffer ruft weiterhin an oder führt ihren Code aus.</string>
     <string name="ft12_show_speed_dial_toggle">Kurzwahlleiste anzeigen</string>
     <string name="ft12_dialpad_toolbar_title">Kopieren/Einfügen-Leiste</string>

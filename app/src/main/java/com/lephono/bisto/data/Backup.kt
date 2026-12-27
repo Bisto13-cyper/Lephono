@@ -86,6 +86,14 @@ import java.util.Locale
  * without them still import; their associations map only where a
  * bare-number member, a field-tag value or a duplicate match makes
  * the target unambiguous, and the rest is reported, not guessed.
+ * Item 4 (no version bump, optional field only): the trees section
+ * also carries the tree text colours (name/relation/other, stored
+ * under their own TreeStore key and previously lost in a wipe even
+ * after a restore) as a "textColors" object inside "trees". Older
+ * files lack it and leave the colours untouched; older readers
+ * ignore the extra key. A trees section with no trees still
+ * restores: its Relationship Manager definitions (incl. the
+ * limited-repeat cap) are data even when every tree was deleted.
  *
  * Deliberately never included: the codes vault (its key lives in the
  * Keystore and cannot leave the device), the app-lock PIN hash, call
@@ -111,7 +119,8 @@ object Backup {
         "Lephono backup v6. May contain: settings (incl. post-call/reconnect), " +
             "per-contact colours and ring modes, groups and their members, contacts, " +
             "messages and message drafts, message/conversation meta and message groups, " +
-            "blocklist, tags, notes, call notes and callmarks, SIM identities, trees, " +
+            "blocklist, tags, notes, call notes and callmarks, SIM identities, " +
+            "trees (incl. tree text colours), " +
             "saved themes, call-screening and call-screen settings, hidden groups, " +
             "per-contact extras, activity/USSD history and call-back reminders. " +
             "Does not contain: call history, contact photos or any other image files " +
@@ -316,6 +325,12 @@ object Backup {
         val messageGroups: List<MessageGroup> = emptyList(),
         /** Tree Builder workspace (v5); null when the file has no trees. */
         val trees: TreeBuilder.Workspace? = null,
+        /**
+         * Tree text colours (item 4, inside the trees section); null
+         * when the file does not carry them (pre-item-4 files), in
+         * which case restore leaves the current colours untouched.
+         */
+        val treeTextColors: TreeBuilder.TextColors? = null,
         /** Message drafts by storage key (v5, with the messages section). */
         val messageDrafts: Map<String, String> = emptyMap(),
         /** v6 appData section; null when the file has none (v1-v5). */
@@ -327,13 +342,21 @@ object Backup {
         /** When the backup was exported (epoch ms), 0 when absent. */
         val exportedAt: Long = 0L
     ) {
+        /**
+         * The trees section carries something restorable: named trees,
+         * Relationship Manager definitions (a workspace with every
+         * tree deleted still has those) or tree text colours.
+         */
+        val hasTreeData: Boolean
+            get() = trees != null || treeTextColors != null
+
         val isEmpty: Boolean
             get() = settings == null && styles.isEmpty() && groups.isEmpty() &&
                 contacts.isEmpty() && messages.isEmpty() && blocklist.isEmpty() &&
                 tags.isEmpty && notes.isEmpty && sims.isEmpty &&
                 messageMeta.isEmpty && conversationMeta.isEmpty &&
                 messageGroups.isEmpty() &&
-                (trees == null || trees.trees.isEmpty()) &&
+                !hasTreeData &&
                 messageDrafts.isEmpty() && appData == null
     }
 
@@ -425,6 +448,7 @@ object Backup {
         conversationMeta: BackupConversationMeta = BackupConversationMeta(),
         messageGroups: List<MessageGroup> = emptyList(),
         trees: TreeBuilder.Workspace? = null,
+        treeTextColors: TreeBuilder.TextColors? = null,
         messageDrafts: Map<String, String> = emptyMap(),
         appData: BackupAppData? = null
     ): String {
@@ -530,8 +554,21 @@ object Backup {
         if (SECTION_TAGS in sections) root.put("tags", tagsToJson(tags))
         if (SECTION_NOTES in sections) root.put("notes", notesToJson(notes))
         if (SECTION_SIMS in sections) root.put("sims", simsToJson(sims))
-        if (SECTION_TREES in sections && trees != null) {
-            root.put("trees", TreeStore.toJson(trees))
+        if (SECTION_TREES in sections &&
+            (trees != null || treeTextColors != null)
+        ) {
+            val treesJson = TreeStore.toJson(
+                trees ?: TreeBuilder.Workspace()
+            )
+            // Item 4: colours ride the trees section; TreeStore.fromJson
+            // ignores the extra key, so older readers still parse.
+            treeTextColors?.let {
+                treesJson.put(
+                    "textColors",
+                    JSONObject(TreeStore.encodeTextColors(it))
+                )
+            }
+            root.put("trees", treesJson)
         }
         if (SECTION_APP_DATA in sections && appData != null) {
             root.put("appData", appDataToJson(appData))
@@ -1157,6 +1194,11 @@ object Backup {
         } catch (t: Throwable) {
             null
         }
+        val treeTextColors = try {
+            TreeStore.loadTextColors(context)
+        } catch (t: Throwable) {
+            null
+        }
         val messageDrafts = try {
             MessageDrafts.all(context)
         } catch (t: Throwable) {
@@ -1217,6 +1259,7 @@ object Backup {
             conversationMeta = conversationMeta,
             messageGroups = messageGroups,
             trees = trees,
+            treeTextColors = treeTextColors,
             messageDrafts = messageDrafts,
             appData = appData
         )
@@ -1435,6 +1478,9 @@ object Backup {
                         ?.let { messageGroupsFromJson(it) } ?: emptyList(),
                     trees = root.optJSONObject("trees")
                         ?.let { TreeStore.fromJson(it) },
+                    treeTextColors = root.optJSONObject("trees")
+                        ?.optJSONObject("textColors")
+                        ?.let { TreeStore.decodeTextColors(it.toString()) },
                     messageDrafts = messageDraftsFromJson(
                         root.optJSONArray("messageDrafts")
                     ),
@@ -2107,16 +2153,26 @@ object Backup {
             }
         }
 
-        if (selection.trees && restored.trees != null &&
-            restored.trees.trees.isNotEmpty()
-        ) {
+        if (selection.trees && restored.hasTreeData) {
             try {
-                val current = TreeStore.load(
-                    context, context.getString(R.string.family_tree_title)
-                )
-                val merged = TreeBuilder.merge(current, restored.trees)
-                TreeStore.save(context, merged)
-                treesApplied = restored.trees.trees.size
+                restored.trees?.let { restoredTrees ->
+                    // No isNotEmpty gate: a workspace whose trees were
+                    // all deleted still carries its Relationship
+                    // Manager definitions (incl. limited-repeat caps),
+                    // and merge keeps this device's trees either way.
+                    val current = TreeStore.load(
+                        context,
+                        context.getString(R.string.family_tree_title)
+                    )
+                    val merged = TreeBuilder.merge(current, restoredTrees)
+                    TreeStore.save(context, merged)
+                    treesApplied = restoredTrees.trees.size
+                }
+                // Absent in pre-item-4 files: colours stay untouched.
+                restored.treeTextColors?.let {
+                    TreeStore.saveTextColors(context, it)
+                    treesApplied++
+                }
             } catch (t: Throwable) {
             }
         }

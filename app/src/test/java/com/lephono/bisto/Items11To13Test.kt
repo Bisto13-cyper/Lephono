@@ -2,13 +2,17 @@ package com.lephono.bisto
 
 import com.lephono.bisto.core.CallHistoryClear
 import com.lephono.bisto.core.DialpadInput
+import com.lephono.bisto.core.PhoneKeyboard
 import com.lephono.bisto.core.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Items 11-13 (1.9.23): editable dialpad entry, visibility settings, clear history. */
+/**
+ * Items 11-13 (1.9.23): editable dialpad entry, visibility settings,
+ * clear history. Plus item 2 (next): no system keyboard in Phone.
+ */
 class Items11To13Test {
 
     // ---- 11: real edits through the editable entry field -------------
@@ -120,6 +124,66 @@ class Items11To13Test {
         assertEquals(
             CallHistoryClear.Outcome.FAILED,
             CallHistoryClear.outcome(deleted = 5, remaining = -1, refused = false)
+        )
+    }
+
+    // ---- Item 2: no system keyboard in Phone, normal elsewhere ------
+
+    @Test
+    fun phoneKeyboardSuppressedModeForcesAlwaysHiddenResize() {
+        // Manifest mode (adjustResize, state unspecified) -> suppressed.
+        val suppressed = PhoneKeyboard.suppressedMode(PhoneKeyboard.ADJUST_RESIZE)
+        assertEquals(
+            PhoneKeyboard.STATE_ALWAYS_HIDDEN or PhoneKeyboard.ADJUST_RESIZE,
+            suppressed
+        )
+        assertTrue(PhoneKeyboard.isSuppressed(suppressed))
+        // Whatever state/adjust the window was in (visible, always
+        // visible, pan, nothing), entering Phone forces the same mode.
+        for (state in 0..5) {
+            for (adjust in listOf(0x00, 0x10, 0x20, 0x30)) {
+                assertEquals(suppressed, PhoneKeyboard.suppressedMode(state or adjust))
+            }
+        }
+        // Idempotent: re-entering / recomposing changes nothing.
+        assertEquals(suppressed, PhoneKeyboard.suppressedMode(suppressed))
+    }
+
+    @Test
+    fun phoneKeyboardRestoredModeIsManifestNormal() {
+        // Leaving Phone restores exactly adjustResize + unspecified,
+        // so search/messages/notes/forms open the keyboard normally.
+        val restored = PhoneKeyboard.restoredMode(
+            PhoneKeyboard.suppressedMode(PhoneKeyboard.ADJUST_RESIZE)
+        )
+        assertEquals(PhoneKeyboard.ADJUST_RESIZE, restored)
+        assertFalse(PhoneKeyboard.isSuppressed(restored))
+        // Round-trip from any starting state/adjust lands on normal.
+        for (state in 0..5) {
+            for (adjust in listOf(0x00, 0x10, 0x20, 0x30)) {
+                assertEquals(
+                    PhoneKeyboard.ADJUST_RESIZE,
+                    PhoneKeyboard.restoredMode(
+                        PhoneKeyboard.suppressedMode(state or adjust)
+                    )
+                )
+            }
+        }
+    }
+
+    @Test
+    fun phoneKeyboardPreservesUnrelatedModeBits() {
+        // SOFT_INPUT_IS_FORWARD_NAVIGATION (0x100) and any other bit
+        // outside the state/adjust masks survive both directions.
+        val forward = 0x100
+        assertEquals(
+            forward or PhoneKeyboard.STATE_ALWAYS_HIDDEN or
+                PhoneKeyboard.ADJUST_RESIZE,
+            PhoneKeyboard.suppressedMode(forward or 0x25)
+        )
+        assertEquals(
+            forward or PhoneKeyboard.ADJUST_RESIZE,
+            PhoneKeyboard.restoredMode(forward or 0x13)
         )
     }
 }

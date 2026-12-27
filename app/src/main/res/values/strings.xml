@@ -1136,7 +1136,7 @@
     <string name="b7_clear_cache_warn_body">Deleted: temporary cache files only (%1$s).\n\nRemains: everything else — notes, recordings, settings, groups and saved themes are not touched. Lephono may rebuild cache files as needed.</string>
     <string name="b7_clear_data">Clear app data</string>
     <string name="b7_clear_data_warn_title">Clear all Lephono app data?</string>
-    <string name="b7_clear_data_warn_body">This resets Lephono like a fresh install. Deleted permanently:\n• Settings and preferences\n• Notes (%1$d) and call notes, marks and reminders\n• Call recordings (%2$d) and their index\n• Contact extras: relations, tags, hidden flags, photo overrides, group settings and images\n• Message-group and conversation settings\n• SIM identities and badges\n• Codes vault, styles, groups and blocklist database\n• Saved themes (%3$d)\n• Local backup copies and diagnostics\n• App-lock PIN\n• Cache\n• Screening/call-screen settings, hidden groups, contact extras, activity and USSD history\n\nA backup does not contain the codes vault, app-lock PIN, call history, photos/image files or call recordings — those are lost in a wipe even after a restore.\n\nRemains:\n• Your system contacts, call log and SMS (they live in Android, not in Lephono)\n• Files you exported (backups, VCF, themes) outside the app\n• Default-app roles and permissions\n\nAndroid does not let an app press the system \'Clear data\' button itself, so Lephono deletes everything it controls, which is the same content. For the system button, use \'Open system App info\' below. This cannot be undone — export a backup first if unsure.</string>
+    <string name="b7_clear_data_warn_body">This resets Lephono like a fresh install. Deleted permanently:\n• Settings and preferences\n• Notes (%1$d) and call notes, marks and reminders\n• Call recordings (%2$d) and their index\n• Contact extras: relations, tags, hidden flags, photo overrides, group settings and images\n• Message-group and conversation settings\n• SIM identities and badges\n• Codes vault, styles, groups and blocklist database\n• Saved themes (%3$d)\n• Family trees, tree relationship types and tree text colours\n• Local backup copies and diagnostics\n• App-lock PIN\n• Cache\n• Screening/call-screen settings, hidden groups, contact extras, activity and USSD history\n\nA backup does not contain the codes vault, app-lock PIN, call history, photos/image files (call backgrounds, group pictures, photo overrides), call recordings, the scheduled-backup folder choice or the Drive account and auto-backup choice — those are lost in a wipe even after a restore and must be set up again.\n\nRemains:\n• Your system contacts, call log and SMS (they live in Android, not in Lephono)\n• Files you exported (backups, VCF, themes) outside the app\n• Default-app roles and permissions\n\nAndroid does not let an app press the system \'Clear data\' button itself, so Lephono deletes everything it controls, which is the same content. For the system button, use \'Open system App info\' below. This cannot be undone — export a backup first if unsure.</string>
     <string name="b7_open_app_info">Open system App info</string>
     <string name="b7_auth_title">Confirm it\'s you</string>
     <string name="b7_auth_body">Clearing app data is destructive, so confirm your identity first.</string>
@@ -1665,11 +1665,12 @@
     <string name="mm_ussd_handed_off">Handed to the system dialer, which runs this kind of code.</string>
     <string name="mm_ussd_confirm_note">Runs only when you tap Run, on the SIM you pick. Nothing runs from the message by itself.</string>
     <string name="ft1_events_tab">Events</string>
-    <string name="ft1_events_hint">Upcoming birthdays and reminders, soonest first.</string>
+    <string name="ft1_events_hint">Birthdays and reminders in the next 7 days, soonest first. Overdue reminders stay until done.</string>
     <string name="ft1_events_loading">Loading events…</string>
-    <string name="ft1_events_empty">No upcoming birthdays or reminders.</string>
+    <string name="ft1_events_empty">No birthdays or reminders in the next 7 days, and nothing overdue.</string>
     <string name="ft1_reason_reminder">Reminder</string>
     <string name="ft1_reason_call_reminder">Call reminder</string>
+    <string name="ft1_overdue">Overdue</string>
     <string name="ft1_today">Today</string>
     <string name="ft1_tomorrow">Tomorrow</string>
     <string name="ft1_in_days">In %1$d days</string>
@@ -1734,8 +1735,6 @@
     <string name="ft10_copy_number">Copy number</string>
     <string name="ft10_phone_note">Nothing is dialled until you tap Call below.</string>
     <string name="ft10_ussd_may_charge">This code may change your line or balance. Check it before running.</string>
-    <string name="ft12_show_speed_dial_title">Show speed dial</string>
-    <string name="ft12_show_speed_dial_summary">Speed-dial slots on the Phone tab</string>
     <string name="ft12_show_speed_dial_body">Show the speed-dial slot strip above the dialpad. Hiding it only hides the strip: your slots stay saved and long-pressing a dialpad digit still calls or runs its code.</string>
     <string name="ft12_show_speed_dial_toggle">Show speed-dial strip</string>
     <string name="ft12_dialpad_toolbar_title">Copy / Paste toolbar</string>

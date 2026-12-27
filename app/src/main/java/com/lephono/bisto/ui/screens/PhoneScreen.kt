@@ -53,8 +53,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalTextInputService
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -80,6 +82,7 @@ import com.lephono.bisto.data.PostCall
 import com.lephono.bisto.core.ActivityLog
 import com.lephono.bisto.core.DialpadInput
 import com.lephono.bisto.core.PhoneHistory
+import com.lephono.bisto.core.PhoneKeyboard
 import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.UssdHistoryStore
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +153,51 @@ fun PhoneScreen(
     }
     fun refocusEntry() {
         try { entryFocus.requestFocus() } catch (t: Throwable) { }
+    }
+    // No system keyboard in Phone (item 2): the dialpad is the keyboard.
+    // Root cause of the keyboard opening anyway: the entry field is
+    // genuinely editable (item 11, for the blinking cursor), and an
+    // editable BasicTextField asks the software keyboard to show on
+    // focus gain and on tap. The old guard, providing a null
+    // LocalTextInputService around the field, no longer does anything:
+    // since Compose 1.7 the field reads LocalSoftwareKeyboardController
+    // (and a platform text-input node), not that local, so its show()
+    // request reached the real controller every time refocusEntry()
+    // ran — on entering Phone, on every digit, on resume.
+    //
+    // Three layers, all scoped to this tab:
+    // 1. The entry field alone gets a keyboard controller whose show()
+    //    is a no-op (see the CompositionLocalProvider at the field), so
+    //    the field's own show requests can never open the IME. Focus,
+    //    cursor, selection and copy/paste are untouched: hiding the IME
+    //    never clears focus, and the text-input session stays alive
+    //    for hardware keys and system paste/cut.
+    // 2. While Phone is composed the activity window runs
+    //    stateAlwaysHidden|adjustResize (core/PhoneKeyboard), so the
+    //    system also cannot auto-show the IME for the focused entry on
+    //    window-focus/resume. Leaving Phone — another tab, or an
+    //    overlay replacing the pager — restores the manifest mode
+    //    (adjustResize, state unspecified), so search, messages, notes
+    //    and forms get the normal keyboard again. Dialogs over the
+    //    dialpad (USSD reply, post-call note) are separate windows and
+    //    keep their keyboard.
+    // 3. Entering Phone, resuming, and the entry gaining focus hide
+    //    any keyboard left open from another tab.
+    val realKeyboard = LocalSoftwareKeyboardController.current
+    fun hideSystemKeyboard() {
+        try { realKeyboard?.hide() } catch (t: Throwable) { }
+    }
+    DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        window?.setSoftInputMode(
+            PhoneKeyboard.suppressedMode(window.attributes.softInputMode)
+        )
+        hideSystemKeyboard()
+        onDispose {
+            window?.setSoftInputMode(
+                PhoneKeyboard.restoredMode(window.attributes.softInputMode)
+            )
+        }
     }
     val lines = model.lines.collectAsState().value
     // Dialpad SIM choice, persisted across launches; null is Auto. A saved
@@ -741,8 +789,8 @@ fun PhoneScreen(
         // cursor brush were never the problem, the cursor simply was
         // not rendered. The field is now genuinely editable (typing,
         // insert/delete at the cursor, selection, system copy/paste),
-        // with the text-input service removed below so no IME opens:
-        // the dialpad below stays the keyboard. Tap to place the
+        // with its keyboard-show requests swallowed below so no IME
+        // opens: the dialpad below stays the keyboard. Tap to place the
         // cursor anywhere, long-press for system selection. No
         // placeholder when empty. Backspace: tap deletes the selection
         // or the character before the cursor; long-press clears all.
@@ -750,12 +798,13 @@ fun PhoneScreen(
         // Keep the entry focused so the blinking cursor is visible
         // while writing: on first show, after every dialpad edit, and
         // when returning to the app.
-        LaunchedEffect(number) { refocusEntry() }
+        LaunchedEffect(number) { refocusEntry(); hideSystemKeyboard() }
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                     refocusEntry()
+                    hideSystemKeyboard()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -783,12 +832,30 @@ fun PhoneScreen(
             } else {
                 MaterialTheme.colorScheme.primary
             }
+            // Item 2, layer 1: this field alone sees a keyboard
+            // controller whose show() does nothing, so the show
+            // requests BasicTextField makes on focus gain and on tap
+            // can never open the system keyboard — the dialpad is the
+            // keyboard. hide() still delegates, so anything that asks
+            // to dismiss the IME really dismisses it. Everything
+            // outside this provider (USSD reply dialog, toolbar chips,
+            // every other tab) keeps the real controller. The field
+            // stays editable, which is what makes Compose draw the
+            // blinking cursor; selection handles/menu, copy/paste and
+            // hardware-key typing are unaffected.
+            val dialpadKeyboard = remember(realKeyboard) {
+                object : SoftwareKeyboardController {
+                    override fun show() {
+                        // Deliberately nothing: no IME in Phone.
+                    }
+
+                    override fun hide() {
+                        realKeyboard?.hide()
+                    }
+                }
+            }
             CompositionLocalProvider(
-                // No IME session for this field (the dialpad is the
-                // keyboard) while staying editable, which is what
-                // makes Compose draw the blinking cursor. System
-                // selection handles/menu are unaffected.
-                LocalTextInputService provides null,
+                LocalSoftwareKeyboardController provides dialpadKeyboard,
                 LocalTextSelectionColors provides TextSelectionColors(
                     handleColor = cursorColor,
                     backgroundColor = cursorColor.copy(alpha = 0.35f)
@@ -843,6 +910,10 @@ fun PhoneScreen(
                         RoundedCornerShape(14.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp)
+                    // Item 2, layer 3: gaining focus hides any IME
+                    // left over from another tab. Hiding never clears
+                    // focus, so the cursor keeps blinking.
+                    .onFocusChanged { if (it.isFocused) hideSystemKeyboard() }
                     .focusRequester(entryFocus)
                     .semantics {
                         contentDescription =

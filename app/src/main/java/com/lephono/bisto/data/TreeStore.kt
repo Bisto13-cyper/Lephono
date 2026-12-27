@@ -19,7 +19,9 @@ import org.json.JSONObject
  * [fromJson], so the cap round-trips through backup/restore with no
  * Backup-side change. Tree text colours live under their own key in
  * the same preferences file (wiped with all app data, like the
- * workspace; not part of the backup workspace payload).
+ * workspace); Backup carries them as a "textColors" object inside
+ * its trees section (item 4), using [encodeTextColors] /
+ * [decodeTextColors], so they survive export -> wipe -> restore.
  */
 object TreeStore {
 
@@ -56,7 +58,7 @@ object TreeStore {
         prefs(context).edit().remove(KEY).apply()
     }
 
-    // ---- Tree text colours (own key: not undoable, not in backup) ----
+    // ---- Tree text colours (own key: not undoable; in backup) ----
 
     fun loadTextColors(context: Context): TreeBuilder.TextColors = try {
         decodeTextColors(prefs(context).getString(TEXT_COLORS_KEY, null))

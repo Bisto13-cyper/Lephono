@@ -92,18 +92,75 @@ class UpcomingEventsTest {
     }
 
     @Test
-    fun remindersFromStartOfTodayKeptOlderDropped() {
+    fun overdueRemindersStayListedUntilDealtWith() {
+        // 1.9.24 item 1 choice: a stored reminder is still active, so
+        // overdue ones (even long overdue) stay visible for attention
+        // instead of vanishing; only future ones past the window wait.
         val events = UpcomingEvents.build(
             today, zone,
             birthdays = emptyList(),
             reminders = listOf(
                 reminder("earlier-today", millis(today, 7)),
                 reminder("yesterday", millis(today.minusDays(1), 23)),
+                reminder("long-overdue", millis(today.minusDays(40), 9)),
+                reminder(
+                    "overdue-call", millis(today.minusDays(2), 9),
+                    kind = UpcomingEvents.Kind.CALL_REMINDER
+                ),
                 reminder("tomorrow", millis(today.plusDays(1), 9))
             )
         )
         assertEquals(
-            listOf("earlier-today", "tomorrow"), events.map { it.title }
+            listOf(
+                "long-overdue", "overdue-call", "yesterday",
+                "earlier-today", "tomorrow"
+            ),
+            events.map { it.title }
+        )
+        assertEquals(-40L, events[0].daysUntil)
+        assertEquals(0L, events[3].daysUntil)
+    }
+
+    @Test
+    fun overdueBirthdayReminderNotListed() {
+        // The birthday has passed and its reminder re-arms yearly;
+        // listing it would pin a past event in the tab.
+        val events = UpcomingEvents.build(
+            today, zone,
+            birthdays = emptyList(),
+            reminders = listOf(
+                reminder(
+                    "bday-past", millis(today.minusDays(1), 9),
+                    lookupKey = "a", isBirthdayReminder = true
+                )
+            )
+        )
+        assertEquals(emptyList<String>(), events.map { it.title })
+    }
+
+    @Test
+    fun windowBoundarySevenDaysInEightDaysOut() {
+        // today = 2026-12-26; +7 = 2027-01-02, +8 = 2027-01-03.
+        val events = UpcomingEvents.build(
+            today, zone,
+            birthdays = listOf(
+                birthday("today-bday", "1990-12-26"),
+                birthday("seven-bday", "1990-01-02"),
+                birthday("eight-bday", "1990-01-03")
+            ),
+            reminders = listOf(
+                reminder("today-rem", millis(today, 18)),
+                reminder("seven-rem", millis(today.plusDays(7), 9)),
+                reminder("eight-rem", millis(today.plusDays(8), 9))
+            )
+        )
+        assertEquals(
+            setOf("today-bday", "seven-bday", "today-rem", "seven-rem"),
+            events.map { it.title }.toSet()
+        )
+        assertEquals(
+            listOf(0L, 0L, 7L, 7L),
+            events.map { it.daysUntil }.sorted()
         )
     }
 
@@ -146,7 +203,7 @@ class UpcomingEventsTest {
                     "call-1", millis(today.plusDays(1), 18),
                     kind = UpcomingEvents.Kind.CALL_REMINDER
                 ),
-                reminder("later", millis(today.plusDays(10), 9))
+                reminder("later", millis(today.plusDays(3), 9))
             ),
             limit = 2
         )

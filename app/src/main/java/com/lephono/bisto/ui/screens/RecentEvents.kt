@@ -55,7 +55,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Recent > Events (1.9.23 item 1): upcoming birthdays and reminders as
+ * Recent > Events (1.9.23 item 1, windowed in 1.9.24 item 1):
+ * birthdays and reminders due today or within the next 7 days — plus
+ * overdue active reminders, which stay until dealt with — as
  * chronological cards. Birthdays come from the contacts provider Event
  * rows with the Lephono-local override (ContactMeta.localBirthday) taking
  * precedence exactly as the contact screen resolves it; reminders come
@@ -286,9 +288,10 @@ private fun eventDateLine(
     event: UpcomingEvents.Event,
     arabic: Boolean
 ): String {
-    val relative = when (event.daysUntil) {
-        0L -> stringResource(R.string.ft1_today)
-        1L -> stringResource(R.string.ft1_tomorrow)
+    val relative = when {
+        event.daysUntil < 0 -> stringResource(R.string.ft1_overdue)
+        event.daysUntil == 0L -> stringResource(R.string.ft1_today)
+        event.daysUntil == 1L -> stringResource(R.string.ft1_tomorrow)
         else -> stringResource(
             R.string.ft1_in_days, event.daysUntil.toInt()
         )

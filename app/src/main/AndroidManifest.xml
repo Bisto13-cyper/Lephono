@@ -85,7 +85,12 @@
 
         <!-- allowEmbedded + resizeableActivity: required for Android
              chat bubbles (SmsBubbles); without allowEmbedded the system
-             silently shows the bubble notification as a plain one. -->
+             silently shows the bubble notification as a plain one.
+             windowSoftInputMode adjustResize is the normal mode for
+             search/messages/notes/forms; the Phone tab alone overrides
+             it at runtime to stateAlwaysHidden while composed (the
+             dialpad is its keyboard) and restores this on leaving —
+             see core/PhoneKeyboard.kt. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

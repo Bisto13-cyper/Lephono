@@ -1,5 +1,7 @@
 package com.lephono.bisto
 
+import com.lephono.bisto.core.Relations
+import com.lephono.bisto.core.SectionThemeOverride
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.TreeBuilder
 import com.lephono.bisto.core.SimIdentity
@@ -19,6 +21,7 @@ import com.lephono.bisto.platform.ScreeningAction
 import com.lephono.bisto.platform.ScreeningConfig
 import com.lephono.bisto.platform.ScreeningLogEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -332,5 +335,226 @@ class BackupRoundTripTest {
             Backup.Inspection.TOO_NEW, Backup.inspect(v7)
         )
         assertTrue(Backup.parse(v7).isEmpty)
+    }
+
+    // ---- Item 4: tree / graph / themes / settings in backup -----------
+
+    @Test
+    fun treeTextColorsAndRelationCapsRoundTrip() {
+        var workspace = (TreeBuilder.createTree(
+            TreeBuilder.Workspace(), "t1", "Family",
+            TreeBuilder.Node("root", "me", "Me", "0100", TreeBuilder.SELF)
+        ) as TreeBuilder.Result.Ok).workspace
+        // Limited-repeat custom type + a capped built-in type.
+        workspace = (TreeBuilder.addRelationship(
+            workspace, "custom:mentor", "Mentor", true, maxCount = 3
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.updateRelationship(
+            workspace, "wife", null, true, maxCount = 2
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = (TreeBuilder.createTree(
+            workspace, "t2", "Work",
+            TreeBuilder.Node("me2", "me", "Me", "0100", TreeBuilder.SELF)
+        ) as TreeBuilder.Result.Ok).workspace
+        val colors = TreeBuilder.TextColors(
+            nameArgb = 0xFF112233L,
+            relationArgb = 0xFF445566L,
+            otherArgb = null
+        )
+        val text = Backup.exportFull(
+            settings = Settings(),
+            styles = emptyMap(),
+            groups = emptyList(),
+            membership = emptyMap(),
+            contacts = emptyList(),
+            messages = emptyList(),
+            blocklist = emptyList(),
+            trees = workspace,
+            treeTextColors = colors
+        )
+        val restored = Backup.parse(text)
+        assertTrue(restored.hasTreeData)
+        assertEquals(colors, restored.treeTextColors)
+        assertEquals(
+            TreeBuilder.ensureDefaults(workspace), restored.trees
+        )
+        assertEquals(
+            3, restored.trees?.relation("custom:mentor")?.maxCount
+        )
+        assertEquals(2, restored.trees?.relation("wife")?.maxCount)
+        assertEquals(2, restored.trees?.trees?.size)
+    }
+
+    @Test
+    fun emptyWorkspaceStillCarriesRelationDefsAndColors() {
+        // Every tree deleted: the Relationship Manager definitions and
+        // the text colours are still user data and must restore.
+        var workspace = (TreeBuilder.addRelationship(
+            TreeBuilder.Workspace(), "custom:mentor", "Mentor", true,
+            maxCount = 3
+        ) as TreeBuilder.Result.Ok).workspace
+        workspace = workspace.copy(trees = emptyList(), activeTreeId = "")
+        val colors = TreeBuilder.TextColors(nameArgb = 0xFF010203L)
+        val text = Backup.exportFull(
+            settings = Settings(),
+            styles = emptyMap(),
+            groups = emptyList(),
+            membership = emptyMap(),
+            contacts = emptyList(),
+            messages = emptyList(),
+            blocklist = emptyList(),
+            trees = workspace,
+            treeTextColors = colors
+        )
+        val restored = Backup.parse(text)
+        assertTrue(restored.hasTreeData)
+        assertEquals(colors, restored.treeTextColors)
+        assertEquals(
+            3, restored.trees?.relation("custom:mentor")?.maxCount
+        )
+        // A colors-only export (no workspace value) also round-trips.
+        val colorsOnly = Backup.parse(
+            Backup.exportFull(
+                settings = Settings(),
+                styles = emptyMap(),
+                groups = emptyList(),
+                membership = emptyMap(),
+                contacts = emptyList(),
+                messages = emptyList(),
+                blocklist = emptyList(),
+                treeTextColors = colors
+            )
+        )
+        assertEquals(colors, colorsOnly.treeTextColors)
+    }
+
+    @Test
+    fun oldFileWithoutTextColorsLeavesThemAbsent() {
+        // Pre-item-4 v6 file: trees section present, no textColors key.
+        // Parse must report absence (null), never defaults, so restore
+        // leaves the current colours untouched.
+        val old = """
+            {"format":"lephono-backup","version":6,
+             "sections":["trees"],
+             "trees":{"activeTreeId":"","relationships":[],"trees":[]}}
+        """.trimIndent()
+        val restored = Backup.parse(old)
+        assertNull(restored.treeTextColors)
+        assertTrue(Backup.SECTION_TREES in restored.sectionsPresent)
+    }
+
+    @Test
+    fun graphRelationsRoundTripWithModeInverseAndPair() {
+        val appData = Backup.BackupAppData(
+            contactMeta = mapOf(
+                "lookup-a" to ContactMeta.Meta(
+                    relations = listOf(
+                        ContactMeta.Relation(
+                            lookupKey = "lookup-b",
+                            nameSnapshot = "B",
+                            kind = ContactMeta.Relation.CUSTOM,
+                            label = "mentor",
+                            mode = Relations.MODE_CUSTOM_RECIPROCAL,
+                            inverseLabel = "student",
+                            pairId = "pair-1"
+                        ),
+                        ContactMeta.Relation(
+                            lookupKey = "lookup-c",
+                            nameSnapshot = "C",
+                            kind = ContactMeta.Relation.SPOUSE,
+                            label = "wife",
+                            mode = Relations.MODE_RECIPROCAL,
+                            inverseLabel = "",
+                            pairId = "pair-2"
+                        )
+                    )
+                )
+            )
+        )
+        val restored = Backup.parse(
+            Backup.exportFull(
+                settings = Settings(),
+                styles = emptyMap(),
+                groups = emptyList(),
+                membership = emptyMap(),
+                contacts = emptyList(),
+                messages = emptyList(),
+                blocklist = emptyList(),
+                appData = appData
+            )
+        )
+        assertEquals(appData, restored.appData)
+        val relations = restored.appData?.contactMeta
+            ?.get("lookup-a")?.relations.orEmpty()
+        assertEquals(Relations.MODE_CUSTOM_RECIPROCAL, relations[0].mode)
+        assertEquals("student", relations[0].inverseLabel)
+        assertEquals("pair-1", relations[0].pairId)
+    }
+
+    @Test
+    fun currentThemeAndSavedThemeSettingsRoundTrip() {
+        val settings = Settings(
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM,
+            customAccent = 0xFF123456.toInt(),
+            tabThemes = mapOf(
+                "contacts" to Settings.THEME_AMOLED,
+                "messages" to Settings.THEME_LIGHT,
+                "groups" to Settings.THEME_MIDNIGHT
+            ),
+            customThemeBackground = 0xFF101010.toInt(),
+            customThemeSurface = 0xFF202020.toInt(),
+            customThemeText = 0xFFEEEEEE.toInt(),
+            customThemeShadow = 0xFF000000.toInt(),
+            fontScale = 1.15f,
+            fontStyle = Settings.FONT_SERIF,
+            sectionThemes = mapOf(
+                "phone" to SectionThemeOverride(
+                    background = 0xFF111111.toInt(),
+                    text = 0xFF222222.toInt(),
+                    accent = 0xFF333333.toInt(),
+                    shadow = 0xFF444444.toInt(),
+                    fontScale = 1.2f,
+                    fontStyle = Settings.FONT_MONO
+                )
+            ),
+            iconStyle = Settings.ICON_OUTLINE,
+            tabIcons = mapOf("phone" to "dialpad", "notes" to "note_page"),
+            iconFillColor = 0xFFABCDEF.toInt(),
+            iconStateMode = Settings.ICON_STATE_UNIFORM
+        )
+        val saved = SavedThemes.SavedTheme(
+            id = "th-full", name = "Full", createdAt = 10L,
+            updatedAt = 20L, theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM,
+            customAccent = 0xFF123456.toInt(),
+            customBackground = 0xFF101010.toInt(),
+            customSurface = 0xFF202020.toInt(),
+            customText = 0xFFEEEEEE.toInt(),
+            tabThemes = mapOf("contacts" to Settings.THEME_AMOLED),
+            textColor = 0xFFEEEEEE.toInt(),
+            shadowColor = 0xFF000000.toInt(),
+            fontScale = 1.15f,
+            fontStyle = Settings.FONT_SERIF,
+            sectionThemes = com.lephono.bisto.core.ThemeEngine
+                .encodeSectionThemes(settings.sectionThemes)
+        )
+        val restored = Backup.parse(
+            Backup.exportFull(
+                settings = settings,
+                styles = emptyMap(),
+                groups = emptyList(),
+                membership = emptyMap(),
+                contacts = emptyList(),
+                messages = emptyList(),
+                blocklist = emptyList(),
+                appData = Backup.BackupAppData(
+                    savedThemes = listOf(saved)
+                )
+            )
+        )
+        // Every Settings field, theme-owned or not, survives exactly.
+        assertEquals(settings, restored.settings)
+        assertEquals(listOf(saved), restored.appData?.savedThemes)
     }
 }

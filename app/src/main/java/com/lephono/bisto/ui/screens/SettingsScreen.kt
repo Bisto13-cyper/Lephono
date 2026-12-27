@@ -337,8 +337,6 @@ private fun SettingsCategoryScreen(
                     HorizontalDivider()
                     ManagerNavRow(R.string.speed_dial, R.string.speed_dial_body) { onOpenManager("speeddial") }
                     HorizontalDivider()
-                    ManagerNavRow(R.string.ft12_show_speed_dial_title, R.string.ft12_show_speed_dial_summary) { onOpenManager("speeddialshow") }
-                    HorizontalDivider()
                     ManagerNavRow(R.string.ft12_dialpad_toolbar_title, R.string.ft12_dialpad_toolbar_summary) { onOpenManager("dialpadtoolbar") }
                     HorizontalDivider()
                     ManagerNavRow(R.string.sms_role, R.string.settings_sms_role_summary) { onOpenManager("smsrole") }
@@ -1004,7 +1002,6 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "icons" to R.string.s18_icons_title,
     "backup" to R.string.s18_backup_title,
     "speeddial" to R.string.speed_dial,
-    "speeddialshow" to R.string.ft12_show_speed_dial_title,
     "dialpadtoolbar" to R.string.ft12_dialpad_toolbar_title,
     "diagnostics" to R.string.s18_diag_title,
     "features" to R.string.s18_features_title,
@@ -1090,7 +1087,6 @@ private fun ManagerScreen(
             "icons" -> IconManager(settings, set)
             "backup" -> BackupManager(model, settings)
             "speeddial" -> SpeedDialManager(model, settings, set)
-            "speeddialshow" -> SpeedDialShowManager(settings, set)
             "dialpadtoolbar" -> DialpadToolbarManager(settings, set)
             "diagnostics" -> DiagnosticsManager()
             "features" -> FeatureTogglesManager(settings, set)
@@ -4989,31 +4985,6 @@ private fun IconManager(settings: Settings, set: ((Settings) -> Settings) -> Uni
 // ---- Backup Manager ---------------------------------------------------------------------
 
 /**
- * Item 17: the one place speed-dial numbers are edited (keys 1-9, long
- * press on the dialpad). Reached from Phone settings; no copy of these
- * fields lives anywhere else.
- */
-/**
- * Item 12: show/hide the speed-dial strip, in its own screen per the
- * tap-row rule. UI only — hiding never clears slots and long-pressing
- * a dialpad digit keeps working (PhoneScreen gates only the strip).
- */
-@Composable
-private fun SpeedDialShowManager(
-    settings: Settings,
-    set: ((Settings) -> Settings) -> Unit
-) {
-    SectionCard {
-        ManagerTitle(R.string.ft12_show_speed_dial_title)
-        ManagerBody(R.string.ft12_show_speed_dial_body)
-        ToggleRow(
-            titleRes = R.string.ft12_show_speed_dial_toggle,
-            checked = settings.showSpeedDialStrip
-        ) { v -> set { it.copy(showSpeedDialStrip = v) } }
-    }
-}
-
-/**
  * Item 12: show/hide the Copy / Select all / Paste row under the
  * dialpad entry, in its own screen. Hiding it leaves system text
  * selection on the entry field untouched.
@@ -5033,6 +5004,14 @@ private fun DialpadToolbarManager(
     }
 }
 
+/**
+ * Item 17: the one place speed-dial numbers are edited (keys 1-9, long
+ * press on the dialpad). Reached from Phone settings; no copy of these
+ * fields lives anywhere else. Since 1.9.24 item 3 the show/hide strip
+ * toggle (item 12) also lives here, as the canonical place for it —
+ * UI only: hiding never clears slots and long-pressing a dialpad digit
+ * keeps working (PhoneScreen gates only the strip).
+ */
 @Composable
 private fun SpeedDialManager(
     model: AppModel,
@@ -5058,6 +5037,11 @@ private fun SpeedDialManager(
     SectionCard {
         ManagerTitle(R.string.speed_dial)
         ManagerBody(R.string.speed_dial_body)
+        ToggleRow(
+            titleRes = R.string.ft12_show_speed_dial_toggle,
+            checked = settings.showSpeedDialStrip
+        ) { v -> set { it.copy(showSpeedDialStrip = v) } }
+        ManagerBody(R.string.ft12_show_speed_dial_body)
         // Nine slots, empty by default (item 7). Each slot: edit the
         // number/USSD code, pick a person, tap to call/run, or clear.
         // Every change persists immediately through Settings/Prefs.
@@ -5303,7 +5287,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         restoreTags = !restored.tags.isEmpty
                         restoreNotes = !restored.notes.isEmpty
                         restoreSims = !restored.sims.isEmpty
-                        restoreTrees = restored.trees?.trees?.isNotEmpty() == true
+                        restoreTrees = restored.hasTreeData
                         restoreAppData = restored.appData != null
                         status = null
                     }
@@ -5378,7 +5362,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         restoreTags = !restored.tags.isEmpty
         restoreNotes = !restored.notes.isEmpty
         restoreSims = !restored.sims.isEmpty
-        restoreTrees = restored.trees?.trees?.isNotEmpty() == true
+        restoreTrees = restored.hasTreeData
         restoreAppData = restored.appData != null
         status = null
     }
@@ -5465,7 +5449,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                     pending.trees?.trees?.size ?: 0
                 ),
                 checked = restoreTrees,
-                enabled = pending.trees?.trees?.isNotEmpty() == true,
+                enabled = pending.hasTreeData,
                 onChange = { restoreTrees = it }
             )
             RestoreCheckRow(

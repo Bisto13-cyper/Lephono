@@ -13,6 +13,13 @@ import java.time.temporal.ChronoUnit
  */
 object UpcomingEvents {
 
+    /**
+     * Recent > Events window (1.9.24 item 1): only events due today or
+     * within this many days are listed. Overdue reminders are the one
+     * exception — see [build].
+     */
+    const val WINDOW_DAYS: Long = 7
+
     enum class Kind { BIRTHDAY, REMINDER, CALL_REMINDER }
 
     data class BirthdayInput(
@@ -84,10 +91,17 @@ object UpcomingEvents {
     }
 
     /**
-     * Merged upcoming events, soonest first, capped at [limit].
-     * Birthdays always contribute their next occurrence (today included).
-     * Reminders are kept from the start of today onward, so one that
-     * fired earlier today is still visible today instead of vanishing.
+     * Merged events for the next [WINDOW_DAYS] days, soonest first,
+     * capped at [limit]. A birthday contributes its next occurrence
+     * only when that falls today or within [WINDOW_DAYS] days; a
+     * reminder due more than [WINDOW_DAYS] days out is likewise left
+     * for later. Overdue reminders stay listed however old they are:
+     * a stored reminder is still active (it remains stored as due
+     * until completed, deleted or followed up), so it needs attention
+     * rather than silently vanishing. The exception is an overdue
+     * birthday reminder: the birthday has passed and the reminder
+     * re-arms for next year, so listing it would duplicate a past
+     * event forever.
      */
     fun build(
         today: LocalDate,
@@ -96,7 +110,6 @@ object UpcomingEvents {
         reminders: List<ReminderInput>,
         limit: Int = 100
     ): List<Event> {
-        val startOfToday = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val out = ArrayList<Event>()
 
         val seenContacts = HashSet<String>()
@@ -105,6 +118,7 @@ object UpcomingEvents {
                 continue
             }
             val date = nextBirthdayDate(input.birthday, today) ?: continue
+            if (ChronoUnit.DAYS.between(today, date) > WINDOW_DAYS) continue
             val birthYear = Birthday.parse(input.birthday)?.year
             out.add(
                 Event(
@@ -137,9 +151,11 @@ object UpcomingEvents {
         val seenReminders = HashSet<String>()
         for (input in reminders) {
             if (!seenReminders.add(input.id)) continue
-            if (input.triggerAt < startOfToday) continue
             val date = java.time.Instant.ofEpochMilli(input.triggerAt)
                 .atZone(zone).toLocalDate()
+            val daysUntil = ChronoUnit.DAYS.between(today, date)
+            if (daysUntil > WINDOW_DAYS) continue
+            if (daysUntil < 0 && input.isBirthdayReminder) continue
             if (input.isBirthdayReminder &&
                 (input.lookupKey to date) in birthdayDays
             ) {
@@ -154,7 +170,7 @@ object UpcomingEvents {
                     date = date,
                     sortMillis = input.triggerAt,
                     triggerAt = input.triggerAt,
-                    daysUntil = ChronoUnit.DAYS.between(today, date),
+                    daysUntil = daysUntil,
                     turningAge = null,
                     contactId = input.contactId,
                     lookupKey = input.lookupKey,
