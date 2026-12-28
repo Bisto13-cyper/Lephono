@@ -15,7 +15,7 @@ import java.nio.charset.CodingErrorAction
 /**
  * Android side of item 8 import/export: builds the selected export in
  * each format, parses an import file (VCF / CSV / Lephono backup
- * JSON, including a Drive-downloaded backup) into candidates with
+ * JSON) into candidates with
  * their group and per-field tag associations, and applies a
  * confirmed selection. Duplicates follow the user's policy only:
  * skip leaves the existing contact's fields untouched, merge adds
@@ -417,7 +417,7 @@ object ContactTransferData {
     }
 
     /**
-     * Plan from a parsed backup (file or Drive download). Group/tag
+     * Plan from a parsed backup file. Group/tag
      * associations map by source lookup key when the file carries one;
      * older files map only unambiguous bare-number members and
      * field-tag values, the rest counted unmapped per group/tag.

@@ -74,28 +74,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import com.lephono.bisto.ui.lephonoActionIcon
-
-/** Localised wording for a relation kind (custom keeps the user's label). */
-@Composable
-fun relationKindLabel(kind: String, label: String = ""): String =
-    when (kind) {
-        Relations.WIFE -> stringResource(R.string.rg_kind_wife)
-        Relations.HUSBAND -> stringResource(R.string.rg_kind_husband)
-        Relations.SPOUSE -> stringResource(R.string.c18_relation_spouse)
-        Relations.FATHER -> stringResource(R.string.rg_kind_father)
-        Relations.MOTHER -> stringResource(R.string.rg_kind_mother)
-        Relations.PARENT -> stringResource(R.string.rg_kind_parent)
-        Relations.SON -> stringResource(R.string.rg_kind_son)
-        Relations.DAUGHTER -> stringResource(R.string.rg_kind_daughter)
-        Relations.CHILD -> stringResource(R.string.rg_kind_child)
-        Relations.BROTHER -> stringResource(R.string.rg_kind_brother)
-        Relations.SISTER -> stringResource(R.string.rg_kind_sister)
-        Relations.SIBLING -> stringResource(R.string.rg_kind_sibling)
-        Relations.FAMILY -> stringResource(R.string.c18_relation_family)
-        Relations.FRIEND -> stringResource(R.string.rg_kind_friend)
-        Relations.COLLEAGUE -> stringResource(R.string.c18_relation_colleague)
-        else -> label.ifBlank { stringResource(R.string.c18_relation_custom) }
-    }
+import com.lephono.bisto.ui.relationKindLabel
 
 private const val MAX_NODES = 80
 

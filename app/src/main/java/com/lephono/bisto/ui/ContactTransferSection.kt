@@ -45,7 +45,6 @@ import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactTransfer
 import com.lephono.bisto.data.ContactTransferData
-import com.lephono.bisto.ui.screens.DriveBackupSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,18 +56,12 @@ import kotlinx.coroutines.withContext
  * duplicates, and combines all / groups / tags / individuals the
  * same way before anything is written. The picker is MIME-filtered
  * to the supported formats (VCF, CSV, Lephono backup JSON) and the
- * picked file is still content-validated, so a mislabelled file from
- * any route — including Google Drive chosen inside the system
- * picker, which is a file route, not Drive sign-in — is refused
- * with a clear message instead of being parsed on trust.
+ * picked file is still content-validated, so a mislabelled file is
+ * refused with a clear message instead of being parsed on trust.
  *
- * Signed-in Drive backup is embedded below ([DriveBackupSection]):
- * it backs up everything, and a downloaded backup lands in this
- * section's selective import preview (contacts/groups/tags only;
- * full restore incl. messages/settings stays in Backup Manager).
- * OAuth refusals surface verbatim there; nothing reports success
- * that did not happen. Selected export to Drive goes through the
- * system picker choosing Drive as the destination.
+ * Item 5: Drive is not an import/export destination here — no
+ * Drive buttons and no embedded Drive card. Signed-in Google Drive
+ * backup/restore lives in Backup Manager only.
  *
  * Coordinator wiring (Settings): render this inside
  * ImportExportManager, e.g. `ContactTransferSection(model)`, and
@@ -79,8 +72,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ContactTransferSection(
     model: AppModel,
-    onStatus: (String) -> Unit = {},
-    showDrive: Boolean = true
+    onStatus: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -88,7 +80,6 @@ fun ContactTransferSection(
     val systemGroups = model.systemGroups.collectAsState().value
     val myGroups = model.myGroups.collectAsState().value
     val membership = model.myMembership.collectAsState().value
-    val settings = model.settings.collectAsState().value
 
     var tick by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -725,40 +716,6 @@ fun ContactTransferSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
-        }
-    }
-
-    if (showDrive) {
-        Text(
-            stringResource(R.string.ft8_drive_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-        DriveBackupSection(settings) { restored ->
-            scope.launch {
-                try {
-                    val parsed = withContext(Dispatchers.IO) {
-                        ContactTransferData.fromRestored(restored, contacts)
-                    }
-                    showPlan(parsed)
-                    report(
-                        context.getString(
-                            R.string.ft8_import_summary,
-                            parsed.candidates.size,
-                            parsed.duplicateCount,
-                            parsed.badCount
-                        )
-                    )
-                } catch (t: Throwable) {
-                    report(
-                        context.getString(
-                            R.string.ft8_import_failed,
-                            t.message ?: t.javaClass.simpleName
-                        )
-                    )
-                }
-            }
         }
     }
 

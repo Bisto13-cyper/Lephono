@@ -62,7 +62,6 @@ import com.lephono.bisto.data.ContactExtras
 import com.lephono.bisto.data.ContactMeta
 import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.ContactsWriter
-import com.lephono.bisto.data.VCard
 import com.lephono.bisto.data.Db
 import com.lephono.bisto.data.GroupImages
 import com.lephono.bisto.data.GroupPrefs
@@ -70,14 +69,12 @@ import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.BlockedLabel
-import com.lephono.bisto.ui.ContactTransferDialog
-import com.lephono.bisto.ui.CsvImportExportActions
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.groupSavedWhere
 import com.lephono.bisto.ui.PhotoAvatar
-import com.lephono.bisto.ui.TagDot
 import com.lephono.bisto.ui.localizeDigits
+import com.lephono.bisto.ui.relationKindLabel
 import com.lephono.bisto.ui.lephonoActionIcon
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -116,7 +113,9 @@ fun ContactsScreen(
     var choosingCallFor by remember { mutableStateOf<Group?>(null) }
     var choosingMessageFor by remember { mutableStateOf<Group?>(null) }
     var memberNumberDraft by remember { mutableStateOf("") }
-    // 1.8: sort mode (persisted), hidden set, import/export status + pending import.
+    // 1.8: sort mode (persisted), hidden set. Import/export lives in
+    // Settings only (Contacts settings > Import/Export, Backup Manager);
+    // the Contacts tab itself offers no import/export/transfer entry.
     var sortMode by remember { mutableStateOf(ContactMeta.sortMode(context)) }
     // Batch 4: Open Graph tab (relationship graph) at the top of Contacts.
     var graphTab by rememberSaveable { mutableStateOf(false) }
@@ -124,9 +123,6 @@ fun ContactsScreen(
     var blockedTab by rememberSaveable { mutableStateOf(false) }
     var editGroupHidden by remember { mutableStateOf(false) }
     var metaTick by remember { mutableStateOf(0) }
-    var importStatus by remember { mutableStateOf<String?>(null) }
-    var pendingImport by remember { mutableStateOf<List<VCard.Parsed>?>(null) }
-    var showTransfer by remember { mutableStateOf(false) }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
@@ -221,6 +217,11 @@ fun ContactsScreen(
         ContactTags.assignments(context)
     }
     val tagsById = remember(allTags) { allTags.associateBy { it.id } }
+    // Relationship-graph edges for the list rows: rows show the contact's
+    // relationship label(s) instead of tag chips (tags still searchable).
+    val relationEdges = remember(metaTick, contacts) {
+        ContactMeta.relationEdges(context)
+    }
 
     val filtered = remember(
         query, visibleContacts, effectiveGroupFilter, sortMode, calls,
@@ -251,110 +252,6 @@ fun ContactsScreen(
         sortContacts(list, sortMode, calls)
     }
     val favourites = remember(visibleContacts) { visibleContacts.filter { it.starred } }
-
-    // ---- 1.8 VCF import/export (SAF); Batch 3: shared import engine ----
-    // Duplicate handling (skip/merge/new) is chosen in the confirmation
-    // dialog below; the write itself is AppModel.importParsed, the same
-    // path Settings > Contacts > Import/Export uses.
-    fun doImport(parsed: List<VCard.Parsed>, mode: String) {
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val (added, merged, skipped) = model.importParsed(parsed, mode)
-            val status = context.getString(R.string.c18_import_done, added, merged, skipped)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                importStatus = status
-                metaTick++
-                model.refreshContacts()
-            }
-        }
-    }
-
-    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) {
-            importStatus = context.getString(R.string.ft8_cancelled)
-        } else {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                // MIME-filtered picker + content validation: a
-                // mislabelled file is refused, not parsed on trust.
-                val outcome = try {
-                    val file = com.lephono.bisto.data.ContactTransferData
-                        .readImportFile(context, uri)
-                    when (com.lephono.bisto.core.ContactTransfer.validate(
-                        file.mime, file.displayName, file.text,
-                        setOf(
-                            com.lephono.bisto.core.ContactTransfer
-                                .Format.VCF
-                        )
-                    )) {
-                        is com.lephono.bisto.core.ContactTransfer
-                            .Validation.Accepted ->
-                            VCard.parse(file.text) to null
-                        is com.lephono.bisto.core.ContactTransfer
-                            .Validation.Rejected ->
-                            emptyList<VCard.Parsed>() to context.getString(
-                                R.string.ft8_unsupported,
-                                file.displayName ?: file.mime ?: ""
-                            )
-                    }
-                } catch (t: Throwable) {
-                    emptyList<VCard.Parsed>() to context.getString(
-                        R.string.ft8_import_failed,
-                        t.message ?: t.javaClass.simpleName
-                    )
-                }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    val (parsed, error) = outcome
-                    when {
-                        error != null -> importStatus = error
-                        parsed.isEmpty() -> importStatus =
-                            context.getString(R.string.c18_import_none)
-                        else -> pendingImport = parsed
-                    }
-                }
-            }
-        }
-    }
-
-    val exportAllLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/x-vcard")
-    ) { uri ->
-        if (uri == null) {
-            importStatus = context.getString(R.string.ft8_cancelled)
-        } else {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                // Groups (CATEGORIES) and per-field tags ride along;
-                // success/failure is reported, never silent.
-                val message = try {
-                    val text = com.lephono.bisto.data.ContactTransferData
-                        .buildExport(
-                            context,
-                            com.lephono.bisto.core.ContactTransfer
-                                .Format.VCF,
-                            visibleContacts, systemGroups, myGroups,
-                            myMembership
-                        )
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("no output stream")
-                    context.getString(
-                        R.string.ft8_export_done, visibleContacts.size, "VCF"
-                    )
-                } catch (t: Throwable) {
-                    context.getString(
-                        R.string.ft8_export_failed,
-                        t.message ?: t.javaClass.simpleName
-                    )
-                }
-                kotlinx.coroutines.withContext(
-                    kotlinx.coroutines.Dispatchers.Main
-                ) {
-                    importStatus = message
-                }
-            }
-        }
-    }
-
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -732,7 +629,7 @@ fun ContactsScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
                 )
 
-                // 1.8: sorting + VCF import/export tools.
+                // 1.8: sorting tools (import/export is Settings-only).
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -757,42 +654,7 @@ fun ContactsScreen(
                             label = { Text(stringResource(label)) }
                         )
                     }
-                    TextButton(onClick = {
-                        importLauncher.launch(
-                            com.lephono.bisto.core.ContactTransfer.VCF_MIMES
-                        )
-                    }) { Text(stringResource(R.string.c18_import_vcf)) }
-                    TextButton(onClick = { exportAllLauncher.launch("lephono-contacts.vcf") }) {
-                        Text(stringResource(R.string.c18_export_all))
-                    }
-                    CsvImportExportActions(
-                        model = model,
-                        exportContacts = visibleContacts,
-                        compact = true,
-                        onStatus = { importStatus = it },
-                        onImported = { metaTick++ }
-                    )
-                    TextButton(onClick = { showTransfer = true }) {
-                        Text(stringResource(R.string.ft8_open))
-                    }
                 }
-                if (importStatus != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            importStatus ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { importStatus = null }) {
-                            Text(stringResource(R.string.close))
-                        }
-                    }
-                }
-
                 if (showGroups && visibleSystemGroups.isNotEmpty()) {
                     LazyRow(
                         modifier = Modifier
@@ -929,28 +791,26 @@ fun ContactsScreen(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
-                                val contactTags = tagAssignments[c.lookupKey]
-                                    ?.mapNotNull { tagsById[it] }
-                                    .orEmpty()
-                                if (contactTags.isNotEmpty()) {
-                                    Row(
-                                        horizontalArrangement =
-                                            Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                val relationLabels =
+                                    com.lephono.bisto.core.Relations
+                                        .labelsForContact(
+                                            relationEdges, c.lookupKey
+                                        )
+                                if (relationLabels.isNotEmpty()) {
+                                    Text(
+                                        text = relationLabels.take(3)
+                                            .map { (kind, label) ->
+                                                relationKindLabel(kind, label)
+                                            }
+                                            .joinToString(" \u00b7 "),
+                                        style = MaterialTheme.typography
+                                            .labelSmall,
+                                        color = MaterialTheme.colorScheme
+                                            .primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp)
-                                    ) {
-                                        contactTags.take(3).forEach { tag ->
-                                            TagDot(tag.color, size = 8)
-                                            Text(
-                                                text = tag.name,
-                                                style = MaterialTheme.typography
-                                                    .labelSmall,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
+                                    )
                                 }
                             }
                             c.emails.firstOrNull()?.let { email ->
@@ -1506,59 +1366,6 @@ fun ContactsScreen(
                 }
             }
         )
-    }
-
-    val pending = pendingImport
-    if (pending != null) {
-        val duplicateCount = model.duplicateCount(pending)
-        AlertDialog(
-            onDismissRequest = { pendingImport = null },
-            title = { Text(stringResource(R.string.c18_import_title)) },
-            text = {
-                Column {
-                    Text(
-                        stringResource(
-                            R.string.c18_import_body, pending.size, duplicateCount
-                        )
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    pending.take(8).forEach { card ->
-                        Text(
-                            card.name + (card.numbers.firstOrNull()?.let { " · $it" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Column {
-                    TextButton(onClick = {
-                        pendingImport = null
-                        doImport(pending, "merge")
-                    }) { Text(stringResource(R.string.c18_merge_duplicates)) }
-                    TextButton(onClick = {
-                        pendingImport = null
-                        doImport(pending, "skip")
-                    }) { Text(stringResource(R.string.c18_skip_duplicates)) }
-                    TextButton(onClick = {
-                        pendingImport = null
-                        doImport(pending, "new")
-                    }) { Text(stringResource(R.string.c18_import_all_new)) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImport = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-
-    if (showTransfer) {
-        ContactTransferDialog(model) {
-            showTransfer = false
-            metaTick++
-        }
     }
 
     if (pickingGroup) {

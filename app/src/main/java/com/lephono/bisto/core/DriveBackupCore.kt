@@ -13,9 +13,8 @@ import java.security.MessageDigest
  *
  * Scope honesty: Lephono asks Google only for the `drive.file` scope,
  * so it can see and touch only files it created itself. A backup the
- * owner copied into Drive through the file picker is NOT visible to
- * this list; restoring that one still goes through the picker (SAF),
- * which is not Drive sign-in and is never labelled as such.
+ * owner copied into Drive by hand is NOT visible to this list;
+ * Drive here is signed-in backup/restore only (item 5).
  */
 object DriveBackupCore {
 

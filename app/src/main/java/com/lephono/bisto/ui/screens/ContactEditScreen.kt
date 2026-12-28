@@ -4,6 +4,7 @@ import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,14 +45,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ContactStyle
+import com.lephono.bisto.data.CallScreenPrefs
 import com.lephono.bisto.data.ContactMeta
 import com.lephono.bisto.data.ContactTags
 import com.lephono.bisto.data.ContactReminders
@@ -59,14 +66,15 @@ import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.ui.BirthdayField
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.DiscardChangesDialog
-import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
-import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
 import com.lephono.bisto.ui.FieldTagSelector
+import com.lephono.bisto.ui.Format
+import com.lephono.bisto.ui.RelationPickerDialog
+import com.lephono.bisto.ui.ReminderPickerDialog
+import com.lephono.bisto.ui.relationKindLabel
 import com.lephono.bisto.ui.TagSelector
 import com.lephono.bisto.ui.retargetFieldAttachments
 import com.lephono.bisto.ui.stagedTag
 import com.lephono.bisto.ui.toggleFieldAttachment
-import com.lephono.bisto.ui.TypeChipsRow
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.groupSourceLabel
 import com.lephono.bisto.ui.SectionCard
@@ -76,10 +84,16 @@ import kotlinx.coroutines.withContext
 import com.lephono.bisto.ui.lephonoActionIcon
 
 /**
- * Add-new-contact, with the same fields an existing contact has on its detail /
- * edit surface: photo, name parts, every number with its type/label, emails,
- * birthday, links, company, address, notes, groups (Lephono's and the system's),
- * favourite, colour, ring mode and default line. Saving goes through
+ * Add-new-contact, with the same options an existing contact has on its
+ * detail / edit surface, starting empty: photo, name parts, numbers and
+ * emails with their per-field colour-dot tags (no type chips — new rows
+ * take the writer defaults, Mobile/Home), birthday, links, company,
+ * address, notes, groups (Lephono's, incl. inventing one inline, and the
+ * system's), relations, custom reminders, favourite, colour, ring mode,
+ * default line (SIM), custom fields, hidden, ringtone and call
+ * background — plus the create-only save-to account choice. The shared
+ * editor pieces (tag selectors, birthday field, relation picker,
+ * reminder picker) are the same components edit uses. Saving goes through
  * [ContactsWriter.addFull], so the contact lands in the same account/source as
  * the existing contacts (shown, and changeable, under "Save to") with the same
  * provider rows, and appears in list/detail identically — including when it has
@@ -107,7 +121,7 @@ fun ContactEditScreen(
     var photoUri by remember { mutableStateOf<String?>(null) }
     var photoJpeg by remember { mutableStateOf<ByteArray?>(null) }
     var birthday by remember { mutableStateOf("") }
-    var website by remember { mutableStateOf("") }
+    var websites by remember { mutableStateOf(listOf("")) }
     var company by remember { mutableStateOf("") }
     var jobTitle by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
@@ -142,11 +156,29 @@ fun ContactEditScreen(
     var fieldAttachments by remember {
         mutableStateOf<List<ContactTags.FieldTag>>(emptyList())
     }
+    // Same options as edit: relations, custom reminders, call background,
+    // and a Lephono group invented inline (created only at Save).
+    var relations by remember {
+        mutableStateOf<List<ContactMeta.Relation>>(emptyList())
+    }
+    var customReminders by remember {
+        mutableStateOf<List<ContactMeta.Reminder>>(emptyList())
+    }
+    var addingRelation by remember { mutableStateOf(false) }
+    var addingReminder by remember { mutableStateOf(false) }
+    var editingReminder by remember {
+        mutableStateOf<ContactMeta.Reminder?>(null)
+    }
+    var stagedNewGroups by remember { mutableStateOf<List<String>>(emptyList()) }
+    var newGroup by remember { mutableStateOf(false) }
+    var groupName by remember { mutableStateOf("") }
+    var callBgPath by remember { mutableStateOf<String?>(null) }
     var confirmingDiscard by remember { mutableStateOf(false) }
     // Inline rows: Add appends a blank editable row and focuses it.
     var focusPhoneIndex by remember { mutableStateOf(-1) }
     var focusEmailIndex by remember { mutableStateOf(-1) }
     var focusFieldIndex by remember { mutableStateOf(-1) }
+    var focusLinkIndex by remember { mutableStateOf(-1) }
 
     // 1.9: groups hidden in Settings are not offered here either.
     val myGroups = GroupPrefs.visible(
@@ -156,6 +188,8 @@ fun ContactEditScreen(
         context, model.systemGroups.collectAsState().value
     )
     val lines = model.lines.collectAsState().value
+    val allContacts = model.contacts.collectAsState().value
+    val blockedNow = model.blocked.collectAsState().value
 
     LaunchedEffect(Unit) {
         accounts = withContext(Dispatchers.IO) { ContactsWriter.accounts(context) }
@@ -210,6 +244,34 @@ fun ContactEditScreen(
         }
     }
 
+    var callBgPreview by remember {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(callBgPath) {
+        callBgPreview = if (callBgPath == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                CallScreenPrefs.loadCenterCropBitmap(callBgPath, 720, 360)
+            }
+        }
+    }
+    val callBgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                // Copy into private storage now (the grant may not
+                // survive), but only point the contact at it on Save —
+                // exactly like edit.
+                val path = withContext(Dispatchers.IO) {
+                    CallScreenPrefs.copyImageToPrivate(context, uri, "contact")
+                }
+                if (path != null) callBgPath = path
+            }
+        }
+    }
+
     val displayName = listOf(givenName, middleName, familyName)
         .map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
     val canSave = !saving && (
@@ -223,13 +285,16 @@ fun ContactEditScreen(
     val fingerprint = listOf(
         givenName, middleName, familyName, nickname, phones.toString(),
         emails.toString(), photoJpeg?.contentHashCode().toString(), birthday,
-        website, company, jobTitle, address, note, starred.toString(),
+        websites.toString(), company, jobTitle, address, note,
+        starred.toString(),
         colour.toString(), ringMode.toString(), lineSubId.toString(),
         myGroupIds.toString(), systemGroupIds.toString(),
         chosenAccount.toString(), customFields.toString(),
         hiddenContact.toString(), birthdayReminder.toString(),
         ringtoneUri ?: "", selectedTagIds.toString(),
-        fieldAttachments.toString()
+        fieldAttachments.toString(), relations.toString(),
+        customReminders.toString(), stagedNewGroups.toString(),
+        callBgPath ?: ""
     ).joinToString("|")
     val initialFingerprint = remember { fingerprint }
     val dirty = fingerprint != initialFingerprint
@@ -250,7 +315,7 @@ fun ContactEditScreen(
                         // provider Note row is written too so other apps see it.
                         note = note,
                         birthday = birthday,
-                        websites = listOf(website),
+                        websites = websites,
                         company = company,
                         jobTitle = jobTitle,
                         address = address,
@@ -300,7 +365,12 @@ fun ContactEditScreen(
                                     phones.map { it.number },
                                     emails.map { it.address }
                                 )
-                                for (groupId in myGroupIds) {
+                                val finalGroupIds = myGroupIds.toMutableSet()
+                                for (title in stagedNewGroups) {
+                                    val id = model.addGroupNow(title)
+                                    if (id > 0) finalGroupIds.add(id)
+                                }
+                                for (groupId in finalGroupIds) {
                                     model.setMember(groupId, lookupKey, true)
                                 }
                                 if (note.isNotBlank() || colour != 0 ||
@@ -318,6 +388,7 @@ fun ContactEditScreen(
                                     it.label.isNotBlank() && it.value.isNotBlank()
                                 }
                                 val reminders = ArrayList<ContactMeta.Reminder>()
+                                reminders.addAll(customReminders)
                                 if (birthdayReminder && birthday.isNotBlank()) {
                                     ContactMeta.nextBirthdayMillis(birthday.trim())
                                         ?.let { next ->
@@ -337,13 +408,16 @@ fun ContactEditScreen(
                                         }
                                 }
                                 if (fields.isNotEmpty() || hiddenContact ||
-                                    ringtoneUri != null || reminders.isNotEmpty()
+                                    ringtoneUri != null ||
+                                    reminders.isNotEmpty() ||
+                                    relations.isNotEmpty()
                                 ) {
                                     ContactMeta.save(
                                         context, lookupKey,
                                         ContactMeta.Meta(
                                             hidden = hiddenContact,
                                             customFields = fields,
+                                            relations = relations,
                                             reminders = reminders,
                                             ringtoneUri = ringtoneUri,
                                             ringtoneTitle = ringtoneTitle,
@@ -355,6 +429,18 @@ fun ContactEditScreen(
                                             context, lookupKey, displayName, reminder
                                         )
                                     }
+                                    // Reciprocal halves on the other
+                                    // contacts, same as an edit save.
+                                    ContactMeta.syncRelationPairs(
+                                        context, lookupKey, displayName,
+                                        emptyList(), relations
+                                    )
+                                }
+                                if (callBgPath != null) {
+                                    CallScreenPrefs
+                                        .setContactBackgroundPath(
+                                            context, lookupKey, callBgPath
+                                        )
                                 }
                                 if (ringtoneUri != null && created.contactId != null) {
                                     ContactsWriter.setCustomRingtone(
@@ -495,14 +581,6 @@ fun ContactEditScreen(
                         }
                     }
                 }
-                TypeChipsRow(
-                    options = PHONE_TYPE_OPTIONS,
-                    selected = phone.type,
-                    onSelect = { type ->
-                        phones = phones.toMutableList()
-                            .also { it[index] = phone.copy(type = type) }
-                    }
-                )
                 if (phone.type == ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM) {
                     Field(
                         phone.label,
@@ -631,14 +709,6 @@ fun ContactEditScreen(
                         }
                     }
                 }
-                TypeChipsRow(
-                    options = EMAIL_TYPE_OPTIONS,
-                    selected = email.type,
-                    onSelect = { type ->
-                        emails = emails.toMutableList()
-                            .also { it[index] = email.copy(type = type) }
-                    }
-                )
                 if (email.type == ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM) {
                     Field(
                         email.label,
@@ -724,7 +794,64 @@ fun ContactEditScreen(
                 reminder = birthdayReminder,
                 onReminderChange = { birthdayReminder = it }
             )
-            Field(website, { website = it }, stringResource(R.string.links))
+            // Links: as many rows as edit allows, Add appends a blank row.
+            Text(
+                stringResource(R.string.links),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            val linkFocus = remember(websites.size) {
+                List(websites.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusLinkIndex, websites.size) {
+                if (focusLinkIndex in linkFocus.indices) {
+                    try {
+                        linkFocus[focusLinkIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusLinkIndex = -1
+                }
+            }
+            websites.forEachIndexed { index, site ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = site,
+                        onValueChange = { v ->
+                            websites = websites.toMutableList()
+                                .also { it[index] = v }
+                        },
+                        label = { Text(stringResource(R.string.links)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .padding(vertical = 4.dp)
+                            .focusRequester(linkFocus[index])
+                    )
+                    if (websites.size > 1) {
+                        IconButton(onClick = {
+                            websites = websites.toMutableList()
+                                .also { it.removeAt(index) }
+                        }) {
+                            Icon(
+                                lephonoActionIcon("close"),
+                                contentDescription =
+                                    stringResource(R.string.delete)
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = {
+                websites = websites + ""
+                focusLinkIndex = websites.lastIndex
+            }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.add_link))
+            }
             Field(company, { company = it }, stringResource(R.string.company))
             Field(jobTitle, { jobTitle = it }, stringResource(R.string.job_title))
             Field(address, { address = it }, stringResource(R.string.address_label))
@@ -748,14 +875,22 @@ fun ContactEditScreen(
             }
         }
 
-        if (myGroups.isNotEmpty() || systemGroups.isNotEmpty()) {
-            SectionCard {
+        SectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     stringResource(R.string.groups),
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.size(8.dp))
+                IconButton(onClick = { newGroup = true }) {
+                    Icon(lephonoActionIcon("add"), contentDescription = null)
+                }
+            }
+            Spacer(Modifier.size(8.dp))
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -771,6 +906,15 @@ fun ContactEditScreen(
                                 }
                             },
                             label = { Text(g.title) }
+                        )
+                    }
+                    stagedNewGroups.forEach { title ->
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                stagedNewGroups = stagedNewGroups - title
+                            },
+                            label = { Text(title) }
                         )
                     }
                     systemGroups.forEach { g ->
@@ -789,7 +933,6 @@ fun ContactEditScreen(
                         )
                     }
                 }
-            }
         }
 
         SectionCard {
@@ -996,6 +1139,180 @@ fun ContactEditScreen(
         }
 
         SectionCard {
+            Text(
+                stringResource(R.string.c18_relations),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (relations.isEmpty()) {
+                Text(
+                    stringResource(R.string.c18_no_relations),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
+            relations.forEach { relation ->
+                val target = allContacts.firstOrNull {
+                    it.lookupKey == relation.lookupKey
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            target?.name ?: relation.nameSnapshot,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            relationKindLabel(relation.kind, relation.label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = {
+                        relations = relations.filter {
+                            it.lookupKey != relation.lookupKey
+                        }
+                    }) {
+                        Icon(
+                            lephonoActionIcon("delete"),
+                            contentDescription = stringResource(R.string.remove)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = { addingRelation = true }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.c18_add_relation))
+            }
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.c18_reminders),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (customReminders.isEmpty() && !birthdayReminder) {
+                Text(
+                    stringResource(R.string.c18_no_reminders),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            customReminders.sortedBy { it.triggerAt }.forEach { reminder ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            reminder.title,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            Format.dayLabel(reminder.triggerAt) + " · " +
+                                Format.time(reminder.triggerAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { editingReminder = reminder }) {
+                                Text(stringResource(R.string.l19_edit_reminder))
+                            }
+                            TextButton(onClick = {
+                                customReminders = customReminders.map {
+                                    if (it.id == reminder.id) {
+                                        it.copy(
+                                            triggerAt = maxOf(
+                                                it.triggerAt,
+                                                System.currentTimeMillis()
+                                            ) + 10 * 60_000L
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }) {
+                                Text(stringResource(R.string.reminder_snooze))
+                            }
+                        }
+                    }
+                    IconButton(onClick = {
+                        customReminders = customReminders.filter {
+                            it.id != reminder.id
+                        }
+                    }) {
+                        Icon(
+                            lephonoActionIcon("delete"),
+                            contentDescription = stringResource(R.string.delete)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = { addingReminder = true }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.c18_add_reminder))
+            }
+        }
+
+        SectionCard {
+            Text(
+                stringResource(R.string.call_background),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                stringResource(
+                    if (callBgPath == null) {
+                        R.string.call_background_contact_general
+                    } else {
+                        R.string.call_background_contact_own
+                    },
+                    displayName
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            callBgPreview?.let { preview ->
+                Spacer(Modifier.size(10.dp))
+                Image(
+                    bitmap = preview.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .size(120.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { callBgLauncher.launch(arrayOf("image/*")) }) {
+                    Text(
+                        stringResource(
+                            if (callBgPath == null) {
+                                R.string.call_background_set
+                            } else {
+                                R.string.call_background_change
+                            }
+                        )
+                    )
+                }
+                if (callBgPath != null) {
+                    TextButton(onClick = { callBgPath = null }) {
+                        Text(stringResource(R.string.remove))
+                    }
+                }
+            }
+        }
+
+        SectionCard {
             TagSelector(
                 tags = allTags,
                 selectedIds = selectedTagIds,
@@ -1111,6 +1428,100 @@ fun ContactEditScreen(
             )
         }
         Spacer(Modifier.size(24.dp))
+    }
+
+    if (addingRelation) {
+        RelationPickerDialog(
+            allContacts = allContacts,
+            excludeContactId = null,
+            existing = relations,
+            isBlockedNumber = { number ->
+                com.lephono.bisto.data.BlocklistRepo.matches(
+                    number, blockedNow
+                )
+            },
+            onDismiss = { addingRelation = false },
+            onAdd = { relations = relations + it }
+        )
+    }
+
+    if (addingReminder) {
+        ReminderPickerDialog(
+            title = stringResource(R.string.c18_add_reminder),
+            initialTitle = "",
+            subtitle = displayName,
+            onDismiss = { addingReminder = false },
+            onConfirm = { title, trigger ->
+                // Staged only; scheduled when Save is pressed.
+                customReminders = customReminders + ContactMeta.Reminder(
+                    id = System.currentTimeMillis(),
+                    title = title.ifBlank { displayName },
+                    triggerAt = trigger,
+                    kind = ContactMeta.Reminder.KIND_CUSTOM
+                )
+                addingReminder = false
+            }
+        )
+    }
+
+    editingReminder?.let { existing ->
+        ReminderPickerDialog(
+            title = stringResource(R.string.l19_edit_reminder),
+            initialTitle = existing.title,
+            subtitle = displayName,
+            initialTriggerAt = existing.triggerAt,
+            onDismiss = { editingReminder = null },
+            onConfirm = { title, trigger ->
+                customReminders = customReminders.map {
+                    if (it.id == existing.id) {
+                        it.copy(
+                            title = title.ifBlank { existing.title },
+                            triggerAt = trigger
+                        )
+                    } else {
+                        it
+                    }
+                }
+                editingReminder = null
+            }
+        )
+    }
+
+    if (newGroup) {
+        AlertDialog(
+            onDismissRequest = { newGroup = false },
+            title = { Text(stringResource(R.string.groups)) },
+            text = {
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val title = groupName.trim()
+                    if (title.isNotBlank()) {
+                        val existing = myGroups.firstOrNull {
+                            it.title.equals(title, ignoreCase = true)
+                        }
+                        if (existing != null) {
+                            myGroupIds = myGroupIds + existing.id
+                        } else if (title !in stagedNewGroups) {
+                            stagedNewGroups = stagedNewGroups + title
+                        }
+                    }
+                    groupName = ""
+                    newGroup = false
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { newGroup = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     DiscardChangesDialog(

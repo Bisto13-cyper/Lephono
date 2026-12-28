@@ -84,7 +84,6 @@ class Prefs(context: Context) {
             defaultSimSubId = sp.getInt("default_sim_sub_id", -1),
             defaultSmsSimSubId = sp.getInt("default_sms_sim_sub_id", -1),
             featureToggles = decodeBoolMap(sp.getString("feature_toggles", null)),
-            experimentalFlags = decodeBoolMap(sp.getString("experimental_flags", null)),
             appLockEnabled = sp.getBoolean("app_lock_enabled", false),
             appLockContacts = sp.getBoolean("app_lock_contacts", true),
             appLockMessages = sp.getBoolean("app_lock_messages", true),
@@ -165,7 +164,7 @@ class Prefs(context: Context) {
     // Kept outside Settings: the alarm receiver reads these without loading
     // settings, and the SAF folder URI must never travel inside a backup file.
 
-    /** Persisted SAF tree URI (may point at Google Drive), or null. */
+    /** Persisted SAF tree URI for scheduled backup, or null. */
     fun backupFolderUri(): String? = sp.getString(KEY_BACKUP_FOLDER, null)?.takeIf { it.isNotBlank() }
 
     fun setBackupFolderUri(uri: String?) {
@@ -297,7 +296,8 @@ class Prefs(context: Context) {
         e.putInt("default_sim_sub_id", s.defaultSimSubId)
         e.putInt("default_sms_sim_sub_id", s.defaultSmsSimSubId)
         e.putString("feature_toggles", encodeBoolMap(s.featureToggles))
-        e.putString("experimental_flags", encodeBoolMap(s.experimentalFlags))
+        // 1.9.25: experimental flags removed; drop any stored value.
+        e.remove("experimental_flags")
         e.putBoolean("app_lock_enabled", s.appLockEnabled)
         e.putBoolean("app_lock_contacts", s.appLockContacts)
         e.putBoolean("app_lock_messages", s.appLockMessages)

@@ -78,6 +78,32 @@ object SmartTextRecognizer {
             .map { SmartSpan(it.kind, it.start, it.end, text.substring(it.start, it.end), it.normalized) }
     }
 
+    /**
+     * Kinds a message bubble always recognizes, whatever the smart
+     * settings say. Phone numbers and USSD codes are dial targets, like
+     * links (which LinkifiedText has always highlighted regardless of
+     * the smart master switch): with smart recognition off, or the
+     * USSD kind toggled off / restored disabled, bubbles fell back to
+     * the link-only path and codes were plain, untappable text — the
+     * reported "Messages can't detect USSD" failure. The smart toggles
+     * govern the remaining kinds.
+     */
+    val BUBBLE_ALWAYS_KINDS: Set<SmartKind> =
+        setOf(SmartKind.PHONE, SmartKind.USSD)
+
+    /** Effective kinds for a bubble given the user's smart settings. */
+    fun bubbleKinds(enabled: Set<SmartKind>): Set<SmartKind> =
+        enabled + BUBBLE_ALWAYS_KINDS
+
+    /**
+     * The span covering [offset] (start inclusive, end exclusive), or
+     * null. Tap handling resolves through this instead of annotated
+     * string ranges, whose empty-range lookup missed the first
+     * character of a span.
+     */
+    fun spanAt(spans: List<SmartSpan>, offset: Int): SmartSpan? =
+        spans.firstOrNull { offset >= it.start && offset < it.end }
+
     private val PRIORITY = mapOf(
         SmartKind.USSD to 100,
         SmartKind.EMAIL to 95,
@@ -222,9 +248,10 @@ object SmartTextRecognizer {
     // Arabic/fullwidth keyboards produce ＊١٠٠＃; both are the same code.
     // Phones.ussdCode is still the validator/normalizer, so a spaced or
     // fullwidth shape that is not a real code is dropped there.
-    private const val STAR = "[*\\uFF0A\\u066D]"
-    private const val HASH = "[#\\uFF03]"
-    private const val USSD_GAP = "[ \\u00A0\\u202F]?"
+    private const val STAR = "[*\uFF0A\u066D\u2217]"
+    private const val HASH = "[#\uFF03]"
+    private const val USSD_GAP =
+        "[ \u00A0\u202F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]*"
     private val USSD_SHAPE = Regex(
         LB + """(?:${STAR}${HASH}${STAR}${HASH}${USSD_GAP}${D}+${USSD_GAP}${HASH}${STAR}${HASH}${STAR}|(?:${STAR}{1,2}|${HASH}{1,2}|${STAR}${HASH})${USSD_GAP}${D}+(?:${USSD_GAP}${STAR}${USSD_GAP}\+?${D}+)*${USSD_GAP}${HASH})""" + LA
     )

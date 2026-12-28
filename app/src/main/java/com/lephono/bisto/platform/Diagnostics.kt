@@ -289,7 +289,7 @@ object Diagnostics {
         )
         sb.appendLine(
             "appLock=${settings.appLockEnabled} hideContacts=${settings.hideContacts} " +
-                "features=${settings.featureToggles} experimental=${settings.experimentalFlags}"
+                "features=${settings.featureToggles}"
         )
         sb.appendLine(
             "scheduledBackup=${prefs.scheduledBackupEnabled()} " +

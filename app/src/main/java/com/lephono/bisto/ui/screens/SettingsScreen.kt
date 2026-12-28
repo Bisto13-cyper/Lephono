@@ -95,6 +95,7 @@ import com.lephono.bisto.core.GroupVisibility
 import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.core.NotificationPrivacy
 import com.lephono.bisto.core.SmartKind
+import com.lephono.bisto.core.SmartTextRecognizer
 import com.lephono.bisto.data.ConversationMeta
 import com.lephono.bisto.data.MessageGroups
 import com.lephono.bisto.data.MessageMetaStore
@@ -413,7 +414,7 @@ private fun SettingsCategoryScreen(
                     listOf(
                         "permissions", "defaults", "notifications", "storage",
                         "memory", "icons", "diagnostics", "features",
-                        "experimental", "applock"
+                        "applock"
                     ).filter { it != "defaults" || anyRoleMissing }
                         .forEach { key ->
                         HorizontalDivider()
@@ -429,7 +430,6 @@ private fun SettingsCategoryScreen(
                                 "icons" -> R.string.s18_icons_body
                                 "diagnostics" -> R.string.s18_diag_body
                                 "features" -> R.string.s18_features_body
-                                "experimental" -> R.string.s18_exp_body
                                 "applock" -> R.string.s18_lock_body
                                 else -> null
                             }
@@ -474,6 +474,7 @@ private fun ManagerNavRow(
     subtitleRes: Int? = null,
     subtitleText: String? = null,
     enabled: Boolean = true,
+    titleArg: String? = null,
     onClick: () -> Unit
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -486,7 +487,11 @@ private fun ManagerNavRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                stringResource(titleRes),
+                if (titleArg != null) {
+                    stringResource(titleRes, titleArg)
+                } else {
+                    stringResource(titleRes)
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant
@@ -983,8 +988,8 @@ private fun TabThemeRow(tabKey: String, settings: Settings, onPick: (String?) ->
 //  - Custom theme: MainActivity -> LephonoTheme(settings, themeFor(tab)).
 //  - SIM defaults/labels/colours: Dialer/SmsSender/Lines badges should read
 //    settings.defaultSimSubId / defaultSmsSimSubId / simLabel() / simColor().
-//  - Feature/experimental gates: surfaces check settings.featureEnabled(key)
-//    / experimentalEnabled(key); toggles here only store the flags.
+//  - Feature gates: surfaces check settings.featureEnabled(key);
+//    toggles here only store the flags.
 //  - App lock / hide contacts: gate tabs+vault with AppLock.shouldLock +
 //    AppLockGateScreen, AppLock.lockAll() on background.
 //  - Diagnostics crash log: Diagnostics.installCrashHandler(context) early.
@@ -1005,7 +1010,6 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "dialpadtoolbar" to R.string.ft12_dialpad_toolbar_title,
     "diagnostics" to R.string.s18_diag_title,
     "features" to R.string.s18_features_title,
-    "experimental" to R.string.s18_exp_title,
     "applock" to R.string.s18_lock_title,
     "tags" to R.string.c19_tags,
     "tree" to R.string.tb_settings_tree,
@@ -1090,7 +1094,6 @@ private fun ManagerScreen(
             "dialpadtoolbar" -> DialpadToolbarManager(settings, set)
             "diagnostics" -> DiagnosticsManager()
             "features" -> FeatureTogglesManager(settings, set)
-            "experimental" -> ExperimentalManager(settings, set)
             "applock" -> AppLockManager(settings, set)
             "tags" -> TagsManager()
             "tree" -> TreeSettingsManager()
@@ -1363,9 +1366,9 @@ SectionCard {
 /**
  * Import/Export (1.9.17): dedicated sub-screen inside Settings.
  * The Contacts settings group holds only a tappable row; the VCF export/
- * import actions (system picker; Google Drive chosen inside that same
- * picker is not Drive sign-in — signed-in Drive backup is Backup
- * Manager's Drive card), the explanatory notes,
+ * import actions (system file picker; item 5 removed Drive as an
+ * import/export destination — signed-in Drive backup lives in
+ * Backup Manager only), the explanatory notes,
  * status and the duplicate-confirmation dialog all live here. Import
  * parses first and asks before writing; nothing is overwritten.
  * Back returns to Settings (ManagerScreen / BackHandler).
@@ -1436,10 +1439,9 @@ private fun ImportExportManager(model: AppModel) {
         }
     }
     // Batch 3 (spec §5): Import/Export is the last area in Contacts
-    // settings. VCF/vCard via the system picker; Google Drive chosen
-    // inside that same picker is not Drive sign-in (Batch D signed-in
-    // Drive backup lives in Backup Manager — the picker text below
-    // says so). Import parses first and asks before writing.
+    // settings. VCF/vCard via the system file picker (item 5: no
+    // Drive import/export route here). Import parses first and asks
+    // before writing.
     com.lephono.bisto.ui.ContactTransferSection(model)
     Spacer(Modifier.size(12.dp))
     SectionCard {
@@ -1473,23 +1475,6 @@ private fun ImportExportManager(model: AppModel) {
             onStatus = { status = it }
         )
         Spacer(Modifier.size(6.dp))
-        Button(onClick = { vcfExportLauncher.launch("lephono-contacts.vcf") }) {
-            Text(stringResource(R.string.b3_export_drive))
-        }
-        Spacer(Modifier.size(6.dp))
-        Button(onClick = {
-                importLauncher.launch(
-                    com.lephono.bisto.core.ContactTransfer.VCF_MIMES
-                )
-            }) {
-            Text(stringResource(R.string.b3_import_drive))
-        }
-        Spacer(Modifier.size(6.dp))
-        Text(
-            stringResource(R.string.b3_drive_picker_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         Text(
             stringResource(R.string.b3_import_duplicates_note),
             style = MaterialTheme.typography.bodySmall,
@@ -2695,15 +2680,21 @@ private fun MessagesSmartManager() {
             tick++
         }
         if (master) {
-            SmartKind.entries.forEach { kind ->
-                MsgToggle(
-                    smartKindSettingsLabelRes(kind), null,
-                    checked = kind !in disabled
-                ) {
-                    MessageMetaStore.setSmartKindEnabled(context, kind, it)
-                    tick++
+            // Phone numbers and USSD codes are always recognized in
+            // bubbles (dial targets, like links); the toggles govern
+            // the other kinds. Offering phone/USSD toggles here made
+            // codes silently untappable when one was off.
+            SmartKind.entries
+                .filter { it !in SmartTextRecognizer.BUBBLE_ALWAYS_KINDS }
+                .forEach { kind ->
+                    MsgToggle(
+                        smartKindSettingsLabelRes(kind), null,
+                        checked = kind !in disabled
+                    ) {
+                        MessageMetaStore.setSmartKindEnabled(context, kind, it)
+                        tick++
+                    }
                 }
-            }
         }
     }
 }
@@ -4229,6 +4220,36 @@ private fun SectionThemeEditor(
     }
 }
 
+/** Name prompt shared by global and per-section "Save current theme". */
+@Composable
+private fun SaveThemeDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.b8_save_theme)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text(stringResource(R.string.b7_theme_name)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = { onSave(name) }
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
 @Composable
 private fun ThemeManager(
     settings: Settings,
@@ -4323,6 +4344,103 @@ private fun ThemeManager(
             Spacer(Modifier.size(6.dp))
             ManagerBody(R.string.section_theme_scoped_body)
             SectionThemeEditor(scopedSection, settings, set)
+
+            // Saved themes, same store as the global Theme Manager:
+            // save this section's current theme, or apply a saved one
+            // to this section only (global/other sections untouched).
+            Spacer(Modifier.size(18.dp))
+            Text(
+                stringResource(R.string.b8_saved_themes),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                stringResource(R.string.section_theme_saved_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = { savingTheme = true }) {
+                Text(stringResource(R.string.b8_save_theme))
+            }
+            if (savedThemes.isEmpty()) {
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.b7_themes_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            savedThemes.forEach { theme ->
+                Spacer(Modifier.size(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            theme.name,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            themeName(theme.theme),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(onClick = {
+                        set {
+                            SavedThemes.appliedToSection(
+                                theme, scopedSection, it
+                            )
+                        }
+                        themeStatus = context.getString(
+                            R.string.section_theme_applied, theme.name
+                        )
+                    }) {
+                        Text(stringResource(R.string.section_theme_apply))
+                    }
+                    TextButton(onClick = {
+                        savedThemes = SavedThemes.delete(context, theme.id)
+                    }) {
+                        Text(stringResource(R.string.delete))
+                    }
+                }
+            }
+            if (themeStatus != null) {
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    themeStatus ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        if (savingTheme) {
+            SaveThemeDialog(
+                onDismiss = { savingTheme = false },
+                onSave = { name ->
+                    val snapshot = SavedThemes.fromSection(
+                        name, scopedSection, settings
+                    )
+                    val existing = savedThemes.firstOrNull {
+                        it.name.equals(snapshot.name, ignoreCase = true)
+                    }
+                    val record = if (existing != null) {
+                        snapshot.copy(
+                            id = existing.id,
+                            createdAt = existing.createdAt
+                        )
+                    } else {
+                        snapshot
+                    }
+                    savedThemes = SavedThemes.upsert(context, record)
+                    themeStatus = context.getString(
+                        R.string.b8_theme_saved, record.name
+                    )
+                    savingTheme = false
+                }
+            )
         }
         return
     }
@@ -4688,47 +4806,26 @@ private fun ThemeManager(
     }
 
     if (savingTheme) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { savingTheme = false },
-            title = { Text(stringResource(R.string.b8_save_theme)) },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.b7_theme_name)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        val snapshot = SavedThemes.fromSettings(name, settings)
-                        val existing = savedThemes.firstOrNull {
-                            it.name.equals(snapshot.name, ignoreCase = true)
-                        }
-                        val record = if (existing != null) {
-                            snapshot.copy(
-                                id = existing.id,
-                                createdAt = existing.createdAt
-                            )
-                        } else {
-                            snapshot
-                        }
-                        savedThemes = SavedThemes.upsert(context, record)
-                        themeStatus = context.getString(
-                            R.string.b8_theme_saved, record.name
-                        )
-                        savingTheme = false
-                    }
-                ) { Text(stringResource(R.string.save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { savingTheme = false }) {
-                    Text(stringResource(R.string.cancel))
+        SaveThemeDialog(
+            onDismiss = { savingTheme = false },
+            onSave = { name ->
+                val snapshot = SavedThemes.fromSettings(name, settings)
+                val existing = savedThemes.firstOrNull {
+                    it.name.equals(snapshot.name, ignoreCase = true)
                 }
+                val record = if (existing != null) {
+                    snapshot.copy(
+                        id = existing.id,
+                        createdAt = existing.createdAt
+                    )
+                } else {
+                    snapshot
+                }
+                savedThemes = SavedThemes.upsert(context, record)
+                themeStatus = context.getString(
+                    R.string.b8_theme_saved, record.name
+                )
+                savingTheme = false
             }
         )
     }
@@ -5209,6 +5306,38 @@ private fun SpeedDialManager(
     }
 }
 
+private fun backupSectionTitleRes(kind: Backup.SectionKind): Int = when (kind) {
+    Backup.SectionKind.GRAPH -> R.string.bk6_section_graph
+    Backup.SectionKind.TREE -> R.string.bk6_section_tree
+    Backup.SectionKind.CONTACTS -> R.string.bk6_section_contacts
+    Backup.SectionKind.THEMES -> R.string.bk6_section_themes
+    Backup.SectionKind.MESSAGES -> R.string.bk6_section_messages
+    Backup.SectionKind.NOTES -> R.string.bk6_section_notes
+    Backup.SectionKind.APP_SETTINGS -> R.string.bk6_section_app_settings
+    Backup.SectionKind.RECENTS -> R.string.bk6_section_recents
+}
+
+private fun backupSectionBodyRes(kind: Backup.SectionKind): Int = when (kind) {
+    Backup.SectionKind.GRAPH -> R.string.bk6_section_graph_body
+    Backup.SectionKind.TREE -> R.string.bk6_section_tree_body
+    Backup.SectionKind.CONTACTS -> R.string.bk6_section_contacts_body
+    Backup.SectionKind.THEMES -> R.string.bk6_section_themes_body
+    Backup.SectionKind.MESSAGES -> R.string.bk6_section_messages_body
+    Backup.SectionKind.NOTES -> R.string.bk6_section_notes_body
+    Backup.SectionKind.APP_SETTINGS -> R.string.bk6_section_app_settings_body
+    Backup.SectionKind.RECENTS -> R.string.bk6_section_recents_body
+}
+
+/**
+ * App backup (item 6): full backup/restore plus eight sections —
+ * Graph / Tree / Contacts / Themes / Messages / Notes / App
+ * settings / Recents — each with its own export and import. A
+ * section import accepts a section file or an old full backup and
+ * applies only that section's slice; the full restore picks from
+ * the same eight sections. Signed-in Google Drive backup/restore
+ * stays here (Backup Manager) only; Drive is not an import/export
+ * destination anywhere else (item 5).
+ */
 @Composable
 private fun BackupManager(model: AppModel, settings: Settings) {
     val context = LocalContext.current
@@ -5216,15 +5345,14 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var status by remember { mutableStateOf<String?>(null) }
     var statusScheduled by remember { mutableStateOf<String?>(null) }
     var pendingRestore by remember { mutableStateOf<Backup.Restored?>(null) }
-    var restoreContacts by remember { mutableStateOf(true) }
-    var restoreMessages by remember { mutableStateOf(true) }
-    var restoreSettings by remember { mutableStateOf(true) }
-    var restoreBlocklist by remember { mutableStateOf(true) }
-    var restoreTags by remember { mutableStateOf(true) }
-    var restoreNotes by remember { mutableStateOf(true) }
-    var restoreSims by remember { mutableStateOf(true) }
-    var restoreTrees by remember { mutableStateOf(true) }
-    var restoreAppData by remember { mutableStateOf(true) }
+    var selectedKinds by remember {
+        mutableStateOf(Backup.SectionKind.entries.toSet())
+    }
+    var pendingSection by remember {
+        mutableStateOf<Pair<Backup.SectionKind, Backup.Restored>?>(null)
+    }
+    var exportKind by remember { mutableStateOf(Backup.SectionKind.GRAPH) }
+    var importKind by remember { mutableStateOf(Backup.SectionKind.GRAPH) }
     var applying by remember { mutableStateOf(false) }
 
     val prefs = remember { Prefs(context) }
@@ -5233,25 +5361,41 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var intervalDays by remember { mutableStateOf(prefs.scheduledBackupIntervalDays()) }
     var scheduleTick by remember { mutableStateOf(0) }
 
+    fun showPending(restored: Backup.Restored) {
+        pendingRestore = restored
+        selectedKinds = Backup.SectionKind.entries
+            .filter { Backup.hasSectionData(it, restored) }.toSet()
+        status = null
+    }
+
+    fun writeExport(uri: android.net.Uri, produce: () -> String) {
+        scope.launch {
+            status = try {
+                val text = withContext(Dispatchers.IO) { produce() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("no output stream")
+                }
+                context.getString(R.string.backup_done)
+            } catch (t: Throwable) {
+                context.getString(R.string.backup_failed)
+            }
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        if (uri != null) writeExport(uri) { Backup.collectFull(context, settings) }
+    }
+
+    val sectionExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
         if (uri != null) {
-            scope.launch {
-                status = try {
-                    val text = withContext(Dispatchers.IO) {
-                        Backup.collectFull(context, settings)
-                    }
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(text.toByteArray(Charsets.UTF_8))
-                        } ?: throw IllegalStateException("no output stream")
-                    }
-                    context.getString(R.string.backup_done)
-                } catch (t: Throwable) {
-                    context.getString(R.string.backup_failed)
-                }
-            }
+            val kind = exportKind
+            writeExport(uri) { Backup.collectSection(context, settings, kind) }
         }
     }
 
@@ -5267,7 +5411,6 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                     }
                     val restored = Backup.parse(text)
                     if (restored.isEmpty) {
-                        // Batch D: say why — newer backup vs not a backup.
                         status = context.getString(
                             when (Backup.inspect(text)) {
                                 Backup.Inspection.TOO_NEW -> R.string.drive_too_new
@@ -5279,16 +5422,47 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         )
                         pendingRestore = null
                     } else {
-                        pendingRestore = restored
-                        restoreContacts = restored.contacts.isNotEmpty()
-                        restoreMessages = restored.messages.isNotEmpty()
-                        restoreSettings = restored.settings != null
-                        restoreBlocklist = restored.blocklist.isNotEmpty()
-                        restoreTags = !restored.tags.isEmpty
-                        restoreNotes = !restored.notes.isEmpty
-                        restoreSims = !restored.sims.isEmpty
-                        restoreTrees = restored.hasTreeData
-                        restoreAppData = restored.appData != null
+                        showPending(restored)
+                    }
+                } catch (t: Throwable) {
+                    status = context.getString(R.string.backup_failed)
+                }
+            }
+        }
+    }
+
+    val sectionImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val kind = importKind
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() } ?: ""
+                    }
+                    val restored = Backup.parse(text)
+                    if (restored.isEmpty) {
+                        status = context.getString(
+                            when (Backup.inspect(text)) {
+                                Backup.Inspection.TOO_NEW -> R.string.drive_too_new
+                                Backup.Inspection.NOT_A_BACKUP,
+                                Backup.Inspection.EMPTY ->
+                                    R.string.drive_not_importable
+                                Backup.Inspection.OK -> R.string.backup_failed
+                            }
+                        )
+                        pendingSection = null
+                    } else if (!Backup.hasSectionData(kind, restored)) {
+                        status = context.getString(
+                            R.string.bk6_import_no_data,
+                            context.getString(backupSectionTitleRes(kind))
+                        )
+                        pendingSection = null
+                    } else {
+                        pendingSection =
+                            kind to Backup.sliceForSection(kind, restored)
                         status = null
                     }
                 } catch (t: Throwable) {
@@ -5337,35 +5511,15 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         }
     }
 
-    // Item 15: every backup option lives here, organised settings-style:
-    // what a backup is, manual actions, then scheduled backup. No backup
-    // controls remain in the main Settings groups.
     SectionCard {
         ManagerTitle(R.string.s18_backup_title)
         ManagerBody(R.string.s18_backup_body)
-        Text(
-            stringResource(R.string.s18_backup_drive_title),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        ManagerBody(R.string.s18_backup_drive_body)
     }
 
-    // Batch D item 6: real Drive sign-in backup/restore. A downloaded,
+    // Signed-in Drive backup/restore (kept, item 5): a downloaded,
     // integrity-checked backup lands in the same selective-restore
-    // checkboxes below as a file-picker restore.
-    DriveBackupSection(settings) { restored ->
-        pendingRestore = restored
-        restoreContacts = restored.contacts.isNotEmpty()
-        restoreMessages = restored.messages.isNotEmpty()
-        restoreSettings = restored.settings != null
-        restoreBlocklist = restored.blocklist.isNotEmpty()
-        restoreTags = !restored.tags.isEmpty
-        restoreNotes = !restored.notes.isEmpty
-        restoreSims = !restored.sims.isEmpty
-        restoreTrees = restored.hasTreeData
-        restoreAppData = restored.appData != null
-        status = null
-    }
+    // section checkboxes below as a file restore.
+    DriveBackupSection(settings) { restored -> showPending(restored) }
 
     SectionCard {
         ManagerTitle(R.string.backup)
@@ -5389,103 +5543,47 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 stringResource(R.string.s18_backup_restore_choose),
                 style = MaterialTheme.typography.bodyMedium
             )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_contacts, pending.contacts.size
-                ),
-                checked = restoreContacts,
-                enabled = pending.contacts.isNotEmpty(),
-                onChange = { restoreContacts = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_messages, pending.messages.size
-                ),
-                checked = restoreMessages,
-                enabled = pending.messages.isNotEmpty(),
-                onChange = { restoreMessages = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(R.string.s18_backup_section_settings),
-                checked = restoreSettings,
-                enabled = pending.settings != null,
-                onChange = { restoreSettings = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_blocklist, pending.blocklist.size
-                ),
-                checked = restoreBlocklist,
-                enabled = pending.blocklist.isNotEmpty(),
-                onChange = { restoreBlocklist = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_tags, pending.tags.definitionCount
-                ),
-                checked = restoreTags,
-                enabled = !pending.tags.isEmpty,
-                onChange = { restoreTags = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_notes, pending.notes.count
-                ),
-                checked = restoreNotes,
-                enabled = !pending.notes.isEmpty,
-                onChange = { restoreNotes = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.s18_backup_section_sims, pending.sims.identities.size
-                ),
-                checked = restoreSims,
-                enabled = !pending.sims.isEmpty,
-                onChange = { restoreSims = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.tb_backup_section_trees,
-                    pending.trees?.trees?.size ?: 0
-                ),
-                checked = restoreTrees,
-                enabled = pending.hasTreeData,
-                onChange = { restoreTrees = it }
-            )
-            RestoreCheckRow(
-                label = stringResource(
-                    R.string.b1922_backup_section_app_data,
-                    pending.appData?.count ?: 0
-                ),
-                checked = restoreAppData,
-                enabled = pending.appData != null,
-                onChange = { restoreAppData = it }
-            )
+            for (kind in Backup.SectionKind.entries) {
+                val count = Backup.sectionCount(kind, pending)
+                RestoreCheckRow(
+                    label = stringResource(
+                        R.string.bk6_section_count,
+                        stringResource(backupSectionTitleRes(kind)),
+                        count
+                    ),
+                    checked = kind in selectedKinds,
+                    enabled = count > 0,
+                    onChange = { checked ->
+                        selectedKinds = if (checked) {
+                            selectedKinds + kind
+                        } else {
+                            selectedKinds - kind
+                        }
+                    }
+                )
+            }
             ManagerBody(R.string.s18_backup_messages_note)
             Button(
                 onClick = {
-                    if (!applying) {
+                    if (!applying && selectedKinds.isNotEmpty()) {
                         applying = true
+                        val kinds = selectedKinds
                         scope.launch {
                             try {
                                 val applied = withContext(Dispatchers.IO) {
                                     Backup.applySelective(
                                         context = context,
-                                        restored = pending,
-                                        selection = Backup.RestoreSelection(
-                                            contacts = restoreContacts,
-                                            messages = restoreMessages,
-                                            settings = restoreSettings,
-                                            blocklist = restoreBlocklist,
-                                            tags = restoreTags,
-                                            notes = restoreNotes,
-                                            sims = restoreSims,
-                                            trees = restoreTrees,
-                                            appData = restoreAppData
+                                        restored = Backup.mergeSlices(
+                                            kinds.map {
+                                                Backup.sliceForSection(it, pending)
+                                            }
                                         ),
+                                        selection =
+                                            Backup.selectionForSections(kinds),
                                         applySettings = { st ->
                                             model.updateSettings { st }
-                                        }
+                                        },
+                                        currentSettings = settings
                                     )
                                 }
                                 model.refreshEverything()
@@ -5495,7 +5593,10 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                     applied.messagesAdded,
                                     applied.blocklistAdded,
                                     applied.contactsSkipped,
-                                    applied.messagesFailed
+                                    applied.messagesFailed,
+                                    applied.recentsAdded,
+                                    applied.recentsSkipped +
+                                        applied.recentsFailed
                                 )
                                 pendingRestore = null
                             } catch (t: Throwable) {
@@ -5506,7 +5607,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         }
                     }
                 },
-                enabled = !applying
+                enabled = !applying && selectedKinds.isNotEmpty()
             ) {
                 Text(stringResource(R.string.s18_backup_apply_restore))
             }
@@ -5519,6 +5620,123 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.bk6_sections_title)
+        ManagerBody(R.string.bk6_sections_body)
+        if (status != null) {
+            Spacer(Modifier.size(8.dp))
+            Text(
+                status ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+    for (kind in Backup.SectionKind.entries) {
+        SectionCard {
+            ManagerTitle(backupSectionTitleRes(kind))
+            ManagerBody(backupSectionBodyRes(kind))
+            ManagerNavRow(
+                titleRes = R.string.bk6_export_section,
+                titleArg = stringResource(backupSectionTitleRes(kind))
+            ) {
+                exportKind = kind
+                sectionExportLauncher.launch(kind.fileName)
+            }
+            HorizontalDivider()
+            ManagerNavRow(
+                titleRes = R.string.bk6_import_section,
+                titleArg = stringResource(backupSectionTitleRes(kind))
+            ) {
+                importKind = kind
+                sectionImportLauncher.launch(
+                    com.lephono.bisto.core.ContactTransfer.BACKUP_MIMES
+                )
+            }
+        }
+    }
+
+    val sectionPending = pendingSection
+    if (sectionPending != null) {
+        val (kind, slice) = sectionPending
+        AlertDialog(
+            onDismissRequest = { pendingSection = null },
+            title = {
+                Text(
+                    stringResource(
+                        R.string.bk6_import_confirm_title,
+                        stringResource(backupSectionTitleRes(kind))
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.bk6_import_confirm_body,
+                        Backup.sectionCount(kind, slice)
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !applying,
+                    onClick = {
+                        applying = true
+                        scope.launch {
+                            try {
+                                val applied = withContext(Dispatchers.IO) {
+                                    Backup.applySelective(
+                                        context = context,
+                                        restored = slice,
+                                        selection =
+                                            Backup.selectionForSection(kind),
+                                        applySettings = { st ->
+                                            model.updateSettings { st }
+                                        },
+                                        currentSettings = settings
+                                    )
+                                }
+                                model.refreshEverything()
+                                val appliedCount = applied.contactsAdded +
+                                    applied.messagesAdded +
+                                    applied.blocklistAdded +
+                                    applied.tagsAdded + applied.notesAdded +
+                                    applied.simsApplied +
+                                    applied.messageMetaApplied +
+                                    applied.treesApplied +
+                                    applied.draftsApplied +
+                                    applied.appDataApplied +
+                                    applied.recentsAdded +
+                                    (if (applied.settingsApplied) 1 else 0)
+                                status = context.getString(
+                                    R.string.bk6_import_done,
+                                    context.getString(
+                                        backupSectionTitleRes(kind)
+                                    ),
+                                    appliedCount,
+                                    applied.contactsSkipped +
+                                        applied.recentsSkipped,
+                                    applied.messagesFailed +
+                                        applied.recentsFailed
+                                )
+                                pendingSection = null
+                            } catch (t: Throwable) {
+                                status = context.getString(R.string.backup_failed)
+                            } finally {
+                                applying = false
+                            }
+                        }
+                    }
+                ) { Text(stringResource(R.string.bk6_import_section, stringResource(backupSectionTitleRes(kind)))) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSection = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     SectionCard {
@@ -5797,7 +6015,7 @@ private fun DiagnosticsManager() {
     }
 }
 
-// ---- Feature Toggles / Experimental --------------------------------------------------------
+// ---- Feature Toggles ---------------------------------------------------------------------
 
 @Composable
 private fun FeatureTogglesManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
@@ -5877,53 +6095,6 @@ private fun FeatureTogglesManager(settings: Settings, set: ((Settings) -> Settin
     }
 }
 
-@Composable
-private fun ExperimentalManager(settings: Settings, set: ((Settings) -> Settings) -> Unit) {
-    SectionCard {
-        ManagerTitle(R.string.s18_exp_title)
-        ManagerBody(R.string.s18_exp_body)
-        val flags = listOf(
-            Triple(
-                Settings.EXP_THEME_ENGINE,
-                R.string.s18_exp_theme_engine,
-                R.string.s18_exp_theme_engine_body
-            ),
-            Triple(
-                Settings.EXP_BACKUP_V2,
-                R.string.s18_exp_backup_v2,
-                R.string.s18_exp_backup_v2_body
-            ),
-            Triple(
-                Settings.EXP_APP_LOCK,
-                R.string.s18_exp_app_lock,
-                R.string.s18_exp_app_lock_body
-            ),
-            Triple(
-                Settings.EXP_DIAGNOSTICS,
-                R.string.s18_exp_diagnostics,
-                R.string.s18_exp_diagnostics_body
-            ),
-            Triple(
-                Settings.EXP_SIM_MANAGER,
-                R.string.s18_exp_sim_manager,
-                R.string.s18_exp_sim_manager_body
-            )
-        )
-        flags.forEach { (key, titleRes, bodyRes) ->
-            ToggleRow(
-                titleRes = titleRes,
-                checked = settings.experimentalEnabled(key),
-                subtitleRes = bodyRes,
-                onChange = { v ->
-                    set { st ->
-                        st.copy(experimentalFlags = st.experimentalFlags + (key to v))
-                    }
-                }
-            )
-        }
-    }
-}
-
 // ---- App Lock --------------------------------------------------------------------------------
 
 @Composable
@@ -5971,7 +6142,9 @@ private fun AppLockManager(settings: Settings, set: ((Settings) -> Settings) -> 
             titleRes = R.string.s18_lock_enable,
             checked = settings.appLockEnabled,
             onChange = { enabled ->
-                if (enabled && !hasPin) {
+                if (enabled && !hasPin &&
+                    biometric != AppLock.BiometricStatus.AVAILABLE
+                ) {
                     status = context.getString(R.string.s18_lock_needs_pin)
                 } else {
                     set { it.copy(appLockEnabled = enabled) }
@@ -5998,7 +6171,18 @@ private fun AppLockManager(settings: Settings, set: ((Settings) -> Settings) -> 
             titleRes = R.string.s18_hide_contacts,
             checked = settings.hideContacts,
             subtitleRes = R.string.s18_hide_contacts_body,
-            onChange = { v -> set { it.copy(hideContacts = v) } }
+            onChange = { v ->
+                // Hiding contacts gates them behind the lock; with no
+                // PIN and no biometrics the gate could only fail open,
+                // so refuse instead of pretending they are hidden.
+                if (v && !hasPin &&
+                    biometric != AppLock.BiometricStatus.AVAILABLE
+                ) {
+                    status = context.getString(R.string.s18_lock_needs_pin)
+                } else {
+                    set { it.copy(hideContacts = v) }
+                }
+            }
         )
         Spacer(Modifier.size(12.dp))
         Text(

@@ -315,4 +315,55 @@ class RelationsBatch4Test {
             Relations.circularLayout(listOf("only")).getValue("only")
         )
     }
+
+    @Test
+    fun labelsForContactDescribeTheContactNotTheOtherPerson() {
+        // Reciprocal wife/husband pair: each row shows its own role once.
+        val pair = mapOf(
+            "a" to listOf(
+                Relations.Edge(
+                    "a", "b", "B", Relations.WIFE,
+                    mode = Relations.MODE_RECIPROCAL, pairId = "p1"
+                )
+            ),
+            "b" to listOf(
+                Relations.Edge(
+                    "b", "a", "A", Relations.HUSBAND,
+                    mode = Relations.MODE_RECIPROCAL, pairId = "p1"
+                )
+            )
+        )
+        assertEquals(
+            listOf(Relations.WIFE to ""),
+            Relations.labelsForContact(pair, "b")
+        )
+        assertEquals(
+            listOf(Relations.HUSBAND to ""),
+            Relations.labelsForContact(pair, "a")
+        )
+        // One-way incoming still describes the target; several relations
+        // dedupe; a custom edge without reverse wording invents nothing.
+        val mixed = mapOf(
+            "a" to listOf(
+                Relations.Edge("a", "b", "B", Relations.MOTHER),
+                Relations.Edge(
+                    "a", "c", "C", Relations.CUSTOM, label = "manager"
+                )
+            ),
+            "d" to listOf(Relations.Edge("d", "b", "B", Relations.MOTHER))
+        )
+        assertEquals(
+            listOf(Relations.MOTHER to ""),
+            Relations.labelsForContact(mixed, "b")
+        )
+        assertEquals(
+            listOf(Relations.CUSTOM to "manager"),
+            Relations.labelsForContact(mixed, "c")
+        )
+        assertEquals(
+            listOf(Relations.CHILD to ""),
+            Relations.labelsForContact(mixed, "a")
+        )
+        assertTrue(Relations.labelsForContact(mixed, "nobody").isEmpty())
+    }
 }

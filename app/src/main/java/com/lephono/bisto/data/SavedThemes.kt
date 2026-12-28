@@ -1,6 +1,7 @@
 package com.lephono.bisto.data
 
 import android.content.Context
+import com.lephono.bisto.core.SectionThemeOverride
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.ThemeEngine
 import java.util.UUID
@@ -123,6 +124,92 @@ object SavedThemes {
         fontStyle = ThemeEngine.sanitizedFontStyle(theme.fontStyle),
         sectionThemes = ThemeEngine.decodeSectionThemes(theme.sectionThemes)
     )
+
+    /**
+     * Snapshot one section's current effective theme as a saved theme
+     * (per-section Theme Manager "Save current theme"). Resolved through
+     * ThemeEngine so what is saved is what that section actually shows
+     * — its preset, override colours, accent and font — not the global
+     * values it may be inheriting. A section background/text override on
+     * a preset is saved as a custom theme carrying those colours, or a
+     * later apply would gate them out with the preset. The record joins
+     * the same store as global saves and applies globally or to any
+     * section.
+     */
+    fun fromSection(
+        name: String,
+        sectionKey: String,
+        settings: Settings,
+        now: Long = System.currentTimeMillis()
+    ): SavedTheme {
+        val r = ThemeEngine.resolve(settings, sectionKey)
+        val custom = r.theme == Settings.THEME_CUSTOM ||
+            r.background != 0 || r.text != 0
+        return SavedTheme(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            createdAt = now,
+            updatedAt = now,
+            theme = if (custom) Settings.THEME_CUSTOM else r.theme,
+            accent = r.accentIndex,
+            customAccent = r.customAccent,
+            customBackground = r.background,
+            customSurface = r.surface,
+            customText = r.text,
+            textColor = r.text,
+            shadowColor = r.shadow,
+            fontScale = r.fontScale,
+            fontStyle = r.fontStyle
+        )
+    }
+
+    /**
+     * Settings with this theme applied to [sectionKey] only: the
+     * section's preset and override change, the global theme and every
+     * other section are untouched. The override is what a global apply
+     * would resolve for that section — its saved per-section override
+     * field by field over the saved global colours/accent/font — so
+     * applying here looks the same as applying in the global Theme
+     * Manager, scoped to one section.
+     */
+    fun appliedToSection(
+        theme: SavedTheme,
+        sectionKey: String,
+        settings: Settings
+    ): Settings {
+        if (sectionKey !in ThemeEngine.SECTIONS) return settings
+        val preset = ThemeEngine.sanitizedTheme(
+            theme.tabThemes[sectionKey] ?: theme.theme
+        )
+        val saved = ThemeEngine.decodeSectionThemes(theme.sectionThemes)[
+            sectionKey
+        ]
+        val isCustom = preset == Settings.THEME_CUSTOM
+        val savedText = if (theme.customText != 0) theme.customText
+            else theme.textColor
+        val override = SectionThemeOverride(
+            background = saved?.background?.takeIf { it != 0 }
+                ?: if (isCustom) theme.customBackground else 0,
+            text = saved?.text?.takeIf { it != 0 }
+                ?: if (isCustom) savedText else 0,
+            accent = saved?.accent?.takeIf { it != 0 }
+                ?: ThemeEngine.accentArgb(theme.accent, theme.customAccent),
+            shadow = saved?.shadow?.takeIf { it != 0 }
+                ?: theme.shadowColor,
+            fontScale = saved?.fontScale?.takeIf { it != 0f }
+                ?: ThemeEngine.clampFontScale(theme.fontScale),
+            fontStyle = saved?.fontStyle?.takeIf { it.isNotEmpty() }
+                ?: ThemeEngine.sanitizedFontStyle(theme.fontStyle)
+        )
+        return settings.copy(
+            tabThemes = settings.tabThemes + (sectionKey to preset),
+            sectionThemes = if (override.isEmpty) {
+                settings.sectionThemes - sectionKey
+            } else {
+                settings.sectionThemes + (sectionKey to override)
+            }
+        )
+    }
 
     /**
      * Validate an imported record before it joins the store: known theme

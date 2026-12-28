@@ -239,6 +239,45 @@ object Relations {
         return out
     }
 
+    /**
+     * Relationship descriptor(s) **for** [key] itself — what this contact is
+     * to the people they are related to — as (kind, custom label) pairs for
+     * the contacts list row. Direction matters: an incoming edge A -> key
+     * labelled "wife" already names key's role, while key's own outgoing
+     * edge key -> B labelled "husband" names B's role, so key's descriptor
+     * is its inverse ("wife"). A reciprocal pair therefore yields one
+     * descriptor, not both words; duplicates across several relations
+     * collapse. A custom outgoing edge with no reverse wording names no
+     * role for key, so it contributes nothing rather than guessing.
+     */
+    fun labelsForContact(
+        edges: Map<String, List<Edge>>,
+        key: String
+    ): List<Pair<String, String>> {
+        val out = LinkedHashSet<Pair<String, String>>()
+        for ((from, list) in edges) {
+            for (edge in list) {
+                if (edge.toKey == key && from != key) {
+                    out.add(
+                        edge.kind to
+                            if (edge.kind == CUSTOM) edge.label else ""
+                    )
+                }
+            }
+        }
+        for (edge in edges[key].orEmpty()) {
+            if (edge.toKey == key) continue
+            if (edge.kind == CUSTOM) {
+                if (edge.inverseLabel.isNotBlank()) {
+                    out.add(CUSTOM to edge.inverseLabel)
+                }
+            } else {
+                out.add(inverseKind(edge.kind) to "")
+            }
+        }
+        return out.toList()
+    }
+
     // ---- Focus mode + edit history (Batch A) -----------------------------
 
     /** The focused person, their direct relations, and only those edges. */

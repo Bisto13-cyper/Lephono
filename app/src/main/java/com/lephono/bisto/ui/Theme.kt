@@ -58,19 +58,7 @@ import com.lephono.bisto.core.ThemeEngine
  * so it is a placeholder here and never offered as a preset; the 1.8 extended
  * palette occupies 6..10. Offer Settings.ACCENT_PRESET_INDICES in UI.
  */
-val Accents = listOf(
-    Color(0xFF7CC4FF), // 0 blue
-    Color(0xFF9BE7B0), // 1 green
-    Color(0xFFFFC98B), // 2 amber
-    Color(0xFFC9B6FF), // 3 violet
-    Color(0xFFFF9BA8), // 4 rose
-    Color(0xFF7CC4FF), // 5 = ACCENT_CUSTOM placeholder, not a preset
-    Color(0xFF6FE3D4), // 6 teal
-    Color(0xFFFFD76F), // 7 gold
-    Color(0xFF8FE388), // 8 lime
-    Color(0xFFFFAB7A), // 9 coral
-    Color(0xFFA8B8FF)  // 10 periwinkle
-)
+val Accents = ThemeEngine.ACCENT_PRESET_ARGB.map { Color(it) }
 
 val ContactColours = listOf(
     Color(0xFF2E3A46), Color(0xFF3A2E46), Color(0xFF2E463A),

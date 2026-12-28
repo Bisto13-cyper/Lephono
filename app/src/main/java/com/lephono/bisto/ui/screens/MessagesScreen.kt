@@ -4,6 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +27,6 @@ import android.telephony.SmsMessage as AndroidSmsMessage
 import android.widget.Toast
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +59,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -73,6 +85,7 @@ import com.lephono.bisto.core.MessageKeys
 import com.lephono.bisto.core.SmartKind
 import com.lephono.bisto.core.SmartSpan
 import com.lephono.bisto.core.SmartTextRecognizer
+import com.lephono.bisto.core.Links
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.Search
 import com.lephono.bisto.core.SmsMessage
@@ -107,7 +120,6 @@ import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
 import com.lephono.bisto.ui.Format
-import com.lephono.bisto.ui.LinkifiedText
 import com.lephono.bisto.ui.openLink
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
@@ -1683,8 +1695,26 @@ fun ThreadScreen(
     val incomingColour = remember(metaTick) {
         MessageMetaStore.incomingBubbleColor(context)
     }
-    val smartKinds = remember(metaTick) {
-        MessageMetaStore.smartEnabledKinds(context)
+    // Re-read message settings when returning to the thread (e.g. from
+    // Settings): metaTick alone left stale kinds/colours in a thread
+    // that stayed composed underneath.
+    var resumeTick by remember { mutableStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    val smartKinds = remember(metaTick, resumeTick) {
+        // Phone/USSD are always recognized in bubbles (dial targets,
+        // like links); smart settings govern the other kinds.
+        SmartTextRecognizer.bubbleKinds(
+            MessageMetaStore.smartEnabledKinds(context)
+        )
     }
     val textSizePercent = remember(metaTick) {
         MessageMetaStore.messageTextSizePercent(context)
@@ -3626,8 +3656,26 @@ private fun MessageBubble(
     }
     val accent = if (mine || selected) fg else MaterialTheme.colorScheme.primary
     val spans = remember(bubble.body, smartKinds) {
-        if (smartKinds.isEmpty()) emptyList()
-        else SmartTextRecognizer.recognize(bubble.body, smartKinds)
+        val smart = SmartTextRecognizer.recognize(
+            bubble.body,
+            SmartTextRecognizer.bubbleKinds(smartKinds)
+        )
+        // Links were always tappable (the old link-only fallback path);
+        // fold them into the same span list so there is exactly one
+        // rendering and tap path for every actionable span, incoming
+        // and own bubbles alike. A link already covered by a smart
+        // span (URL/e-mail) is not duplicated.
+        val links = Links.find(bubble.body)
+            .filter { link ->
+                smart.none { link.start < it.end && it.start < link.end }
+            }
+            .map { link ->
+                SmartSpan(
+                    SmartKind.URL, link.start, link.end,
+                    bubble.body.substring(link.start, link.end), link.url
+                )
+            }
+        (smart + links).sortedBy { it.start }
     }
     val otpSpan = spans.firstOrNull { it.kind == SmartKind.OTP }
     val textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -3642,13 +3690,12 @@ private fun MessageBubble(
         } else {
             buildAnnotatedString {
                 var cursor = 0
-                spans.forEachIndexed { index, span ->
+                spans.forEach { span ->
                     if (span.start > cursor) {
                         withStyle(SpanStyle(color = fg)) {
                             append(bubble.body.substring(cursor, span.start))
                         }
                     }
-                    pushStringAnnotation("smart", index.toString())
                     withStyle(
                         SpanStyle(
                             color = accent,
@@ -3670,14 +3717,13 @@ private fun MessageBubble(
                             background = when (span.kind) {
                                 SmartKind.OTP -> accent.copy(alpha = 0.18f)
                                 SmartKind.PHONE, SmartKind.USSD ->
-                                    accent.copy(alpha = 0.16f)
+                                    accent.copy(alpha = 0.22f)
                                 else -> Color.Transparent
                             }
                         )
                     ) {
                         append(span.text)
                     }
-                    pop()
                     cursor = span.end
                 }
                 if (cursor < bubble.body.length) {
@@ -3688,6 +3734,26 @@ private fun MessageBubble(
             }
         }
     }
+    // One gesture detector owns the whole bubble (tap + long-press).
+    // The old shape nested ClickableText inside the bubble's
+    // combinedClickable: two competing tap detectors, and span taps
+    // could be swallowed by the bubble's own click/selection handling,
+    // so a highlighted code did nothing on tap. Here the tap position
+    // is resolved against the text layout and SmartTextRecognizer
+    // .spanAt; a span tap opens its confirmation dialog, any other
+    // tap is the bubble click, long-press is the bubble menu.
+    var textLayout by remember(bubble.body, spans) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+    var bubbleWindowPos by remember { mutableStateOf(Offset.Zero) }
+    var textWindowPos by remember { mutableStateOf(Offset.Zero) }
+    val currentSpans by rememberUpdatedState(spans)
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val currentOnSpan by rememberUpdatedState(onSpan)
+    val interactionSource = remember { MutableInteractionSource() }
+    val gestureScope = rememberCoroutineScope()
+    val bubbleRipple = ripple()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -3709,9 +3775,96 @@ private fun MessageBubble(
                             Modifier
                         }
                     )
-                    .combinedClickable(
-                        onClick = onClick,
-                        onLongClick = onLongClick
+                    .onGloballyPositioned {
+                        bubbleWindowPos = it.positionInWindow()
+                    }
+                    .then(
+                        if (textSelection) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .indication(interactionSource, bubbleRipple)
+                                .semantics {
+                                    onClick {
+                                        currentOnClick()
+                                        true
+                                    }
+                                    onLongClick {
+                                        currentOnLongClick()
+                                        true
+                                    }
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = { pos ->
+                                            val press =
+                                                PressInteraction.Press(pos)
+                                            gestureScope.launch {
+                                                interactionSource.emit(press)
+                                            }
+                                            val released = tryAwaitRelease()
+                                            gestureScope.launch {
+                                                interactionSource.emit(
+                                                    if (released) {
+                                                        PressInteraction
+                                                            .Release(press)
+                                                    } else {
+                                                        PressInteraction
+                                                            .Cancel(press)
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        onTap = { pos ->
+                                            val layout = textLayout
+                                            val span = if (layout == null) {
+                                                null
+                                            } else {
+                                                val textPos = pos +
+                                                    bubbleWindowPos -
+                                                    textWindowPos
+                                                if (textPos.x < 0f ||
+                                                    textPos.y < 0f ||
+                                                    textPos.x >
+                                                    layout.size.width ||
+                                                    textPos.y >
+                                                    layout.size.height
+                                                ) {
+                                                    null
+                                                } else {
+                                                    val offset = layout
+                                                        .getOffsetForPosition(
+                                                            textPos
+                                                        )
+                                                    SmartTextRecognizer
+                                                        .spanAt(
+                                                            currentSpans,
+                                                            offset
+                                                        ) ?: currentSpans
+                                                        .firstOrNull { sp ->
+                                                            offset == sp.end &&
+                                                                layout
+                                                                    .getBoundingBox(
+                                                                        sp.end - 1
+                                                                    )
+                                                                    .contains(
+                                                                        textPos
+                                                                    )
+                                                        }
+                                                }
+                                            }
+                                            if (span != null) {
+                                                currentOnSpan(span)
+                                            } else {
+                                                currentOnClick()
+                                            }
+                                        },
+                                        onLongPress = {
+                                            currentOnLongClick()
+                                        }
+                                    )
+                                }
+                        }
                     )
                     .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
@@ -3736,26 +3889,16 @@ private fun MessageBubble(
                     TextButton(onClick = onExitTextSelection) {
                         Text(stringResource(R.string.mm_done), color = fg)
                     }
-                } else if (spans.isEmpty()) {
-                    LinkifiedText(
-                        text = bubble.body,
-                        style = textStyle,
-                        color = fg,
-                        linkColor = accent
-                    )
                 } else {
-                    @Suppress("DEPRECATION")
-                    ClickableText(
-                        text = annotated!!,
+                    // Plain and spanned bodies render through the same
+                    // Text; the bubble detector above resolves span
+                    // taps from this layout.
+                    Text(
+                        text = annotated ?: AnnotatedString(bubble.body),
                         style = textStyle.copy(color = fg),
-                        onClick = { offset ->
-                            annotated!!.getStringAnnotations(
-                                "smart", offset, offset
-                            ).firstOrNull()?.let { annotation ->
-                                annotation.item.toIntOrNull()
-                                    ?.let { spans.getOrNull(it) }
-                                    ?.let { onSpan(it) }
-                            }
+                        onTextLayout = { textLayout = it },
+                        modifier = Modifier.onGloballyPositioned {
+                            textWindowPos = it.positionInWindow()
                         }
                     )
                 }
@@ -3793,6 +3936,32 @@ private fun MessageBubble(
                         )
                     }
                 }
+            }
+            // Explicit Call/Run chips for phone/USSD spans: a visible,
+            // unambiguous tap target that opens the same confirmation
+            // dialog as tapping the highlighted code itself. Nothing
+            // dials or runs from the chip directly.
+            if (!textSelection) {
+                spans.filter {
+                    it.kind == SmartKind.PHONE || it.kind == SmartKind.USSD
+                }.distinctBy { it.kind to it.normalized }
+                    .take(3)
+                    .forEach { span ->
+                        TextButton(onClick = { onSpan(span) }) {
+                            Text(
+                                stringResource(
+                                    if (span.kind == SmartKind.USSD) {
+                                        R.string.mm_ussd_run
+                                    } else {
+                                        R.string.mm_call_number
+                                    },
+                                    span.normalized
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
             }
             if (otpSpan != null && !textSelection) {
                 TextButton(

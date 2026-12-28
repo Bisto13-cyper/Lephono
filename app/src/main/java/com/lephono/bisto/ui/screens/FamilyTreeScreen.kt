@@ -79,6 +79,7 @@ import com.lephono.bisto.data.TreeStore
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.lephonoActionIcon
+import com.lephono.bisto.ui.relationKindLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

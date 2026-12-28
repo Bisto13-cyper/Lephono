@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.CallLog
 import android.provider.DocumentsContract
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
@@ -95,20 +96,41 @@ import java.util.Locale
  * restores: its Relationship Manager definitions (incl. the
  * limited-repeat cap) are data even when every tree was deleted.
  *
+ * Item 6 (no version bump, optional keys only): the App backup screen
+ * is organised as eight sections — Graph / Tree / Contacts / Themes /
+ * Messages / Notes / App settings / Recents ([SectionKind]) — each
+ * with its own section-scoped export/import file in this same format.
+ * A section file carries only that section's slice (see
+ * [sliceForSection] / [exportSection]); importing one, or importing
+ * that section out of an old full backup, applies only that slice.
+ * The one genuinely new datum is Recents call history ("recents"
+ * key: number/name/date/duration/type/new + phone-account refs),
+ * which full backups now also carry; older readers ignore the key
+ * and older files simply have no call history to restore. Themes
+ * carries the current theme-owned Settings fields as "themeSettings"
+ * (only those keys) plus saved themes; App settings carries the
+ * Settings object without the theme keys, so neither section import
+ * can silently overwrite the other half. Importing call history
+ * inserts into the system call log (WRITE_CALL_LOG / default-dialer
+ * rules apply; duplicates already in the log are skipped and any
+ * provider refusal is counted, never reported as success).
+ *
  * Deliberately never included: the codes vault (its key lives in the
- * Keystore and cannot leave the device), the app-lock PIN hash, call
- * history, contact photos and every other image file (call-screen
+ * Keystore and cannot leave the device), the app-lock PIN hash,
+ * contact photos and every other image file (call-screen
  * backgrounds, group/message-group pictures, photo overrides),
  * call recordings, the scheduled-backup folder URI, the Drive
- * account, and transient state (pending outgoing-message status,
- * pending call artifacts, last post-call card, crash log, backup
- * last-run results).
+ * account and auto-backup choice, and transient state (pending
+ * outgoing-message status, pending call artifacts, last post-call
+ * card, crash log, backup last-run results, local backup copies).
+ * Those are unrecoverable after a wipe even with a backup.
  *
- * Google Drive (Batch D): real Drive backup/restore lives in
+ * Google Drive: signed-in Drive backup/restore lives in
  * [DriveBackup] (Drive REST v3, drive.file scope, system account
- * sign-in). The Storage Access Framework picker remains as the manual
- * route — picking a Drive file/folder there is NOT Drive sign-in, and
- * the UI labels the two routes separately.
+ * sign-in) and stays in Backup Manager only. Item 5 removed Drive
+ * as a contact/file import-export destination: no Drive buttons,
+ * notes or embedded Drive card remain in Import/Export; manual
+ * import/export is the system file picker with no Drive labelling.
  */
 object Backup {
 
@@ -122,8 +144,9 @@ object Backup {
             "blocklist, tags, notes, call notes and callmarks, SIM identities, " +
             "trees (incl. tree text colours), " +
             "saved themes, call-screening and call-screen settings, hidden groups, " +
-            "per-contact extras, activity/USSD history and call-back reminders. " +
-            "Does not contain: call history, contact photos or any other image files " +
+            "per-contact extras, call history, activity/USSD history and " +
+            "call-back reminders. " +
+            "Does not contain: contact photos or any other image files " +
             "(call backgrounds, group pictures, photo overrides), call recordings, " +
             "the codes vault, the app-lock PIN, the backup folder, or the Drive account."
 
@@ -136,11 +159,80 @@ object Backup {
     const val SECTION_SIMS = "sims"
     const val SECTION_TREES = "trees"
     const val SECTION_APP_DATA = "appData"
+    const val SECTION_RECENTS = "recents"
     val ALL_SECTIONS = setOf(
         SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST,
         SECTION_TAGS, SECTION_NOTES, SECTION_SIMS, SECTION_TREES,
-        SECTION_APP_DATA
+        SECTION_APP_DATA, SECTION_RECENTS
     )
+
+    /**
+     * Item 6: the eight App backup sections, in screen order. [id] is
+     * written into a section file's "sections" array as "section:<id>"
+     * beside the underlying legacy section names, so old full backups
+     * (which have no marker) and new section files both slice the
+     * same way on import.
+     */
+    enum class SectionKind(val id: String, val fileName: String) {
+        GRAPH("graph", "lephono-graph.json"),
+        TREE("tree", "lephono-tree.json"),
+        CONTACTS("contacts", "lephono-contacts-backup.json"),
+        THEMES("themes", "lephono-themes.json"),
+        MESSAGES("messages", "lephono-messages.json"),
+        NOTES("notes", "lephono-notes.json"),
+        APP_SETTINGS("app-settings", "lephono-app-settings.json"),
+        RECENTS("recents", "lephono-recents.json");
+
+        val marker: String get() = "section:$id"
+    }
+
+    /** One system call-log row (Recents section, item 6). */
+    data class BackupCall(
+        val number: String,
+        val name: String = "",
+        val date: Long = 0L,
+        val duration: Long = 0L,
+        /** CallLog.Calls TYPE_* (1 incoming, 2 outgoing, 3 missed...). */
+        val type: Int = 1,
+        val isNew: Boolean = false,
+        val phoneAccountId: String = "",
+        val phoneAccountComponent: String = ""
+    ) {
+        /** Duplicate identity against rows already in the call log. */
+        val dedupeKey: String
+            get() = listOf(
+                Phones.normalize(number), date.toString(),
+                duration.toString(), type.toString()
+            ).joinToString("|")
+    }
+
+    /** Settings JSON keys owned by the Themes section (item 6). */
+    val THEME_SETTING_KEYS = listOf(
+        "theme", "accent", "customAccent", "tabThemes",
+        "customThemeBackground", "customThemeSurface", "customThemeText",
+        "customThemeShadow", "fontScale", "fontStyle", "sectionThemes",
+        "iconStyle", "tabIcons", "iconFillColor", "iconStateMode"
+    )
+
+    /** [current] with only the theme-owned fields taken from [theme]. */
+    fun withThemeFields(current: Settings, theme: Settings): Settings =
+        current.copy(
+            theme = theme.theme, accent = theme.accent,
+            customAccent = theme.customAccent, tabThemes = theme.tabThemes,
+            customThemeBackground = theme.customThemeBackground,
+            customThemeSurface = theme.customThemeSurface,
+            customThemeText = theme.customThemeText,
+            customThemeShadow = theme.customThemeShadow,
+            fontScale = theme.fontScale, fontStyle = theme.fontStyle,
+            sectionThemes = theme.sectionThemes,
+            iconStyle = theme.iconStyle, tabIcons = theme.tabIcons,
+            iconFillColor = theme.iconFillColor,
+            iconStateMode = theme.iconStateMode
+        )
+
+    /** [current] with every non-theme field taken from [source]. */
+    fun withNonThemeFields(current: Settings, source: Settings): Settings =
+        withThemeFields(source, current)
 
     data class BackupContact(
         val name: String,
@@ -294,7 +386,17 @@ object Backup {
         val notes: Boolean = true,
         val sims: Boolean = true,
         val trees: Boolean = true,
-        val appData: Boolean = true
+        val appData: Boolean = true,
+        /** Item 6: call-history rows (Recents section). */
+        val recents: Boolean = true,
+        /** Item 6: current theme fields (Themes section). */
+        val themes: Boolean = true,
+        /**
+         * Per-contact styles + contact groups. They belong to the
+         * Contacts section since item 6 (they used to ride the
+         * settings checkbox); default on for a full restore.
+         */
+        val stylesGroups: Boolean = true
     ) {
         fun includes(section: String): Boolean = when (section) {
             SECTION_CONTACTS -> contacts
@@ -306,6 +408,7 @@ object Backup {
             SECTION_SIMS -> sims
             SECTION_TREES -> trees
             SECTION_APP_DATA -> appData
+            SECTION_RECENTS -> recents
             else -> false
         }
     }
@@ -335,6 +438,16 @@ object Backup {
         val messageDrafts: Map<String, String> = emptyMap(),
         /** v6 appData section; null when the file has none (v1-v5). */
         val appData: BackupAppData? = null,
+        /** Call-history rows (item 6); empty in pre-item-6 files. */
+        val recents: List<BackupCall> = emptyList(),
+        /**
+         * Current theme-owned Settings fields (item 6 Themes file);
+         * only the theme fields are meaningful, the rest hold
+         * defaults. Null when the file carries none — a full/old
+         * backup's theme fields live in [settings] instead and
+         * [sliceForSection] lifts them from there.
+         */
+        val themeSettings: Settings? = null,
         /** Sections actually present in the file (v1 files: settings only). */
         val sectionsPresent: Set<String> = emptySet(),
         /** Backup format version from the file, 0 when absent/unknown. */
@@ -357,7 +470,8 @@ object Backup {
                 messageMeta.isEmpty && conversationMeta.isEmpty &&
                 messageGroups.isEmpty() &&
                 !hasTreeData &&
-                messageDrafts.isEmpty() && appData == null
+                messageDrafts.isEmpty() && appData == null &&
+                recents.isEmpty() && themeSettings == null
     }
 
     data class Applied(
@@ -374,13 +488,19 @@ object Backup {
         val treesApplied: Int = 0,
         val draftsApplied: Int = 0,
         val appDataApplied: Int = 0,
+        val recentsAdded: Int = 0,
+        /** Already in the call log; skipped, never duplicated. */
+        val recentsSkipped: Int = 0,
+        /** Provider refused (permission / not default dialer). */
+        val recentsFailed: Int = 0,
         /** Restored identities no inserted SIM matched (kept, unmatched). */
         val simsUnmatched: List<String> = emptyList()
     ) {
         val anyApplied: Boolean
             get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
                 blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0 ||
-                treesApplied > 0 || draftsApplied > 0 || appDataApplied > 0
+                treesApplied > 0 || draftsApplied > 0 || appDataApplied > 0 ||
+                recentsAdded > 0
     }
 
     /** Why a candidate backup file can or cannot be restored. */
@@ -450,7 +570,15 @@ object Backup {
         trees: TreeBuilder.Workspace? = null,
         treeTextColors: TreeBuilder.TextColors? = null,
         messageDrafts: Map<String, String> = emptyMap(),
-        appData: BackupAppData? = null
+        appData: BackupAppData? = null,
+        recents: List<BackupCall> = emptyList(),
+        /** Item 6 Themes file: only theme keys are written. */
+        themeSettings: Settings? = null,
+        /** Decouple the Settings object from styles/groups (item 6). */
+        includeSettings: Boolean = SECTION_SETTINGS in sections,
+        includeStylesGroups: Boolean = SECTION_SETTINGS in sections,
+        /** Item 6 App-settings file: theme keys stay out of the file. */
+        settingsExcludeThemeKeys: Boolean = false
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
@@ -459,9 +587,22 @@ object Backup {
         root.put("exportedAt", System.currentTimeMillis())
         root.put("sections", JSONArray(sections.sorted()))
 
-        if (SECTION_SETTINGS in sections) {
-            root.put("settings", settingsToJson(settings))
-
+        if (includeSettings) {
+            val settingsJson = settingsToJson(settings)
+            if (settingsExcludeThemeKeys) {
+                THEME_SETTING_KEYS.forEach { settingsJson.remove(it) }
+            }
+            root.put("settings", settingsJson)
+        }
+        themeSettings?.let { theme ->
+            val full = settingsToJson(theme)
+            val only = JSONObject()
+            THEME_SETTING_KEYS.forEach { key ->
+                if (full.has(key)) only.put(key, full.get(key))
+            }
+            root.put("themeSettings", only)
+        }
+        if (includeStylesGroups) {
             val styleArray = JSONArray()
             styles.values.forEach { st ->
                 styleArray.put(
@@ -573,7 +714,438 @@ object Backup {
         if (SECTION_APP_DATA in sections && appData != null) {
             root.put("appData", appDataToJson(appData))
         }
+        if (SECTION_RECENTS in sections) {
+            val arr = JSONArray()
+            recents.forEach { c ->
+                arr.put(
+                    JSONObject().apply {
+                        put("number", c.number)
+                        if (c.name.isNotBlank()) put("name", c.name)
+                        put("date", c.date)
+                        put("duration", c.duration)
+                        put("type", c.type)
+                        put("new", c.isNew)
+                        if (c.phoneAccountId.isNotBlank()) {
+                            put("phoneAccountId", c.phoneAccountId)
+                        }
+                        if (c.phoneAccountComponent.isNotBlank()) {
+                            put("phoneAccountComponent", c.phoneAccountComponent)
+                        }
+                    }
+                )
+            }
+            root.put("recents", arr)
+        }
         return root.toString(2)
+    }
+
+    // ---- Item 6: eight App backup sections ----------------------------------
+    //
+    // Partition of every backed-up store (full backup = union):
+    //  Graph        contactMeta relations only
+    //  Tree         Tree Builder workspace + text colours + legacy tree
+    //  Contacts     contacts, styles, groups, tags, blocklist,
+    //               contactMeta without relations, hidden groups/photos,
+    //               contacts sort mode
+    //  Themes       saved themes + current theme-owned Settings fields
+    //  Messages     SMS, message/conversation meta, message groups, drafts
+    //  Notes        notes, call notes, timed notes, callmarks
+    //  App settings Settings without theme keys, SIM identities,
+    //               screening config, call-screen look, extra prefs
+    //  Recents      call history, activity log, USSD history,
+    //               call-back reminders, screening log
+    // Nothing backed up falls outside a section, and no section
+    // import touches another section's stores.
+
+    private fun sliceAppData(
+        kind: SectionKind,
+        data: BackupAppData?
+    ): BackupAppData? = when (kind) {
+        SectionKind.GRAPH -> BackupAppData(
+            contactMeta = data?.contactMeta.orEmpty()
+                .filterValues { it.relations.isNotEmpty() }
+                .mapValues { (_, meta) ->
+                    ContactMeta.Meta(
+                        relations = meta.relations,
+                        contactName = meta.contactName
+                    )
+                }
+        )
+        SectionKind.TREE -> BackupAppData(
+            legacyFamilyTree = data?.legacyFamilyTree
+        )
+        SectionKind.CONTACTS -> BackupAppData(
+            hiddenGroups = data?.hiddenGroups,
+            contactMeta = data?.contactMeta?.mapValues { (_, meta) ->
+                meta.copy(relations = emptyList())
+            }?.filterValues { meta ->
+                meta.hidden || meta.customFields.isNotEmpty() ||
+                    meta.reminders.isNotEmpty() ||
+                    meta.ringtoneUri != null || meta.localBirthday != null
+            },
+            contactsSortMode = data?.contactsSortMode,
+            hiddenPhotoKeys = data?.hiddenPhotoKeys
+        )
+        SectionKind.THEMES -> BackupAppData(
+            savedThemes = data?.savedThemes ?: emptyList()
+        )
+        SectionKind.MESSAGES, SectionKind.NOTES -> null
+        SectionKind.APP_SETTINGS -> BackupAppData(
+            screening = data?.screening,
+            callScreen = data?.callScreen,
+            extraPrefs = data?.extraPrefs
+        )
+        SectionKind.RECENTS -> BackupAppData(
+            screeningLog = data?.screeningLog,
+            activityLog = data?.activityLog,
+            ussdHistory = data?.ussdHistory,
+            callReminders = data?.callReminders
+        )
+    }
+
+    /** Only [kind]'s slice of a parsed backup (full or section file). */
+    fun sliceForSection(kind: SectionKind, restored: Restored): Restored {
+        val base = Restored(
+            settings = null, styles = emptyList(), groups = emptyList(),
+            sectionsPresent = setOf(kind.marker),
+            version = restored.version, exportedAt = restored.exportedAt
+        )
+        return when (kind) {
+            SectionKind.GRAPH -> base.copy(
+                appData = sliceAppData(kind, restored.appData)
+            )
+            SectionKind.TREE -> base.copy(
+                trees = restored.trees,
+                treeTextColors = restored.treeTextColors,
+                appData = sliceAppData(kind, restored.appData)
+            )
+            SectionKind.CONTACTS -> base.copy(
+                styles = restored.styles, groups = restored.groups,
+                contacts = restored.contacts, blocklist = restored.blocklist,
+                tags = restored.tags,
+                appData = sliceAppData(kind, restored.appData)
+            )
+            SectionKind.THEMES -> base.copy(
+                // Old/full files carry theme fields inside settings.
+                themeSettings = restored.themeSettings ?: restored.settings,
+                appData = sliceAppData(kind, restored.appData)
+            )
+            SectionKind.MESSAGES -> base.copy(
+                messages = restored.messages,
+                messageMeta = restored.messageMeta,
+                conversationMeta = restored.conversationMeta,
+                messageGroups = restored.messageGroups,
+                messageDrafts = restored.messageDrafts
+            )
+            SectionKind.NOTES -> base.copy(notes = restored.notes)
+            SectionKind.APP_SETTINGS -> base.copy(
+                settings = restored.settings, sims = restored.sims,
+                appData = sliceAppData(kind, restored.appData)
+            )
+            SectionKind.RECENTS -> base.copy(
+                recents = restored.recents,
+                appData = sliceAppData(kind, restored.appData)
+            )
+        }
+    }
+
+    /** Restore switches that apply exactly [kind]'s slice. */
+    fun selectionForSection(kind: SectionKind): RestoreSelection {
+        val none = RestoreSelection(
+            contacts = false, messages = false, settings = false,
+            blocklist = false, tags = false, notes = false, sims = false,
+            trees = false, appData = false, recents = false,
+            themes = false, stylesGroups = false
+        )
+        return when (kind) {
+            SectionKind.GRAPH -> none.copy(appData = true)
+            SectionKind.TREE -> none.copy(trees = true, appData = true)
+            SectionKind.CONTACTS -> none.copy(
+                contacts = true, blocklist = true, tags = true,
+                appData = true, stylesGroups = true
+            )
+            SectionKind.THEMES -> none.copy(themes = true, appData = true)
+            SectionKind.MESSAGES -> none.copy(messages = true)
+            SectionKind.NOTES -> none.copy(notes = true)
+            SectionKind.APP_SETTINGS -> none.copy(
+                settings = true, sims = true, appData = true
+            )
+            SectionKind.RECENTS -> none.copy(recents = true, appData = true)
+        }
+    }
+
+    /** Union of [selectionForSection] over [kinds] (full-restore picks). */
+    fun selectionForSections(kinds: Collection<SectionKind>): RestoreSelection {
+        var out = selectionForSection(SectionKind.GRAPH).copy(appData = false)
+        for (kind in kinds) {
+            val s = selectionForSection(kind)
+            out = RestoreSelection(
+                contacts = out.contacts || s.contacts,
+                messages = out.messages || s.messages,
+                settings = out.settings || s.settings,
+                blocklist = out.blocklist || s.blocklist,
+                tags = out.tags || s.tags,
+                notes = out.notes || s.notes,
+                sims = out.sims || s.sims,
+                trees = out.trees || s.trees,
+                appData = out.appData || s.appData,
+                recents = out.recents || s.recents,
+                themes = out.themes || s.themes,
+                stylesGroups = out.stylesGroups || s.stylesGroups
+            )
+        }
+        return out
+    }
+
+    /**
+     * Merge section slices back into one [Restored] for a combined
+     * selective restore. Slices are disjoint except appData (merged
+     * field by field; contactMeta merges per contact so Graph
+     * relations and Contacts extras recombine).
+     */
+    fun mergeSlices(slices: List<Restored>): Restored {
+        fun <T> firstOf(pick: (Restored) -> T?): T? =
+            slices.firstNotNullOfOrNull(pick)
+        val appDatas = slices.mapNotNull { it.appData }
+        val contactMeta = LinkedHashMap<String, ContactMeta.Meta>()
+        for (data in appDatas) {
+            for ((key, meta) in data.contactMeta.orEmpty()) {
+                val cur = contactMeta[key]
+                contactMeta[key] = if (cur == null) meta else ContactMeta.Meta(
+                    hidden = cur.hidden || meta.hidden,
+                    customFields = (cur.customFields + meta.customFields).distinct(),
+                    relations = (cur.relations + meta.relations).distinct(),
+                    reminders = (cur.reminders + meta.reminders)
+                        .distinctBy { it.id },
+                    ringtoneUri = cur.ringtoneUri ?: meta.ringtoneUri,
+                    ringtoneTitle = cur.ringtoneTitle ?: meta.ringtoneTitle,
+                    contactName = cur.contactName.ifBlank { meta.contactName },
+                    localBirthday = cur.localBirthday ?: meta.localBirthday
+                )
+            }
+        }
+        val appData = if (appDatas.isEmpty()) null else BackupAppData(
+            savedThemes = appDatas.flatMap { it.savedThemes.orEmpty() }
+                .distinctBy { it.id }
+                .takeIf { appDatas.any { d -> d.savedThemes != null } },
+            screening = appDatas.firstNotNullOfOrNull { it.screening },
+            screeningLog = appDatas.flatMap { it.screeningLog.orEmpty() }
+                .takeIf { appDatas.any { d -> d.screeningLog != null } },
+            callScreen = appDatas.firstNotNullOfOrNull { it.callScreen },
+            hiddenGroups = appDatas.flatMap { it.hiddenGroups.orEmpty() }
+                .toSet()
+                .takeIf { appDatas.any { d -> d.hiddenGroups != null } },
+            contactMeta = contactMeta
+                .takeIf { appDatas.any { d -> d.contactMeta != null } },
+            contactsSortMode =
+                appDatas.firstNotNullOfOrNull { it.contactsSortMode },
+            activityLog = appDatas.flatMap { it.activityLog.orEmpty() }
+                .takeIf { appDatas.any { d -> d.activityLog != null } },
+            ussdHistory = appDatas.flatMap { it.ussdHistory.orEmpty() }
+                .takeIf { appDatas.any { d -> d.ussdHistory != null } },
+            callReminders = appDatas.flatMap { it.callReminders.orEmpty() }
+                .takeIf { appDatas.any { d -> d.callReminders != null } },
+            legacyFamilyTree =
+                appDatas.firstNotNullOfOrNull { it.legacyFamilyTree },
+            hiddenPhotoKeys = appDatas.flatMap { it.hiddenPhotoKeys.orEmpty() }
+                .toSet()
+                .takeIf { appDatas.any { d -> d.hiddenPhotoKeys != null } },
+            extraPrefs = appDatas.firstNotNullOfOrNull { it.extraPrefs }
+        )
+        return Restored(
+            settings = firstOf { it.settings },
+            styles = slices.flatMap { it.styles }.distinctBy { it.lookupKey },
+            groups = slices.flatMap { it.groups },
+            contacts = slices.flatMap { it.contacts }.distinct(),
+            messages = slices.flatMap { it.messages },
+            blocklist = slices.flatMap { it.blocklist }.distinct(),
+            tags = BackupTags(
+                global = slices.flatMap { it.tags.global }.distinctBy { it.id },
+                locals = slices.flatMap { it.tags.locals.entries }
+                    .groupBy({ it.key }, { it.value })
+                    .mapValues { (_, v) -> v.flatten().distinctBy { it.id } },
+                assignments = slices.flatMap { it.tags.assignments.entries }
+                    .groupBy({ it.key }, { it.value })
+                    .mapValues { (_, v) -> v.flatten().toSet() },
+                fieldTags = slices.flatMap { it.tags.fieldTags.entries }
+                    .groupBy({ it.key }, { it.value })
+                    .mapValues { (_, v) -> v.flatten().distinct() }
+            ),
+            notes = BackupNotes(
+                notes = slices.flatMap { it.notes.notes }.distinctBy { it.id },
+                callNotes = slices.fold(emptyMap<Long, String>()) { acc, s ->
+                    acc + s.notes.callNotes
+                },
+                timedNotes = slices.flatMap { it.notes.timedNotes }
+                    .distinctBy { it.id },
+                marks = slices.flatMap { it.notes.marks }.distinctBy { it.id }
+            ),
+            sims = firstOf { it.sims.takeIf { s -> !s.isEmpty } }
+                ?: BackupSims(),
+            messageMeta = firstOf {
+                it.messageMeta.takeIf { m -> !m.isEmpty }
+            } ?: BackupMessageMeta(),
+            conversationMeta = firstOf {
+                it.conversationMeta.takeIf { m -> !m.isEmpty }
+            } ?: BackupConversationMeta(),
+            messageGroups = slices.flatMap { it.messageGroups }
+                .distinctBy { it.title.lowercase() },
+            trees = firstOf { it.trees },
+            treeTextColors = firstOf { it.treeTextColors },
+            messageDrafts = slices.fold(emptyMap<String, String>()) { acc, s ->
+                acc + s.messageDrafts
+            },
+            appData = appData,
+            recents = slices.flatMap { it.recents }
+                .distinctBy { it.dedupeKey },
+            themeSettings = firstOf { it.themeSettings },
+            sectionsPresent = slices.flatMap { it.sectionsPresent }.toSet(),
+            version = slices.maxOfOrNull { it.version } ?: 0,
+            exportedAt = slices.maxOfOrNull { it.exportedAt } ?: 0L
+        )
+    }
+
+    /** Rough item count of [kind]'s slice, for import previews. */
+    fun sectionCount(kind: SectionKind, restored: Restored): Int {
+        val slice = sliceForSection(kind, restored)
+        val data = slice.appData
+        return when (kind) {
+            SectionKind.GRAPH -> data?.contactMeta.orEmpty().values
+                .sumOf { it.relations.size }
+            SectionKind.TREE -> (slice.trees?.trees?.size ?: 0) +
+                (if (slice.trees != null) 1 else 0) +
+                (if (slice.treeTextColors != null) 1 else 0) +
+                (data?.legacyFamilyTree?.members?.size ?: 0)
+            SectionKind.CONTACTS -> slice.contacts.size + slice.groups.size +
+                slice.tags.definitionCount + slice.blocklist.size +
+                (data?.contactMeta?.size ?: 0) +
+                (data?.hiddenGroups?.size ?: 0) +
+                (data?.hiddenPhotoKeys?.size ?: 0)
+            SectionKind.THEMES -> (data?.savedThemes?.size ?: 0) +
+                (if (slice.themeSettings != null) 1 else 0)
+            SectionKind.MESSAGES -> slice.messages.size +
+                slice.messageDrafts.size + slice.messageGroups.size +
+                slice.messageMeta.count
+            SectionKind.NOTES -> slice.notes.count
+            SectionKind.APP_SETTINGS ->
+                (if (slice.settings != null) 1 else 0) +
+                    slice.sims.identities.size +
+                    (if (data?.screening != null) 1 else 0) +
+                    (if (data?.callScreen != null) 1 else 0) +
+                    (if (data?.extraPrefs != null) 1 else 0)
+            SectionKind.RECENTS -> slice.recents.size +
+                (data?.activityLog?.size ?: 0) +
+                (data?.ussdHistory?.size ?: 0) +
+                (data?.callReminders?.size ?: 0) +
+                (data?.screeningLog?.size ?: 0)
+        }
+    }
+
+    fun hasSectionData(kind: SectionKind, restored: Restored): Boolean =
+        sectionCount(kind, restored) > 0
+
+    /**
+     * Section-scoped export file (item 6). Takes the same collected
+     * data as [exportFull] and writes only [kind]'s slice, whatever
+     * else the caller passed in.
+     */
+    fun exportSection(
+        kind: SectionKind,
+        settings: Settings,
+        styles: Map<String, ContactStyle>,
+        groups: List<Group>,
+        membership: Map<Long, Set<String>>,
+        contacts: List<BackupContact>,
+        messages: List<BackupMessage>,
+        blocklist: Collection<String>,
+        tags: BackupTags = BackupTags(),
+        notes: BackupNotes = BackupNotes(),
+        sims: BackupSims = BackupSims(),
+        messageMeta: BackupMessageMeta = BackupMessageMeta(),
+        conversationMeta: BackupConversationMeta = BackupConversationMeta(),
+        messageGroups: List<MessageGroup> = emptyList(),
+        trees: TreeBuilder.Workspace? = null,
+        treeTextColors: TreeBuilder.TextColors? = null,
+        messageDrafts: Map<String, String> = emptyMap(),
+        appData: BackupAppData? = null,
+        recents: List<BackupCall> = emptyList()
+    ): String {
+        val underlying = when (kind) {
+            SectionKind.GRAPH -> setOf(SECTION_APP_DATA)
+            SectionKind.TREE -> setOf(SECTION_TREES, SECTION_APP_DATA)
+            SectionKind.CONTACTS -> setOf(
+                SECTION_CONTACTS, SECTION_TAGS, SECTION_BLOCKLIST,
+                SECTION_APP_DATA, "groups"
+            )
+            SectionKind.THEMES -> setOf(SECTION_APP_DATA)
+            SectionKind.MESSAGES -> setOf(SECTION_MESSAGES)
+            SectionKind.NOTES -> setOf(SECTION_NOTES)
+            SectionKind.APP_SETTINGS -> setOf(
+                SECTION_SETTINGS, SECTION_SIMS, SECTION_APP_DATA
+            )
+            SectionKind.RECENTS -> setOf(SECTION_RECENTS, SECTION_APP_DATA)
+        }
+        return exportFull(
+            settings = settings,
+            styles = if (kind == SectionKind.CONTACTS) styles else emptyMap(),
+            groups = if (kind == SectionKind.CONTACTS) groups else emptyList(),
+            membership = if (kind == SectionKind.CONTACTS) {
+                membership
+            } else {
+                emptyMap()
+            },
+            contacts = if (kind == SectionKind.CONTACTS) {
+                contacts
+            } else {
+                emptyList()
+            },
+            messages = if (kind == SectionKind.MESSAGES) {
+                messages
+            } else {
+                emptyList()
+            },
+            blocklist = if (kind == SectionKind.CONTACTS) {
+                blocklist
+            } else {
+                emptyList()
+            },
+            sections = underlying + kind.marker,
+            tags = if (kind == SectionKind.CONTACTS) tags else BackupTags(),
+            notes = if (kind == SectionKind.NOTES) notes else BackupNotes(),
+            sims = if (kind == SectionKind.APP_SETTINGS) sims else BackupSims(),
+            messageMeta = if (kind == SectionKind.MESSAGES) {
+                messageMeta
+            } else {
+                BackupMessageMeta()
+            },
+            conversationMeta = if (kind == SectionKind.MESSAGES) {
+                conversationMeta
+            } else {
+                BackupConversationMeta()
+            },
+            messageGroups = if (kind == SectionKind.MESSAGES) {
+                messageGroups
+            } else {
+                emptyList()
+            },
+            trees = if (kind == SectionKind.TREE) trees else null,
+            treeTextColors = if (kind == SectionKind.TREE) {
+                treeTextColors
+            } else {
+                null
+            },
+            messageDrafts = if (kind == SectionKind.MESSAGES) {
+                messageDrafts
+            } else {
+                emptyMap()
+            },
+            appData = sliceAppData(kind, appData),
+            recents = if (kind == SectionKind.RECENTS) recents else emptyList(),
+            themeSettings = if (kind == SectionKind.THEMES) settings else null,
+            includeSettings = kind == SectionKind.APP_SETTINGS,
+            includeStylesGroups = kind == SectionKind.CONTACTS,
+            settingsExcludeThemeKeys = kind == SectionKind.APP_SETTINGS
+        )
     }
 
     private fun messageMetaToJson(meta: BackupMessageMeta): JSONObject {
@@ -726,7 +1298,6 @@ object Backup {
         s.put("defaultSimSubId", settings.defaultSimSubId)
         s.put("defaultSmsSimSubId", settings.defaultSmsSimSubId)
         s.put("featureToggles", JSONObject(settings.featureToggles))
-        s.put("experimentalFlags", JSONObject(settings.experimentalFlags))
         // App-lock gate choices travel; the PIN hash never does. The master
         // switch is exported as-is: on a new phone the owner must set a PIN
         // before the gate can actually lock (AppLockGateScreen fails open
@@ -1084,12 +1655,85 @@ object Backup {
         )
     }
 
+    /** Everything a full or section export can carry, collected once. */
+    private data class Collected(
+        val styles: Map<String, ContactStyle>,
+        val groups: List<Group>,
+        val membership: Map<Long, Set<String>>,
+        val contacts: List<BackupContact>,
+        val messages: List<BackupMessage>,
+        val blocklist: Set<String>,
+        val tags: BackupTags,
+        val notes: BackupNotes,
+        val sims: BackupSims,
+        val messageMeta: BackupMessageMeta,
+        val conversationMeta: BackupConversationMeta,
+        val messageGroups: List<MessageGroup>,
+        val trees: TreeBuilder.Workspace?,
+        val treeTextColors: TreeBuilder.TextColors?,
+        val messageDrafts: Map<String, String>,
+        val appData: BackupAppData,
+        val recents: List<BackupCall>
+    )
+
     /**
-     * Collect a full v2 backup straight from providers/repos. Used by the
+     * Collect a full backup straight from providers/repos. Used by the
      * Backup Manager export and by scheduled backup (no AppModel there).
      * Missing permissions simply yield empty sections. Call off the main thread.
      */
     fun collectFull(context: Context, settings: Settings): String {
+        val c = collectData(context)
+        return exportFull(
+            settings = settings, styles = c.styles, groups = c.groups,
+            membership = c.membership, contacts = c.contacts,
+            messages = c.messages, blocklist = c.blocklist, tags = c.tags,
+            notes = c.notes, sims = c.sims, messageMeta = c.messageMeta,
+            conversationMeta = c.conversationMeta,
+            messageGroups = c.messageGroups, trees = c.trees,
+            treeTextColors = c.treeTextColors,
+            messageDrafts = c.messageDrafts, appData = c.appData,
+            recents = c.recents
+        )
+    }
+
+    /** Item 6: one section's export file, collected the same way. */
+    fun collectSection(
+        context: Context,
+        settings: Settings,
+        kind: SectionKind
+    ): String {
+        val c = collectData(context)
+        return exportSection(
+            kind = kind, settings = settings, styles = c.styles,
+            groups = c.groups, membership = c.membership,
+            contacts = c.contacts, messages = c.messages,
+            blocklist = c.blocklist, tags = c.tags, notes = c.notes,
+            sims = c.sims, messageMeta = c.messageMeta,
+            conversationMeta = c.conversationMeta,
+            messageGroups = c.messageGroups, trees = c.trees,
+            treeTextColors = c.treeTextColors,
+            messageDrafts = c.messageDrafts, appData = c.appData,
+            recents = c.recents
+        )
+    }
+
+    /** System call history for the Recents section; empty without permission. */
+    fun collectRecents(context: Context, limit: Int = 10000): List<BackupCall> =
+        try {
+            CallLogRepo(context).load(limit).map { row ->
+                BackupCall(
+                    number = row.number, name = row.name.orEmpty(),
+                    date = row.date, duration = row.duration,
+                    type = row.type, isNew = row.isNew,
+                    phoneAccountId = row.simRef.phoneAccountId,
+                    phoneAccountComponent = row.simRef.phoneAccountComponent
+                )
+            }.reversed()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+
+    private fun collectData(context: Context): Collected {
         val db = Db(context.applicationContext)
         val styles = try {
             StylesRepo(db).all()
@@ -1244,24 +1888,14 @@ object Backup {
                 )
             }
         )
-        return exportFull(
-            settings = settings,
-            styles = styles,
-            groups = groups,
-            membership = membership,
-            contacts = contacts,
-            messages = collectMessages(context),
-            blocklist = blocklist,
-            tags = tags,
-            notes = notes,
-            sims = sims,
-            messageMeta = messageMeta,
-            conversationMeta = conversationMeta,
-            messageGroups = messageGroups,
-            trees = trees,
-            treeTextColors = treeTextColors,
-            messageDrafts = messageDrafts,
-            appData = appData
+        return Collected(
+            styles = styles, groups = groups, membership = membership,
+            contacts = contacts, messages = collectMessages(context),
+            blocklist = blocklist, tags = tags, notes = notes, sims = sims,
+            messageMeta = messageMeta, conversationMeta = conversationMeta,
+            messageGroups = messageGroups, trees = trees,
+            treeTextColors = treeTextColors, messageDrafts = messageDrafts,
+            appData = appData, recents = collectRecents(context)
         )
     }
 
@@ -1378,6 +2012,7 @@ object Backup {
                 if (root.has("sims")) present.add(SECTION_SIMS)
                 if (root.has("trees")) present.add(SECTION_TREES)
                 if (root.has("appData")) present.add(SECTION_APP_DATA)
+                if (root.has("recents")) present.add(SECTION_RECENTS)
                 if (root.has("messageMeta") || root.has("conversationMeta") ||
                     root.has("messageGroups") || root.has("messageDrafts")
                 ) {
@@ -1486,6 +2121,9 @@ object Backup {
                     ),
                     appData = root.optJSONObject("appData")
                         ?.let { appDataFromJson(it) },
+                    recents = recentsFromJson(root.optJSONArray("recents")),
+                    themeSettings = root.optJSONObject("themeSettings")
+                        ?.let { settingsFromJson(it) },
                     sectionsPresent = present,
                     version = root.optInt("version", 1),
                     exportedAt = root.optLong("exportedAt", 0L)
@@ -1494,6 +2132,28 @@ object Backup {
         } catch (t: Throwable) {
             Restored(null, emptyList(), emptyList())
         }
+    }
+
+    private fun recentsFromJson(arr: JSONArray?): List<BackupCall> {
+        val out = ArrayList<BackupCall>()
+        arr?.let {
+            for (i in 0 until it.length()) {
+                val o = it.optJSONObject(i) ?: continue
+                val call = BackupCall(
+                    number = o.optString("number"),
+                    name = o.optString("name"),
+                    date = o.optLong("date", 0L),
+                    duration = o.optLong("duration", 0L).coerceAtLeast(0L),
+                    type = o.optInt("type", CallLog.Calls.INCOMING_TYPE),
+                    isNew = o.optBoolean("new", false),
+                    phoneAccountId = o.optString("phoneAccountId"),
+                    phoneAccountComponent =
+                        o.optString("phoneAccountComponent")
+                )
+                if (call.number.isNotBlank() && call.date > 0) out.add(call)
+            }
+        }
+        return out
     }
 
     private fun messageDraftsFromJson(
@@ -1764,7 +2424,6 @@ object Backup {
             defaultSimSubId = it.optInt("defaultSimSubId", -1),
             defaultSmsSimSubId = it.optInt("defaultSmsSimSubId", -1),
             featureToggles = boolMap("featureToggles"),
-            experimentalFlags = boolMap("experimentalFlags"),
             appLockEnabled = it.optBoolean("appLockEnabled", false),
             appLockContacts = it.optBoolean("appLockContacts", true),
             appLockMessages = it.optBoolean("appLockMessages", true),
@@ -1792,11 +2451,20 @@ object Backup {
      * provider, which Android only allows the default SMS app to write —
      * failures are counted, not hidden. Call off the main thread.
      */
+    /**
+     * Apply a selective restore. [currentSettings] lets the Themes
+     * and App settings sections merge their half of Settings without
+     * overwriting the other half (item 6); without it, a settings
+     * restore applies the file's Settings whole (legacy behaviour)
+     * and a themes-only restore cannot merge, so it is skipped
+     * rather than resetting every other setting to defaults.
+     */
     fun applySelective(
         context: Context,
         restored: Restored,
         selection: RestoreSelection,
-        applySettings: (Settings) -> Unit
+        applySettings: (Settings) -> Unit,
+        currentSettings: Settings? = null
     ): Applied {
         var contactsAdded = 0
         var contactsSkipped = 0
@@ -1811,14 +2479,43 @@ object Backup {
         var treesApplied = 0
         var draftsApplied = 0
         var appDataApplied = 0
+        var recentsAdded = 0
+        var recentsSkipped = 0
+        var recentsFailed = 0
         val simsUnmatched = ArrayList<String>()
         val db = Db(context.applicationContext)
 
-        if (selection.settings) {
-            restored.settings?.let { st ->
-                applySettings(st)
-                settingsApplied = true
+        // Settings halves (item 6): App settings takes the non-theme
+        // fields, Themes the theme fields; both together recombine
+        // into the file's full Settings. One applySettings call.
+        run {
+            val themeSource = restored.themeSettings ?: restored.settings
+            val wantSettings = selection.settings && restored.settings != null
+            val wantThemes = selection.themes && themeSource != null &&
+                (restored.themeSettings != null || !selection.settings ||
+                    restored.settings != null)
+            if (wantSettings || wantThemes) {
+                val merged: Settings? = when {
+                    currentSettings != null -> {
+                        var out = currentSettings
+                        if (wantSettings) {
+                            out = withNonThemeFields(out, restored.settings!!)
+                        }
+                        if (wantThemes) {
+                            out = withThemeFields(out, themeSource!!)
+                        }
+                        out
+                    }
+                    wantSettings -> restored.settings
+                    else -> null // themes-only, nothing to merge onto
+                }
+                if (merged != null) {
+                    applySettings(merged)
+                    settingsApplied = true
+                }
             }
+        }
+        if (selection.stylesGroups) {
             try {
                 val stylesRepo = StylesRepo(db)
                 restored.styles.forEach { stylesRepo.put(it) }
@@ -2322,6 +3019,55 @@ object Backup {
             }
         }
 
+        if (selection.recents && restored.recents.isNotEmpty()) {
+            // Call history into the system log. Rows already present
+            // (same normalised number/date/duration/type) are skipped
+            // so re-importing never duplicates; a provider refusal
+            // (WRITE_CALL_LOG missing / not the default dialer) is
+            // counted as failed, never as success.
+            val existing = try {
+                collectRecents(context).map { it.dedupeKey }.toMutableSet()
+            } catch (t: Throwable) {
+                mutableSetOf()
+            }
+            for (call in restored.recents) {
+                if (!existing.add(call.dedupeKey)) {
+                    recentsSkipped++
+                    continue
+                }
+                try {
+                    val values = ContentValues().apply {
+                        put(CallLog.Calls.NUMBER, call.number)
+                        if (call.name.isNotBlank()) {
+                            put(CallLog.Calls.CACHED_NAME, call.name)
+                        }
+                        put(CallLog.Calls.DATE, call.date)
+                        put(CallLog.Calls.DURATION, call.duration)
+                        put(CallLog.Calls.TYPE, call.type)
+                        put(CallLog.Calls.NEW, if (call.isNew) 1 else 0)
+                        if (call.phoneAccountId.isNotBlank()) {
+                            put(
+                                CallLog.Calls.PHONE_ACCOUNT_ID,
+                                call.phoneAccountId
+                            )
+                        }
+                        if (call.phoneAccountComponent.isNotBlank()) {
+                            put(
+                                CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME,
+                                call.phoneAccountComponent
+                            )
+                        }
+                    }
+                    val uri = context.contentResolver.insert(
+                        CallLog.Calls.CONTENT_URI, values
+                    )
+                    if (uri != null) recentsAdded++ else recentsFailed++
+                } catch (t: Throwable) {
+                    recentsFailed++
+                }
+            }
+        }
+
         // Item 6: whichever of notes/appData was restored, make the
         // temporary reminder notes match the reminders now on device —
         // rebuild a mirror from a restored reminder's note text, drop
@@ -2350,6 +3096,9 @@ object Backup {
             treesApplied = treesApplied,
             draftsApplied = draftsApplied,
             appDataApplied = appDataApplied,
+            recentsAdded = recentsAdded,
+            recentsSkipped = recentsSkipped,
+            recentsFailed = recentsFailed,
             simsUnmatched = simsUnmatched
         )
     }
@@ -2357,9 +3106,8 @@ object Backup {
 
 /**
  * Scheduled backup (1.8): AlarmManager (inexact, no exact-alarm permission)
- * writes a full v2 backup into the owner-picked SAF folder — which may be a
- * Google Drive folder chosen in the system picker; the persistable URI
- * permission is what lets the alarm write there later. A failure posts a
+ * writes a full backup into the owner-picked SAF folder; the persistable
+ * URI permission is what lets the alarm write there later. A failure posts a
  * reminder notification and is recorded for the Backup Manager UI.
  * Receivers are declared in the manifest (exported=false, plus a boot
  * receiver that re-arms the alarm).

@@ -65,10 +65,14 @@ object Phones {
         for (c in s.trim()) {
             when {
                 c == ' ' || c == '\u00A0' || c == '\u202F' -> Unit
+                // Bidi / zero-width marks carriers wrap codes in
+                // (RLM, embeddings, isolates, BOM): not part of the code.
+                c in '\u200B'..'\u200F' || c in '\u202A'..'\u202E' ||
+                    c in '\u2066'..'\u2069' || c == '\uFEFF' -> Unit
                 c in '\u0660'..'\u0669' -> append('0' + (c - '\u0660'))
                 c in '\u06F0'..'\u06F9' -> append('0' + (c - '\u06F0'))
                 c in '\uFF10'..'\uFF19' -> append('0' + (c - '\uFF10'))
-                c == '\uFF0A' -> append('*')
+                c == '\uFF0A' || c == '\u066D' || c == '\u2217' -> append('*')
                 c == '\uFF03' -> append('#')
                 c == '\uFF0B' -> append('+')
                 else -> append(c)

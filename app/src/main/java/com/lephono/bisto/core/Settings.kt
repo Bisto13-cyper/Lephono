@@ -82,11 +82,9 @@ data class Settings(
     /** Lephono default SMS SIM (subId, -1 = system/auto). INTEGRATION: SmsSender. */
     val defaultSmsSimSubId: Int = -1,
 
-    // ---- 1.8 Feature Toggles / Experimental Features -----------------------
+    // ---- 1.8 Feature Toggles ------------------------------------------------
     /** Feature gates, key -> on/off; absent = [FEATURE_DEFAULTS]. See [featureEnabled]. */
     val featureToggles: Map<String, Boolean> = emptyMap(),
-    /** Experimental flags, key -> on/off; absent = off. See [EXPERIMENTAL_KEYS]. */
-    val experimentalFlags: Map<String, Boolean> = emptyMap(),
 
     // ---- 1.8 App lock + hidden contacts ------------------------------------
     /**
@@ -138,8 +136,6 @@ data class Settings(
 
     fun featureEnabled(key: String): Boolean =
         featureToggles[key] ?: (FEATURE_DEFAULTS[key] ?: true)
-
-    fun experimentalEnabled(key: String): Boolean = experimentalFlags[key] == true
 
     fun simLabel(subId: Int): String? = simLabels[subId.toString()]?.takeIf { it.isNotBlank() }
 
@@ -236,14 +232,5 @@ data class Settings(
 
         val FEATURE_DEFAULTS: Map<String, Boolean> = FEATURE_KEYS.associateWith { true }
 
-        const val EXP_THEME_ENGINE = "theme_engine"
-        const val EXP_BACKUP_V2 = "backup_v2"
-        const val EXP_APP_LOCK = "app_lock"
-        const val EXP_DIAGNOSTICS = "diagnostics"
-        const val EXP_SIM_MANAGER = "sim_manager"
-
-        val EXPERIMENTAL_KEYS = listOf(
-            EXP_THEME_ENGINE, EXP_BACKUP_V2, EXP_APP_LOCK, EXP_DIAGNOSTICS, EXP_SIM_MANAGER
-        )
     }
 }

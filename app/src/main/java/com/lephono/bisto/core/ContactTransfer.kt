@@ -163,8 +163,8 @@ object ContactTransfer {
     }
 
     /**
-     * Validate a file arriving by any route (filtered picker, Drive
-     * through the picker, a route that could not filter). Content is
+     * Validate a file arriving by any route (filtered picker or a
+     * route that could not filter). Content is
      * authoritative among supported formats — a .vcf-named CSV is
      * imported as CSV and the summary says so — but a file labelled as
      * a photo/PDF/spreadsheet is refused outright, and content that is

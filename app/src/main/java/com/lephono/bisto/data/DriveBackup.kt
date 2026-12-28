@@ -39,13 +39,14 @@ import java.util.Locale
  * OAuth client for this package name + signing-certificate SHA-1, for
  * both the debug and release packages). That registration does not
  * exist yet, so until the owner creates it Google may refuse the token
- * request; the refusal is shown verbatim in the Backup Manager and the
- * file-picker (SAF) route keeps working. See README "Google Drive
+ * request; the refusal is shown verbatim in the Backup Manager and
+ * local file backup keeps working. See README "Google Drive
  * backup".
  *
  * Scope limit, by design: `drive.file` sees only files Lephono itself
- * created. Backups copied into Drive by hand or through the picker are
- * invisible here and restore through the picker instead.
+ * created. Backups copied into Drive by hand are invisible here;
+ * Drive is a signed-in backup destination only, not an import/export
+ * route (item 5).
  *
  * All functions block; call from IO. Progress callbacks fire on the
  * calling thread.

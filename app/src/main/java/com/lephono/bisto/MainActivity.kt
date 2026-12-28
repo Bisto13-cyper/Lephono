@@ -178,6 +178,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         model.refreshRole()
     }
+
+    override fun onStop() {
+        super.onStop()
+        // App lock re-locks when the app leaves the foreground; unlock
+        // state is in-memory only. Without this, one unlock lasted
+        // until process death and the lock was decorative.
+        com.lephono.bisto.data.AppLock.lockAll()
+    }
 }
 
 @Composable

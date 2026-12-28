@@ -60,6 +60,34 @@ object ThemeEngine {
         "groups", "messages_groups"
     )
 
+    /**
+     * Accent preset ARGB by Settings.accent index (5 = ACCENT_CUSTOM
+     * placeholder, never a preset). ui/Theme.kt Accents derives from
+     * this table so section-theme application can turn a saved accent
+     * preset into the ARGB a SectionThemeOverride carries.
+     */
+    val ACCENT_PRESET_ARGB = listOf(
+        0xFF7CC4FF.toInt(), // 0 blue
+        0xFF9BE7B0.toInt(), // 1 green
+        0xFFFFC98B.toInt(), // 2 amber
+        0xFFC9B6FF.toInt(), // 3 violet
+        0xFFFF9BA8.toInt(), // 4 rose
+        0xFF7CC4FF.toInt(), // 5 = ACCENT_CUSTOM placeholder
+        0xFF6FE3D4.toInt(), // 6 teal
+        0xFFFFD76F.toInt(), // 7 gold
+        0xFF8FE388.toInt(), // 8 lime
+        0xFFFFAB7A.toInt(), // 9 coral
+        0xFFA8B8FF.toInt()  // 10 periwinkle
+    )
+
+    /** ARGB for an accent choice; 0 = inherit (custom with none picked). */
+    fun accentArgb(accentIndex: Int, customAccent: Int): Int = when {
+        accentIndex == Settings.ACCENT_CUSTOM -> customAccent
+        else -> ACCENT_PRESET_ARGB.getOrElse(accentIndex) {
+            ACCENT_PRESET_ARGB[0]
+        }
+    }
+
     fun clampFontScale(scale: Float): Float =
         if (scale.isNaN() || scale <= 0f) 1f
         else scale.coerceIn(FONT_SCALE_MIN, FONT_SCALE_MAX)

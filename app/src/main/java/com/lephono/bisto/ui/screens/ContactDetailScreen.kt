@@ -104,8 +104,9 @@ import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.TagChips
+import com.lephono.bisto.ui.RelationPickerDialog
 import com.lephono.bisto.ui.TagSelector
-import com.lephono.bisto.ui.TypeChipsRow
+import com.lephono.bisto.ui.relationKindLabel
 import com.lephono.bisto.ui.localizeDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -317,13 +318,6 @@ private fun ContactDetailContent(
     var newGroup by remember { mutableStateOf(false) }
     var groupName by remember { mutableStateOf("") }
     var addingRelation by remember { mutableStateOf(false) }
-    var relationQuery by remember { mutableStateOf("") }
-    var relationKind by remember { mutableStateOf(ContactMeta.Relation.FAMILY) }
-    var relationLabel by remember { mutableStateOf("") }
-    var relationMode by remember {
-        mutableStateOf(com.lephono.bisto.core.Relations.MODE_RECIPROCAL)
-    }
-    var relationInverseLabel by remember { mutableStateOf("") }
     var addingReminder by remember { mutableStateOf(false) }
     var editingReminder by remember {
         mutableStateOf<ContactMeta.Reminder?>(null)
@@ -1539,14 +1533,6 @@ private fun ContactDetailContent(
                         )
                     }
                 }
-                TypeChipsRow(
-                    options = PHONE_TYPE_OPTIONS,
-                    selected = row.type,
-                    onSelect = { type ->
-                        phoneRows = phoneRows.toMutableList()
-                            .also { it[index] = row.copy(type = type) }
-                    }
-                )
                 if (row.type ==
                     ContactsContract.CommonDataKinds.Phone.TYPE_CUSTOM
                 ) {
@@ -1687,14 +1673,6 @@ private fun ContactDetailContent(
                         )
                     }
                 }
-                TypeChipsRow(
-                    options = EMAIL_TYPE_OPTIONS,
-                    selected = row.type,
-                    onSelect = { type ->
-                        emailRows = emailRows.toMutableList()
-                            .also { it[index] = row.copy(type = type) }
-                    }
-                )
                 if (row.type ==
                     ContactsContract.CommonDataKinds.Email.TYPE_CUSTOM
                 ) {
@@ -2569,163 +2547,13 @@ private fun ContactDetailContent(
     }
 
     if (addingRelation) {
-        val hiddenKeys = remember { ContactMeta.hiddenKeys(context) }
-        val unlocked = remember { ContactMeta.hiddenUnlocked(context) }
-        val pool = allContacts.filter { candidate ->
-            candidate.id != contact.id &&
-                (unlocked || candidate.lookupKey !in hiddenKeys) &&
-                relations.none { it.lookupKey == candidate.lookupKey } &&
-                (relationQuery.isBlank() ||
-                    candidate.name.contains(relationQuery, ignoreCase = true) ||
-                    candidate.emails.any {
-                        it.address.contains(relationQuery, ignoreCase = true)
-                    })
-        }.take(30)
-        AlertDialog(
-            onDismissRequest = { addingRelation = false },
-            title = { Text(stringResource(R.string.c18_add_relation)) },
-            text = {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        com.lephono.bisto.core.Relations.KINDS
-                            .forEach { kind ->
-                                FilterChip(
-                                    selected = relationKind == kind,
-                                    onClick = { relationKind = kind },
-                                    label = { Text(relationKindLabel(kind)) }
-                                )
-                            }
-                    }
-                    if (relationKind == ContactMeta.Relation.CUSTOM ||
-                        relationMode ==
-                        com.lephono.bisto.core.Relations.MODE_CUSTOM_RECIPROCAL
-                    ) {
-                        OutlinedTextField(
-                            value = relationLabel,
-                            onValueChange = { relationLabel = it },
-                            label = {
-                                Text(stringResource(R.string.rg_label_forward))
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        )
-                    }
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            com.lephono.bisto.core.Relations.MODE_ONEWAY to
-                                R.string.rg_mode_oneway,
-                            com.lephono.bisto.core.Relations.MODE_RECIPROCAL to
-                                R.string.rg_mode_reciprocal,
-                            com.lephono.bisto.core.Relations
-                                .MODE_CUSTOM_RECIPROCAL to R.string.rg_mode_custom
-                        ).forEach { (mode, label) ->
-                            FilterChip(
-                                selected = relationMode == mode,
-                                onClick = { relationMode = mode },
-                                label = { Text(stringResource(label)) }
-                            )
-                        }
-                    }
-                    if (relationMode ==
-                        com.lephono.bisto.core.Relations.MODE_CUSTOM_RECIPROCAL ||
-                        (relationMode ==
-                            com.lephono.bisto.core.Relations.MODE_RECIPROCAL &&
-                            relationKind == ContactMeta.Relation.CUSTOM)
-                    ) {
-                        OutlinedTextField(
-                            value = relationInverseLabel,
-                            onValueChange = { relationInverseLabel = it },
-                            label = {
-                                Text(stringResource(R.string.rg_label_reverse))
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = relationQuery,
-                        onValueChange = { relationQuery = it },
-                        label = {
-                            Text(stringResource(R.string.c18_pick_contact))
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                    )
-                    pool.forEach { candidate ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    relations = relations + ContactMeta.Relation(
-                                        lookupKey = candidate.lookupKey,
-                                        nameSnapshot = candidate.name,
-                                        kind = if (relationMode ==
-                                            com.lephono.bisto.core.Relations
-                                                .MODE_CUSTOM_RECIPROCAL
-                                        ) {
-                                            ContactMeta.Relation.CUSTOM
-                                        } else {
-                                            relationKind
-                                        },
-                                        label = relationLabel.trim(),
-                                        mode = relationMode,
-                                        inverseLabel =
-                                            relationInverseLabel.trim(),
-                                        pairId = if (relationMode ==
-                                            com.lephono.bisto.core.Relations
-                                                .MODE_ONEWAY
-                                        ) {
-                                            ""
-                                        } else {
-                                            java.util.UUID.randomUUID()
-                                                .toString()
-                                        }
-                                    )
-                                    addingRelation = false
-                                    relationQuery = ""
-                                }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                candidate.name,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f)
-                            )
-                            candidate.primary?.let { primary ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        Phones.format(primary.number),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant
-                                    )
-                                    if (isBlockedNumber(primary.number)) {
-                                        Spacer(Modifier.size(8.dp))
-                                        BlockedLabel()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { addingRelation = false }) {
-                    Text(stringResource(R.string.close))
-                }
-            }
+        RelationPickerDialog(
+            allContacts = allContacts,
+            excludeContactId = contact.id,
+            existing = relations,
+            isBlockedNumber = { isBlockedNumber(it) },
+            onDismiss = { addingRelation = false },
+            onAdd = { relations = relations + it }
         )
     }
 

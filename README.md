@@ -38,9 +38,9 @@ registered in a Google Cloud project. Exact steps for the owner (console.cloud.g
    No client ID/secret goes in the repo and no `google-services.json` is needed: Android
    matches package + SHA-1 itself.
 That registration does not exist yet, so until it is done Google may refuse sign-in;
-the app shows the refusal verbatim and never fakes a backup. The system file picker
-route (picking Drive as a location there) is not Drive sign-in and keeps working
-regardless; the UI labels the two routes separately.
+the app shows the refusal verbatim and never fakes a backup. Local file
+backup/restore keeps working regardless. Drive is a backup destination only
+(signed-in, in Backup Manager); it is not a contact/file import-export route.
 
 SIM badges can now pin a text label (SIM/eSIM/Dual/2G/3G/4G/5G/LTE/VoLTE/Calls/Data/
 Internet/Personal/Work/Travel) next to the shape/colour; Android-detected eSIM and
@@ -142,7 +142,7 @@ own sub-screen with its controls. Nothing expands inline in Settings
 any more — no toggles, sliders, buttons, lists or long text outside a
 sub-screen. This includes "Show or hide groups" (full group list,
 per-group switches, Select all / Hide Selected / Show Selected) and
-Import/Export (VCF actions, Drive picker notes, duplicate dialog),
+Import/Export (VCF/CSV actions, duplicate dialog; no Drive import/export),
 plus language/digits, contacts display, reminders, phone/SMS roles,
 gestures, recording, post-call, call screen, screening, message
 groups, blocked, recent and notes options, each in its own screen.
@@ -283,10 +283,13 @@ bubble styles + Android Bubbles notifications.
 General: recent-activity feed, quick contacts, widgets (quick contacts / dialpad / recent),
 custom theme builder + accent palette, icon packs + per-tab icons, biometric/PIN app lock,
 Google Drive backup (real sign-in, `drive.file` scope — see above; INTERNET is used
-for Drive only) plus export via the system SAF picker (picking Drive there is not
-sign-in), selective restore, scheduled backup to a picked folder and/or Drive.
+for Drive only, and Drive is not an import/export destination) plus local file
+export via the system SAF picker, full selective restore, App backup by section
+(Graph / Tree / Contacts / Themes / Messages / Notes / App settings / Recents,
+each with its own export/import; section imports also work from old full
+backups), scheduled backup to a picked folder and/or Drive.
 Settings managers: Permissions, Default Apps, SIM, Notifications, Storage, Theme, Icons,
-Backup, Diagnostics (+ redacted report export), Feature Toggles, Experimental, App Lock.
+Backup, Diagnostics (+ redacted report export), Feature Toggles, App Lock.
 
 Device checklist: unlock gates, bubble on incoming SMS, widgets, scheduled backup folder,
 VCF import duplicates, reminder firing, hidden contacts stay hidden.

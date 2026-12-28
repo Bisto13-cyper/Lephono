@@ -10,6 +10,7 @@ import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import com.lephono.bisto.core.ContactStyle
+import com.lephono.bisto.data.Prefs
 
 /**
  * Three tiers, in order: TelecomManager when Lephono holds the dialer role, then
@@ -36,13 +37,23 @@ object Dialer {
         subId: Int? = null,
         speaker: Boolean = false
     ): Boolean {
+        // Explicit per-call/per-contact line wins; otherwise the
+        // owner's Lephono default call SIM (Settings > Phone > SIM)
+        // applies. It was saved but read nowhere, so the setting did
+        // nothing. -1/Auto with no default leaves the system choice.
+        val wantedSubId = subId?.takeIf { it >= 0 }
+            ?: try {
+                Prefs(context).load().defaultSimSubId.takeIf { it >= 0 }
+            } catch (t: Throwable) {
+                null
+            }
         // A USSD/MMI code must never reach the digit-stripping below: *100#
         // would become a voice call to "100". The dialpad sends codes through
         // Ussd.send itself; anything code-shaped that still arrives here (a
         // dial-intent prefill, a saved code) goes to the system dialer, which
         // can run it as USSD on the picked line.
         if (com.lephono.bisto.core.Phones.isCode(number)) {
-            return Ussd.openInSystemDialer(context, number, subId)
+            return Ussd.openInSystemDialer(context, number, wantedSubId)
         }
         // tel: must carry digits only. A number straight from the provider has spaces and
         // dashes, and a space in a tel: URI makes the dialer refuse the intent, which is
@@ -53,7 +64,6 @@ object Dialer {
         val clean = if (raw.startsWith("+")) "+$digits" else digits
         val uri = Uri.fromParts("tel", clean, null)
 
-        val wantedSubId = subId?.takeIf { it >= 0 }
         val handle: PhoneAccountHandle? = wantedSubId?.let {
             try {
                 Lines.phoneAccountHandleFor(context, it)
