@@ -194,7 +194,7 @@ object SmsBubbles {
         body: String,
         date: Long,
         threadId: Long = -1L,
-        @Suppress("UNUSED_PARAMETER") messageId: Long = -1L,
+        messageId: Long = -1L,
         subscriptionId: Int = -1
     ) {
         try {
@@ -239,9 +239,24 @@ object SmsBubbles {
                 }
                 putExtra(MainActivity.EXTRA_OPEN_THREAD_TITLE, name)
                 putExtra(MainActivity.EXTRA_OPEN_THREAD_ADDRESS, address)
+                // 1.9.26 item 1.1: the specific message to scroll to /
+                // highlight, plus a token identifying this one post so
+                // recreation/repeated taps cannot replay navigation.
+                // (messageId used to be dropped here entirely.)
+                if (messageId > 0) {
+                    putExtra(MainActivity.EXTRA_OPEN_MESSAGE_ID, messageId)
+                }
+                putExtra(
+                    MainActivity.EXTRA_NAV_TOKEN,
+                    com.lephono.bisto.core.NotificationNav.tokenFor(
+                        resolvedThreadId, address, messageId, date
+                    )
+                )
             }
             val openIntent = threadIntent().apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             // The bubble's expanded activity must launch inside the bubble
             // task: no NEW_TASK/CLEAR_TOP here (those collapse it to a
@@ -354,7 +369,13 @@ object SmsBubbles {
                 .setContentText(content.body)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setContentIntent(contentPending)
-                .setAutoCancel(true)
+                // 1.9.26 item 1.1: NOT auto-cancel. The notification /
+                // bubble must not disappear before navigation is
+                // handled; ThreadScreen cancels it once the exact
+                // conversation is open (full-screen), and dismissing
+                // (swipe / bubble drag) stays a separate action that
+                // never opens anything.
+                .setAutoCancel(false)
                 .setOnlyAlertOnce(false)
                 .setWhen(date)
                 .setShowWhen(true)

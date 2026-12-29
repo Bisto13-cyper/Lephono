@@ -46,12 +46,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -66,9 +66,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
+import com.lephono.bisto.core.EditorSections
 import com.lephono.bisto.R
 import com.lephono.bisto.core.Contact
 import com.lephono.bisto.core.ContactCopyValues
+import com.lephono.bisto.core.ContactProfile
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.core.Links
 import com.lephono.bisto.core.Phones
@@ -95,13 +97,13 @@ import com.lephono.bisto.ui.ContactQrDialog
 import com.lephono.bisto.ui.DiscardChangesDialog
 import com.lephono.bisto.ui.EMAIL_TYPE_OPTIONS
 import com.lephono.bisto.ui.Format
-import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.LinkifiedText
 import com.lephono.bisto.ui.ReminderPickerDialog
 import com.lephono.bisto.ui.groupSourceLabel
 import com.lephono.bisto.ui.openLink
 import com.lephono.bisto.ui.PHONE_TYPE_OPTIONS
 import com.lephono.bisto.ui.PhotoAvatar
+import com.lephono.bisto.ui.EditorSection
 import com.lephono.bisto.ui.SectionCard
 import com.lephono.bisto.ui.TagChips
 import com.lephono.bisto.ui.RelationPickerDialog
@@ -122,7 +124,9 @@ fun ContactDetailScreen(
     model: AppModel,
     contact: Contact,
     onBack: () -> Unit,
-    onCall: (String) -> Unit
+    onCall: (String) -> Unit,
+    onOpenThread: (Long, String, String, Long) -> Unit = { _, _, _, _ -> },
+    onOpenNote: (String) -> Unit = {}
 ) {
     var stack by remember(contact.id) { mutableStateOf(listOf(contact.id)) }
     val all = model.contacts.collectAsState().value
@@ -136,6 +140,8 @@ fun ContactDetailScreen(
             if (stack.size > 1) stack = stack.dropLast(1) else onBack()
         },
         onCall = onCall,
+        onOpenThread = onOpenThread,
+        onOpenNote = onOpenNote,
         onOpenRelated = { id -> stack = stack + id }
     )
 }
@@ -181,7 +187,17 @@ private data class EditorSnapshot(
     val websites: List<String>,
     val photoHash: Int,
     val photoRemoved: Boolean,
-    val callBgPath: String?
+    val callBgPath: String?,
+    // Item 2.1 Job/Address (map link included; pin is an immediate
+    // action like Block, not staged).
+    val jobTitle: String,
+    val company: String,
+    val department: String,
+    val street: String,
+    val city: String,
+    val country: String,
+    val postalCode: String,
+    val mapLink: String
 )
 
 /**
@@ -202,6 +218,8 @@ private fun ContactDetailContent(
     contact: Contact,
     onBack: () -> Unit,
     onCall: (String) -> Unit,
+    onOpenThread: (Long, String, String, Long) -> Unit,
+    onOpenNote: (String) -> Unit,
     onOpenRelated: (Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -215,9 +233,13 @@ private fun ContactDetailContent(
     var extras by remember(contact.id) {
         mutableStateOf(ContactExtras.Extras(null, emptyList()))
     }
-    var historyExpanded by rememberSaveable { mutableStateOf(true) }
-    var history by remember(contact.id) {
-        mutableStateOf<List<ContactExtras.HistoryItem>>(emptyList())
+    // Item 3: Timeline is opened from inside this profile only.
+    var showTimeline by remember(lookupKey) { mutableStateOf(false) }
+    // Item 5: collapsible editor sections, all collapsed on entry.
+    var expandedSections by remember(lookupKey) {
+        mutableStateOf(
+            com.lephono.bisto.core.EditorSections.initialExpanded()
+        )
     }
     var savedReminders by remember(lookupKey) { mutableStateOf(metaSaved.reminders) }
     var localBirthday by remember(lookupKey) {
@@ -262,6 +284,17 @@ private fun ContactDetailContent(
     var birthdayTouched by remember(lookupKey) { mutableStateOf(false) }
     var linkRows by remember(lookupKey) { mutableStateOf<List<LinkDraft>>(emptyList()) }
     var websitesTouched by remember(lookupKey) { mutableStateOf(false) }
+    // Item 2.1 Job/Address staged state; provider parts sync in from
+    // extras on load (below) until touched, map link is local meta.
+    var jobTitle by remember(lookupKey) { mutableStateOf("") }
+    var company by remember(lookupKey) { mutableStateOf("") }
+    var department by remember(lookupKey) { mutableStateOf("") }
+    var street by remember(lookupKey) { mutableStateOf("") }
+    var city by remember(lookupKey) { mutableStateOf("") }
+    var country by remember(lookupKey) { mutableStateOf("") }
+    var postalCode by remember(lookupKey) { mutableStateOf("") }
+    var mapLink by remember(lookupKey) { mutableStateOf(metaSaved.mapLink) }
+    var profileTouched by remember(lookupKey) { mutableStateOf(false) }
     var hidden by remember(lookupKey) { mutableStateOf(metaSaved.hidden) }
     var ringtoneUri by remember(lookupKey) {
         mutableStateOf(metaSaved.ringtoneUri ?: contact.customRingtone)
@@ -367,7 +400,15 @@ private fun ContactDetailContent(
         websites = linkRows.map { it.url },
         photoHash = photoJpeg?.contentHashCode() ?: 0,
         photoRemoved = photoRemoved,
-        callBgPath = callBgPath
+        callBgPath = callBgPath,
+        jobTitle = jobTitle,
+        company = company,
+        department = department,
+        street = street,
+        city = city,
+        country = country,
+        postalCode = postalCode,
+        mapLink = mapLink
     )
 
     var baseline by remember(lookupKey) { mutableStateOf(snapshot()) }
@@ -406,8 +447,31 @@ private fun ContactDetailContent(
             }
             baseline = baseline.copy(websites = linkRows.map { it.url })
         }
-        history = withContext(Dispatchers.IO) {
-            ContactExtras.history(context, contact)
+        if (!profileTouched) {
+            jobTitle = loaded.jobTitle
+            company = loaded.company
+            department = loaded.department
+            // A legacy formatted-only address opens in the Street
+            // field so it stays visible/editable; saving then writes
+            // it structured + formatted, losing nothing.
+            street = loaded.street.ifBlank {
+                if (loaded.city.isBlank() && loaded.country.isBlank() &&
+                    loaded.postalCode.isBlank()
+                ) {
+                    loaded.address
+                } else {
+                    ""
+                }
+            }
+            city = loaded.city
+            country = loaded.country
+            postalCode = loaded.postalCode
+            baseline = baseline.copy(
+                jobTitle = jobTitle, company = company,
+                department = department, street = street, city = city,
+                country = country, postalCode = postalCode,
+                mapLink = mapLink
+            )
         }
     }
     LaunchedEffect(membership) {
@@ -580,6 +644,31 @@ private fun ContactDetailContent(
                         partial = true
                     }
                 }
+                if (staged.jobTitle != base.jobTitle ||
+                    staged.company != base.company ||
+                    staged.department != base.department ||
+                    staged.street != base.street ||
+                    staged.city != base.city ||
+                    staged.country != base.country ||
+                    staged.postalCode != base.postalCode
+                ) {
+                    if (!ContactExtras.setJobAndAddress(
+                            context, lookupKey,
+                            ContactProfile.JobInfo(
+                                staged.jobTitle, staged.company,
+                                staged.department
+                            ),
+                            ContactProfile.AddressInfo(
+                                street = staged.street, city = staged.city,
+                                country = staged.country,
+                                postalCode = staged.postalCode,
+                                mapLink = staged.mapLink
+                            )
+                        )
+                    ) {
+                        partial = true
+                    }
+                }
                 if (staged.birthday != base.birthday || newLocalBirthday != null) {
                     newLocalBirthday = if (
                         ContactExtras.setBirthday(context, lookupKey, staged.birthday)
@@ -692,6 +781,92 @@ private fun ContactDetailContent(
                     )
                 }
             }
+            // Item 3: record what this save changed (going forward
+            // only; earlier edits were never recorded). Comparable
+            // old/new display values per field, diffed purely.
+            fun joined(values: List<String>): String =
+                values.map { it.trim() }.filter { it.isNotEmpty() }
+                    .joinToString(", ")
+            val editRecords = com.lephono.bisto.core.ContactTimeline
+                .diffFields(
+                    before = listOf(
+                        "name" to base.name,
+                        "phones" to joined(base.phones.map { it.first }),
+                        "emails" to joined(base.emails.map { it.first }),
+                        "birthday" to base.birthday,
+                        "websites" to joined(base.websites),
+                        "job" to joined(
+                            listOf(base.jobTitle, base.company, base.department)
+                        ),
+                        "address" to joined(
+                            listOf(
+                                base.street, base.city, base.country,
+                                base.postalCode, base.mapLink
+                            )
+                        ),
+                        "note" to base.note,
+                        "photo" to if (base.photoRemoved) "" else "photo",
+                        "groups" to (base.myGroupIds.size +
+                            base.systemGroupIds.size +
+                            base.stagedNewGroups.size).toString(),
+                        "tags" to base.tagIds.size.toString(),
+                        "relations" to joined(
+                            base.relations.map { it.nameSnapshot }
+                        ),
+                        "customFields" to joined(
+                            base.customFields.map { "${it.first}: ${it.second}" }
+                        ),
+                        "hidden" to base.hidden.toString(),
+                        "ringtone" to (base.ringtoneTitle ?: ""),
+                        "colour" to base.colour.toString(),
+                        "ringMode" to base.ringMode.toString(),
+                        "line" to base.lineSubId.toString(),
+                        "callBackground" to (base.callBgPath ?: "")
+                    ),
+                    after = listOf(
+                        "name" to staged.name,
+                        "phones" to joined(staged.phones.map { it.first }),
+                        "emails" to joined(staged.emails.map { it.first }),
+                        "birthday" to staged.birthday,
+                        "websites" to joined(staged.websites),
+                        "job" to joined(
+                            listOf(
+                                staged.jobTitle, staged.company,
+                                staged.department
+                            )
+                        ),
+                        "address" to joined(
+                            listOf(
+                                staged.street, staged.city, staged.country,
+                                staged.postalCode, staged.mapLink
+                            )
+                        ),
+                        "note" to staged.note,
+                        "photo" to when {
+                            staged.photoRemoved -> ""
+                            photoJpeg != null -> "photo (new)"
+                            else -> if (base.photoRemoved) "" else "photo"
+                        },
+                        "groups" to (finalMyGroupIds.size +
+                            staged.systemGroupIds.size).toString(),
+                        "tags" to resolvedTagIds.size.toString(),
+                        "relations" to joined(
+                            staged.relations.map { it.nameSnapshot }
+                        ),
+                        "customFields" to joined(
+                            staged.customFields.map {
+                                "${it.first}: ${it.second}"
+                            }
+                        ),
+                        "hidden" to staged.hidden.toString(),
+                        "ringtone" to (staged.ringtoneTitle ?: ""),
+                        "colour" to staged.colour.toString(),
+                        "ringMode" to staged.ringMode.toString(),
+                        "line" to staged.lineSubId.toString(),
+                        "callBackground" to (staged.callBgPath ?: "")
+                    ),
+                    atMillis = System.currentTimeMillis()
+                )
             val newMeta = ContactMeta.Meta(
                 hidden = hidden,
                 customFields = customFields
@@ -704,10 +879,14 @@ private fun ContactDetailContent(
                 ringtoneUri = ringtoneUri,
                 ringtoneTitle = ringtoneTitle,
                 contactName = name,
-                localBirthday = newLocalBirthday
+                localBirthday = newLocalBirthday,
+                pinned = metaSaved.pinned,
+                mapLink = mapLink.trim(),
+                editHistory = metaSaved.editHistory
             )
             withContext(Dispatchers.IO) {
                 ContactMeta.save(context, lookupKey, newMeta)
+                ContactMeta.recordEdits(context, lookupKey, editRecords)
                 // Batch 4: keep reciprocal pair halves consistent with the
                 // staged add/remove that was just saved.
                 ContactMeta.syncRelationPairs(
@@ -720,7 +899,10 @@ private fun ContactDetailContent(
                     ContactReminders.schedule(context, lookupKey, name, it)
                 }
             }
-            metaSaved = newMeta
+            metaSaved = newMeta.copy(
+                editHistory = com.lephono.bisto.core.ContactTimeline
+                    .appendRecords(newMeta.editHistory, editRecords)
+            )
             savedReminders = reminders
             localBirthday = newLocalBirthday
             selectedTagIds = resolvedTagIds
@@ -798,11 +980,70 @@ private fun ContactDetailContent(
     // Back from a clean Edit Mode returns to View Mode.
     BackHandler(enabled = editMode && !dirty && !saving) { editMode = false }
 
+    // Item 5: every entry into Edit Mode starts with all sections
+    // collapsed (same as Create); several may then be opened at once.
+    LaunchedEffect(editMode) {
+        if (editMode) {
+            expandedSections =
+                com.lephono.bisto.core.EditorSections.initialExpanded()
+        }
+    }
+    val phonesCountSummary = stringResource(
+        R.string.editor_summary_count,
+        com.lephono.bisto.core.EditorSections.filledCount(
+            phoneRows.map { it.number }
+        )
+    )
+    val emailsCountSummary = stringResource(
+        R.string.editor_summary_count,
+        com.lephono.bisto.core.EditorSections.filledCount(
+            emailRows.map { it.address }
+        )
+    )
+    val relationsCountSummary = stringResource(
+        R.string.editor_summary_count, relations.size
+    )
+    val tagsCountSummary = stringResource(
+        R.string.editor_summary_count, selectedTagIds.size
+    )
+    val groupsCountSummary = stringResource(
+        R.string.editor_summary_count,
+        myGroupIds.size + systemGroupIds.size + stagedNewGroups.size
+    )
+    val remindersCountSummary = stringResource(
+        R.string.editor_summary_count, customReminders.size
+    )
+    if (showTimeline) {
+        ContactTimelineScreen(
+            model = model,
+            contact = contact,
+            onBack = { showTimeline = false },
+            onCall = onCall,
+            onOpenThread = onOpenThread,
+            onOpenNote = onOpenNote,
+            onEditReminder = { reminderId ->
+                val reminder = customReminders.firstOrNull {
+                    it.id == reminderId
+                }
+                if (reminder != null) {
+                    editingReminder = reminder
+                    showTimeline = false
+                    true
+                } else {
+                    false
+                }
+            }
+        )
+        return
+    }
+
+    // Item 5: header (with Save) stays fixed above the scrolling
+    // sections, so Save is always accessible however many sections
+    // are open.
     Column(
         Modifier
             .fillMaxSize()
             .imePadding()
-            .verticalScroll(rememberScrollState())
     ) {
         Row(
             modifier = Modifier
@@ -851,6 +1092,11 @@ private fun ContactDetailContent(
                 }
             }
         }
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
 
         Box(
             Modifier
@@ -1014,6 +1260,24 @@ private fun ContactDetailContent(
                     label = { Text(stringResource(R.string.favourite)) }
                 )
             }
+            // Item 6: pin/unpin from contact details. Immediate (like
+            // Block above), separate from Favourite, and preserved by
+            // the staged save.
+            AssistChip(
+                onClick = {
+                    val next = !metaSaved.pinned
+                    ContactMeta.setPinned(context, lookupKey, next, name)
+                    metaSaved = metaSaved.copy(pinned = next)
+                },
+                label = {
+                    Text(
+                        stringResource(
+                            if (metaSaved.pinned) R.string.unpin_contact
+                            else R.string.pin_contact
+                        )
+                    )
+                }
+            )
         }
         Spacer(Modifier.size(10.dp))
 
@@ -1173,6 +1437,87 @@ private fun ContactDetailContent(
                             }
                         }
                     }
+                }
+            }
+            // Item 2.1: Job (title/company/department, filled parts
+            // only) and Address (tappable -> maps intent; honest
+            // message with the address when no app can open it).
+            val jobInfo = ContactProfile.JobInfo(
+                jobTitle, company, department
+            )
+            if (!jobInfo.isEmpty) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.job_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    CopyableField(
+                        kind = ContactCopyValues.Kind.OTHER,
+                        rawValue = jobInfo.displayLine(),
+                        onTap = {}
+                    ) {
+                        Text(
+                            jobInfo.displayLine(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+            val addressInfo = ContactProfile.AddressInfo(
+                street = street, city = city, country = country,
+                postalCode = postalCode, mapLink = mapLink,
+                formatted = extras.address
+            )
+            if (!addressInfo.isEmpty) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.address_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val addressText = addressInfo.displayText()
+                        .ifBlank { mapLink.trim() }
+                    Text(
+                        addressText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                val candidates = listOfNotNull(
+                                    ContactProfile.mapUri(addressInfo),
+                                    ContactProfile.geoUri(addressInfo)
+                                ).distinct()
+                                var opened = false
+                                for (uri in candidates) {
+                                    try {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent
+                                                    .ACTION_VIEW,
+                                                android.net.Uri.parse(uri)
+                                            )
+                                        )
+                                        opened = true
+                                        break
+                                    } catch (t: Throwable) {
+                                        // No handler for this URI: try
+                                        // the next (geo: fallback).
+                                    }
+                                }
+                                if (!opened) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.no_maps_app, addressText
+                                        ),
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                            .padding(top = 4.dp, bottom = 4.dp)
+                    )
                 }
             }
             if (birthday.isNotBlank()) {
@@ -1410,57 +1755,53 @@ private fun ContactDetailContent(
                     }
                 }
             }
-            if (history.isNotEmpty()) {
-                SectionCard {
-                    HistoryToggleHeader(
-                        title = stringResource(R.string.c18_history),
-                        expanded = historyExpanded,
-                        onToggle = { historyExpanded = !historyExpanded }
+            // Item 3: Timeline lives inside this profile only; it
+            // replaces the old inline history card (calls/messages
+            // plus edits, notes and reminders, filterable).
+            SectionCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTimeline = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        lephonoActionIcon("history"),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                    if (historyExpanded) history.take(60).forEach { item ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    stringResource(
-                                        when (item.title) {
-                                            "incoming" -> R.string.c18_call_incoming
-                                            "outgoing" -> R.string.c18_call_outgoing
-                                            "missed" -> R.string.c18_call_missed
-                                            "rejected" -> R.string.c18_call_rejected
-                                            "sms_in" -> R.string.c18_sms_in
-                                            "sms_out" -> R.string.c18_sms_out
-                                            "note" -> R.string.c18_note
-                                            else -> R.string.c18_call_generic
-                                        }
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (item.date > 0) {
-                                    Text(
-                                        Format.dayLabel(item.date) + " · " +
-                                            Format.time(item.date),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant
-                                    )
-                                }
-                            }
-                            if (item.body.isNotBlank()) {
-                                Text(
-                                    item.body,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                        }
-                    }
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        stringResource(R.string.timeline),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        lephonoActionIcon("dropdown"),
+                        contentDescription = stringResource(
+                            R.string.timeline
+                        ),
+                        modifier = Modifier
+                            .size(24.dp)
+                            .rotate(-90f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         } else {
         // ---- Edit Mode: the existing staged editor, all fields ----
         // ---- Inline staged editor: Add appends a row, never a popup ----
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.PERSONAL,
+            summary = EditorSections.summary(listOf(name, birthday)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.PERSONAL),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.PERSONAL
+                )
+            }
+        ) {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -1468,9 +1809,28 @@ private fun ContactDetailContent(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
             )
+            Spacer(Modifier.size(12.dp))
+            BirthdayField(
+                birthday = birthday,
+                onBirthdayChange = {
+                    birthday = it
+                    birthdayTouched = true
+                },
+                reminder = birthdayReminder,
+                onReminderChange = { birthdayReminder = it }
+            )
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.PHONES,
+            summary = EditorSections.summary(listOf(EditorSections.firstFilled(phoneRows.map { it.number }), phonesCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.PHONES),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.PHONES
+                )
+            }
+        ) {
             Text(
                 stringResource(R.string.numbers),
                 style = MaterialTheme.typography.labelLarge,
@@ -1609,7 +1969,16 @@ private fun ContactDetailContent(
             }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.EMAIL,
+            summary = EditorSections.summary(listOf(EditorSections.firstFilled(emailRows.map { it.address }), emailsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.EMAIL),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.EMAIL
+                )
+            }
+        ) {
             Text(
                 stringResource(R.string.c18_emails),
                 style = MaterialTheme.typography.labelLarge,
@@ -1749,204 +2118,109 @@ private fun ContactDetailContent(
             }
         }
 
-        SectionCard {
-            BirthdayField(
-                birthday = birthday,
-                onBirthdayChange = {
-                    birthday = it
-                    birthdayTouched = true
-                },
-                reminder = birthdayReminder,
-                onReminderChange = { birthdayReminder = it }
-            )
-        }
-
-        SectionCard {
-            TagSelector(
-                tags = allTags,
-                selectedIds = selectedTagIds,
-                onToggle = { id ->
-                    selectedTagIds = if (id in selectedTagIds) {
-                        selectedTagIds - id
-                    } else {
-                        selectedTagIds + id
-                    }
-                    if (id !in selectedTagIds) {
-                        fieldAttachments =
-                            fieldAttachments.filter { it.tagId != id }
-                    }
-                },
-                onAddNewTag = { tagName, category, global ->
-                    val existing = allTags.firstOrNull {
-                        it.local == !global &&
-                            com.lephono.bisto.core.TagDefs.sameDefinition(
-                                it.category, it.name, category, tagName
-                            )
-                    }
-                    if (existing != null) {
-                        selectedTagIds = selectedTagIds + existing.id
-                    } else {
-                        val stagedId = com.lephono.bisto.core.TagDefs
-                            .encodeStaged(tagName, category, global)
-                        val staged = ContactTags.Tag(
-                            stagedId, tagName,
-                            ContactTags.PALETTE[Math.floorMod(
-                                com.lephono.bisto.core.TagDefs
-                                    .key(category, tagName).hashCode(),
-                                ContactTags.PALETTE.size
-                            )],
-                            com.lephono.bisto.core.TagDefs
-                                .normalizeCategory(category),
-                            local = !global
-                        )
-                        allTags = allTags + staged
-                        selectedTagIds = selectedTagIds + staged.id
-                    }
-                },
-                contactLevelOnly = true
-            )
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.links),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val linkFocus = remember(linkRows.size) {
-                List(linkRows.size) { FocusRequester() }
-            }
-            LaunchedEffect(focusLinkIndex, linkRows.size) {
-                if (focusLinkIndex in linkFocus.indices) {
-                    try {
-                        linkFocus[focusLinkIndex].requestFocus()
-                    } catch (t: Throwable) {
-                    }
-                    focusLinkIndex = -1
-                }
-            }
-            linkRows.forEachIndexed { index, row ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = row.url,
-                        onValueChange = { v ->
-                            websitesTouched = true
-                            linkRows = linkRows.toMutableList()
-                                .also { it[index] = row.copy(url = v) }
-                        },
-                        label = { Text(stringResource(R.string.links)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri
-                        ),
-                        modifier = Modifier.weight(1f)
-                            .focusRequester(linkFocus[index])
-                    )
-                    if (Links.isOpenable(row.url)) {
-                        TextButton(onClick = { openLink(context, row.url) }) {
-                            Text("↗")
-                        }
-                    }
-                    IconButton(onClick = {
-                        websitesTouched = true
-                        linkRows = linkRows.toMutableList()
-                            .also { it.removeAt(index) }
-                    }) {
-                        Icon(
-                            lephonoActionIcon("close"),
-                            contentDescription = stringResource(R.string.delete)
-                        )
-                    }
-                }
-            }
-            TextButton(onClick = {
-                websitesTouched = true
-                linkRows = linkRows + LinkDraft(rowId(), "")
-                focusLinkIndex = linkRows.lastIndex
-            }) {
-                Icon(lephonoActionIcon("add"), contentDescription = null)
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.add_link))
-            }
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.c18_custom_fields),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (customFields.isEmpty()) {
-                Text(
-                    stringResource(R.string.c18_no_custom_fields),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 6.dp)
+        EditorSection(
+            section = EditorSections.Section.WORK,
+            summary = EditorSections.summary(listOf(jobTitle, company, department)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.WORK),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.WORK
                 )
             }
-            val fieldFocus = remember(customFields.size) {
-                List(customFields.size) { FocusRequester() }
-            }
-            LaunchedEffect(focusFieldIndex, customFields.size) {
-                if (focusFieldIndex in fieldFocus.indices) {
-                    try {
-                        fieldFocus[focusFieldIndex].requestFocus()
-                    } catch (t: Throwable) {
-                    }
-                    focusFieldIndex = -1
-                }
-            }
-            customFields.forEachIndexed { index, field ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = field.label,
-                        onValueChange = { v ->
-                            customFields = customFields.toMutableList()
-                                .also { it[index] = field.copy(label = v) }
-                        },
-                        label = { Text(stringResource(R.string.c18_field_label)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
-                            .focusRequester(fieldFocus[index])
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    OutlinedTextField(
-                        value = field.value,
-                        onValueChange = { v ->
-                            customFields = customFields.toMutableList()
-                                .also { it[index] = field.copy(value = v) }
-                        },
-                        label = { Text(stringResource(R.string.c18_field_value)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
-                    )
-                    if (Links.isOpenable(field.value)) {
-                        TextButton(onClick = { openLink(context, field.value) }) {
-                            Text("↗")
-                        }
-                    }
-                    IconButton(onClick = {
-                        customFields = customFields.toMutableList()
-                            .also { it.removeAt(index) }
-                    }) {
-                        Icon(
-                            lephonoActionIcon("close"),
-                            contentDescription = stringResource(R.string.delete)
-                        )
-                    }
-                }
-            }
-            TextButton(onClick = {
-                customFields = customFields + FieldDraft(rowId(), "", "")
-                focusFieldIndex = customFields.lastIndex
-            }) {
-                Icon(lephonoActionIcon("add"), contentDescription = null)
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.c18_add_field))
-            }
+        ) {
+            Text(
+                stringResource(R.string.job_title),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = jobTitle,
+                onValueChange = { jobTitle = it; profileTouched = true },
+                label = { Text(stringResource(R.string.job_title)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = company,
+                onValueChange = { company = it; profileTouched = true },
+                label = { Text(stringResource(R.string.company)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = department,
+                onValueChange = { department = it; profileTouched = true },
+                label = { Text(stringResource(R.string.department)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.ADDRESS,
+            summary = EditorSections.summary(listOf(street, city, country)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.ADDRESS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.ADDRESS
+                )
+            }
+        ) {
+            Text(
+                stringResource(R.string.address_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = street,
+                onValueChange = { street = it; profileTouched = true },
+                label = { Text(stringResource(R.string.street)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = city,
+                onValueChange = { city = it; profileTouched = true },
+                label = { Text(stringResource(R.string.city)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = country,
+                onValueChange = { country = it; profileTouched = true },
+                label = { Text(stringResource(R.string.country)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = postalCode,
+                onValueChange = { postalCode = it; profileTouched = true },
+                label = { Text(stringResource(R.string.postal_code)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = mapLink,
+                onValueChange = { mapLink = it; profileTouched = true },
+                label = { Text(stringResource(R.string.map_link)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        EditorSection(
+            section = EditorSections.Section.RELATIONSHIPS,
+            summary = EditorSections.summary(listOf(relations.firstOrNull()?.nameSnapshot ?: "", relationsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.RELATIONSHIPS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.RELATIONSHIPS
+                )
+            }
+        ) {
             Text(
                 stringResource(R.string.c18_relations),
                 style = MaterialTheme.typography.labelLarge,
@@ -2032,7 +2306,264 @@ private fun ContactDetailContent(
             }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.TAGS_GROUPS,
+            summary = EditorSections.summary(listOf(tagsCountSummary, groupsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.TAGS_GROUPS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.TAGS_GROUPS
+                )
+            }
+        ) {
+            TagSelector(
+                tags = allTags,
+                selectedIds = selectedTagIds,
+                onToggle = { id ->
+                    selectedTagIds = if (id in selectedTagIds) {
+                        selectedTagIds - id
+                    } else {
+                        selectedTagIds + id
+                    }
+                    if (id !in selectedTagIds) {
+                        fieldAttachments =
+                            fieldAttachments.filter { it.tagId != id }
+                    }
+                },
+                onAddNewTag = { tagName, category, global ->
+                    val existing = allTags.firstOrNull {
+                        it.local == !global &&
+                            com.lephono.bisto.core.TagDefs.sameDefinition(
+                                it.category, it.name, category, tagName
+                            )
+                    }
+                    if (existing != null) {
+                        selectedTagIds = selectedTagIds + existing.id
+                    } else {
+                        val stagedId = com.lephono.bisto.core.TagDefs
+                            .encodeStaged(tagName, category, global)
+                        val staged = ContactTags.Tag(
+                            stagedId, tagName,
+                            ContactTags.PALETTE[Math.floorMod(
+                                com.lephono.bisto.core.TagDefs
+                                    .key(category, tagName).hashCode(),
+                                ContactTags.PALETTE.size
+                            )],
+                            com.lephono.bisto.core.TagDefs
+                                .normalizeCategory(category),
+                            local = !global
+                        )
+                        allTags = allTags + staged
+                        selectedTagIds = selectedTagIds + staged.id
+                    }
+                },
+                contactLevelOnly = true
+            )
+            Spacer(Modifier.size(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.groups),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { newGroup = true }) {
+                    Icon(lephonoActionIcon("add"), contentDescription = null)
+                }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                myGroups.forEach { g ->
+                    FilterChip(
+                        selected = g.id in myGroupIds,
+                        onClick = {
+                            groupsTouched = true
+                            myGroupIds = if (g.id in myGroupIds) {
+                                myGroupIds - g.id
+                            } else {
+                                myGroupIds + g.id
+                            }
+                        },
+                        label = { Text(g.title) }
+                    )
+                }
+                stagedNewGroups.forEach { title ->
+                    FilterChip(
+                        selected = true,
+                        onClick = {
+                            stagedNewGroups = stagedNewGroups - title
+                        },
+                        label = { Text(title) }
+                    )
+                }
+                systemGroups.forEach { g ->
+                    FilterChip(
+                        selected = g.id in systemGroupIds,
+                        onClick = {
+                            systemGroupIds = if (g.id in systemGroupIds) {
+                                systemGroupIds - g.id
+                            } else {
+                                systemGroupIds + g.id
+                            }
+                        },
+                        label = {
+                            Text(g.title + " · " + groupSourceLabel(g))
+                        }
+                    )
+                }
+            }
+        }
+
+        EditorSection(
+            section = EditorSections.Section.OTHER,
+            summary = EditorSections.summary(listOf(note.lineSequence().firstOrNull() ?: "", remindersCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.OTHER),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.OTHER
+                )
+            }
+        ) {
+            Text(
+                stringResource(R.string.links),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val linkFocus = remember(linkRows.size) {
+                List(linkRows.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusLinkIndex, linkRows.size) {
+                if (focusLinkIndex in linkFocus.indices) {
+                    try {
+                        linkFocus[focusLinkIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusLinkIndex = -1
+                }
+            }
+            linkRows.forEachIndexed { index, row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = row.url,
+                        onValueChange = { v ->
+                            websitesTouched = true
+                            linkRows = linkRows.toMutableList()
+                                .also { it[index] = row.copy(url = v) }
+                        },
+                        label = { Text(stringResource(R.string.links)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .focusRequester(linkFocus[index])
+                    )
+                    if (Links.isOpenable(row.url)) {
+                        TextButton(onClick = { openLink(context, row.url) }) {
+                            Text("↗")
+                        }
+                    }
+                    IconButton(onClick = {
+                        websitesTouched = true
+                        linkRows = linkRows.toMutableList()
+                            .also { it.removeAt(index) }
+                    }) {
+                        Icon(
+                            lephonoActionIcon("close"),
+                            contentDescription = stringResource(R.string.delete)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = {
+                websitesTouched = true
+                linkRows = linkRows + LinkDraft(rowId(), "")
+                focusLinkIndex = linkRows.lastIndex
+            }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.add_link))
+            }
+            Spacer(Modifier.size(12.dp))
+            Text(
+                stringResource(R.string.c18_custom_fields),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (customFields.isEmpty()) {
+                Text(
+                    stringResource(R.string.c18_no_custom_fields),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
+            val fieldFocus = remember(customFields.size) {
+                List(customFields.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusFieldIndex, customFields.size) {
+                if (focusFieldIndex in fieldFocus.indices) {
+                    try {
+                        fieldFocus[focusFieldIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusFieldIndex = -1
+                }
+            }
+            customFields.forEachIndexed { index, field ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = field.label,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(label = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_label)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                            .focusRequester(fieldFocus[index])
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = field.value,
+                        onValueChange = { v ->
+                            customFields = customFields.toMutableList()
+                                .also { it[index] = field.copy(value = v) }
+                        },
+                        label = { Text(stringResource(R.string.c18_field_value)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                    )
+                    if (Links.isOpenable(field.value)) {
+                        TextButton(onClick = { openLink(context, field.value) }) {
+                            Text("↗")
+                        }
+                    }
+                    IconButton(onClick = {
+                        customFields = customFields.toMutableList()
+                            .also { it.removeAt(index) }
+                    }) {
+                        Icon(
+                            lephonoActionIcon("close"),
+                            contentDescription = stringResource(R.string.delete)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = {
+                customFields = customFields + FieldDraft(rowId(), "", "")
+                focusFieldIndex = customFields.lastIndex
+            }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.c18_add_field))
+            }
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.c18_reminders),
                 style = MaterialTheme.typography.labelLarge,
@@ -2100,9 +2631,7 @@ private fun ContactDetailContent(
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_reminder))
             }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.c18_ringtone),
                 style = MaterialTheme.typography.labelLarge,
@@ -2169,61 +2698,7 @@ private fun ContactDetailContent(
                 }
                 Switch(checked = hidden, onCheckedChange = { hidden = it })
             }
-        }
-
-        SectionCard {
-            HistoryToggleHeader(
-                title = stringResource(R.string.c18_history),
-                expanded = historyExpanded,
-                onToggle = { historyExpanded = !historyExpanded }
-            )
-            if (!historyExpanded) {
-                // Closed by one click.
-            } else if (history.isEmpty()) {
-                Text(
-                    stringResource(R.string.c18_no_history),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
-            }
-            if (historyExpanded) history.take(60).forEach { item ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(
-                                when (item.title) {
-                                    "incoming" -> R.string.c18_call_incoming
-                                    "outgoing" -> R.string.c18_call_outgoing
-                                    "missed" -> R.string.c18_call_missed
-                                    "rejected" -> R.string.c18_call_rejected
-                                    "sms_in" -> R.string.c18_sms_in
-                                    "sms_out" -> R.string.c18_sms_out
-                                    "note" -> R.string.c18_note
-                                    else -> R.string.c18_call_generic
-                                }
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (item.date > 0) {
-                            Text(
-                                Format.dayLabel(item.date) + " · " +
-                                    Format.time(item.date),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    if (item.body.isNotBlank()) {
-                        Text(item.body, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.colour),
                 style = MaterialTheme.typography.labelLarge,
@@ -2246,9 +2721,7 @@ private fun ContactDetailContent(
                     }
                 }
             }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.ring_mode),
                 style = MaterialTheme.typography.labelLarge,
@@ -2292,10 +2765,8 @@ private fun ContactDetailContent(
                     label = { Text(stringResource(R.string.ring_silent)) }
                 )
             }
-        }
-
+            Spacer(Modifier.size(12.dp))
         if (lines.isNotEmpty()) {
-            SectionCard {
                 Text(
                     stringResource(R.string.default_line),
                     style = MaterialTheme.typography.labelLarge,
@@ -2325,10 +2796,9 @@ private fun ContactDetailContent(
                         )
                     }
                 }
-            }
+            
         }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.call_background),
                 style = MaterialTheme.typography.labelLarge,
@@ -2375,9 +2845,7 @@ private fun ContactDetailContent(
                     }
                 }
             }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             OutlinedTextField(
                 value = note,
                 onValueChange = {
@@ -2395,75 +2863,11 @@ private fun ContactDetailContent(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-        }
-
-        SectionCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.groups),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { newGroup = true }) {
-                    Icon(lephonoActionIcon("add"), contentDescription = null)
-                }
-            }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                myGroups.forEach { g ->
-                    FilterChip(
-                        selected = g.id in myGroupIds,
-                        onClick = {
-                            groupsTouched = true
-                            myGroupIds = if (g.id in myGroupIds) {
-                                myGroupIds - g.id
-                            } else {
-                                myGroupIds + g.id
-                            }
-                        },
-                        label = { Text(g.title) }
-                    )
-                }
-                stagedNewGroups.forEach { title ->
-                    FilterChip(
-                        selected = true,
-                        onClick = {
-                            stagedNewGroups = stagedNewGroups - title
-                        },
-                        label = { Text(title) }
-                    )
-                }
-                systemGroups.forEach { g ->
-                    FilterChip(
-                        selected = g.id in systemGroupIds,
-                        onClick = {
-                            systemGroupIds = if (g.id in systemGroupIds) {
-                                systemGroupIds - g.id
-                            } else {
-                                systemGroupIds + g.id
-                            }
-                        },
-                        label = {
-                            Text(g.title + " · " + groupSourceLabel(g))
-                        }
-                    )
-                }
-            }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             TextButton(onClick = {
                 exportLauncher.launch(name.replace(" ", "_") + ".vcf")
             }) { Text(stringResource(R.string.export_contact)) }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.not_reachable_title),
                 style = MaterialTheme.typography.titleSmall
@@ -2515,6 +2919,7 @@ private fun ContactDetailContent(
             )
         }
         Spacer(Modifier.size(24.dp))
+            }
     }
 
     DiscardChangesDialog(

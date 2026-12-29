@@ -71,7 +71,15 @@ object ContactsWriter {
         val websites: List<String> = emptyList(),
         val company: String = "",
         val jobTitle: String = "",
+        /** Item 2.1: Organization department (optional). */
+        val department: String = "",
+        /** Legacy/formatted address text; structured parts below win. */
         val address: String = "",
+        // Item 2.1 structured address parts, every one optional.
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = "",
         val starred: Boolean = false,
         val systemGroupIds: List<Long> = emptyList(),
         val account: ContactAccount? = null
@@ -306,7 +314,9 @@ object ContactsWriter {
                 }
             }
 
-            if (draft.company.isNotBlank() || draft.jobTitle.isNotBlank()) {
+            if (draft.company.isNotBlank() || draft.jobTitle.isNotBlank() ||
+                draft.department.isNotBlank()
+            ) {
                 data(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE) {
                     if (draft.company.isNotBlank()) withValue(
                         ContactsContract.CommonDataKinds.Organization.COMPANY,
@@ -316,6 +326,10 @@ object ContactsWriter {
                         ContactsContract.CommonDataKinds.Organization.TITLE,
                         draft.jobTitle.trim()
                     )
+                    if (draft.department.isNotBlank()) withValue(
+                        ContactsContract.CommonDataKinds.Organization.DEPARTMENT,
+                        draft.department.trim()
+                    )
                     withValue(
                         ContactsContract.CommonDataKinds.Organization.TYPE,
                         ContactsContract.CommonDataKinds.Organization.TYPE_WORK
@@ -323,11 +337,32 @@ object ContactsWriter {
                 }
             }
 
-            if (draft.address.isNotBlank()) {
+            val postal = com.lephono.bisto.core.ContactProfile.AddressInfo(
+                street = draft.street, city = draft.city,
+                country = draft.country, postalCode = draft.postalCode,
+                formatted = draft.address
+            ).normalized()
+            if (postal.hasStructured || postal.formatted.isNotBlank()) {
                 data(ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE) {
                     withValue(
                         ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS,
-                        draft.address.trim()
+                        postal.displayText()
+                    )
+                    if (postal.street.isNotBlank()) withValue(
+                        ContactsContract.CommonDataKinds.StructuredPostal.STREET,
+                        postal.street
+                    )
+                    if (postal.city.isNotBlank()) withValue(
+                        ContactsContract.CommonDataKinds.StructuredPostal.CITY,
+                        postal.city
+                    )
+                    if (postal.country.isNotBlank()) withValue(
+                        ContactsContract.CommonDataKinds.StructuredPostal.COUNTRY,
+                        postal.country
+                    )
+                    if (postal.postalCode.isNotBlank()) withValue(
+                        ContactsContract.CommonDataKinds.StructuredPostal.POSTCODE,
+                        postal.postalCode
                     )
                     withValue(
                         ContactsContract.CommonDataKinds.StructuredPostal.TYPE,

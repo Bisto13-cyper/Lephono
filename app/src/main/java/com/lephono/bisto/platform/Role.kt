@@ -132,13 +132,36 @@ object Role {
         return candidates.firstOrNull()
     }
 
-    fun isDefaultSms(context: Context): Boolean {
-        return try {
-            Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+    /**
+     * Default Messages state from Android's actual sources (1.9.26
+     * item 1.4): RoleManager ROLE_SMS held state OR the legacy
+     * Telephony.Sms default package — see core/SmsRoleState for the
+     * root cause (only the legacy value was consulted, so a granted
+     * role could keep reading as "not default" and re-offer the
+     * request). Read live on every call; callers refresh on resume
+     * and on return from the role screen.
+     */
+    fun smsRoleDecision(context: Context): com.lephono.bisto.core.SmsRoleState.Decision {
+        val roleHeld: Boolean? = try {
+            roleManager(context)?.isRoleHeld(RoleManager.ROLE_SMS)
         } catch (t: Throwable) {
-            false
+            null
         }
+        val defaultPackage = try {
+            Telephony.Sms.getDefaultSmsPackage(context)
+        } catch (t: Throwable) {
+            null
+        }
+        return com.lephono.bisto.core.SmsRoleState.decide(
+            roleHeld = roleHeld,
+            defaultSmsPackage = defaultPackage,
+            ownPackage = context.packageName,
+            roleAvailable = smsRoleAvailable(context)
+        )
     }
+
+    fun isDefaultSms(context: Context): Boolean =
+        smsRoleDecision(context).held
 
     fun smsRoleAvailable(context: Context): Boolean =
         isRoleAvailable(context, RoleManager.ROLE_SMS)

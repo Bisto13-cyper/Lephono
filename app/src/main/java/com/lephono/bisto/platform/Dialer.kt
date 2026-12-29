@@ -50,8 +50,10 @@ object Dialer {
         // A USSD/MMI code must never reach the digit-stripping below: *100#
         // would become a voice call to "100". The dialpad sends codes through
         // Ussd.send itself; anything code-shaped that still arrives here (a
-        // dial-intent prefill, a saved code) goes to the system dialer, which
-        // can run it as USSD on the picked line.
+        // dial-intent prefill, a saved code) goes through
+        // Ussd.openInSystemDialer, which by route either runs true MMI via
+        // Telecom or only prefills plain USSD in another dialer — never a
+        // normal voice call (1.9.26 item 1.5).
         if (com.lephono.bisto.core.Phones.isCode(number)) {
             return Ussd.openInSystemDialer(context, number, wantedSubId)
         }

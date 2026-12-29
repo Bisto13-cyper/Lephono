@@ -715,6 +715,13 @@ private fun CallScreenSection(onOpenBlocked: () -> Unit) {
                 },
                 label = { Text(stringResource(R.string.end_style_pill)) }
             )
+            FilterChip(
+                selected = config.endStyle == CallScreenPrefs.EndButtonStyle.SQUARE,
+                onClick = {
+                    update(config.copy(endStyle = CallScreenPrefs.EndButtonStyle.SQUARE))
+                },
+                label = { Text(stringResource(R.string.end_style_square)) }
+            )
         }
         Spacer(Modifier.size(8.dp))
         Text(
@@ -1366,9 +1373,8 @@ SectionCard {
 /**
  * Import/Export (1.9.17): dedicated sub-screen inside Settings.
  * The Contacts settings group holds only a tappable row; the VCF export/
- * import actions (system file picker; item 5 removed Drive as an
- * import/export destination — signed-in Drive backup lives in
- * Backup Manager only), the explanatory notes,
+ * import actions (system file picker; local files only — item 1.3
+ * removed Google Drive completely), the explanatory notes,
  * status and the duplicate-confirmation dialog all live here. Import
  * parses first and asks before writing; nothing is overwritten.
  * Back returns to Settings (ManagerScreen / BackHandler).
@@ -1439,9 +1445,8 @@ private fun ImportExportManager(model: AppModel) {
         }
     }
     // Batch 3 (spec §5): Import/Export is the last area in Contacts
-    // settings. VCF/vCard via the system file picker (item 5: no
-    // Drive import/export route here). Import parses first and asks
-    // before writing.
+    // settings. VCF/vCard via the system file picker (local files
+    // only). Import parses first and asks before writing.
     com.lephono.bisto.ui.ContactTransferSection(model)
     Spacer(Modifier.size(12.dp))
     SectionCard {
@@ -5194,6 +5199,12 @@ private fun SpeedDialManager(
                                         status = when (result) {
                                             is Ussd.Result.Response ->
                                                 result.text
+                                            // Auto, no reliable SIM:
+                                            // name it, never dial (1.5).
+                                            Ussd.Result.NeedsSimChoice ->
+                                                context.getString(
+                                                    R.string.ussd_choose_sim_body
+                                                )
                                             else -> context.getString(
                                                 R.string.ussd_failed
                                             )
@@ -5334,9 +5345,8 @@ private fun backupSectionBodyRes(kind: Backup.SectionKind): Int = when (kind) {
  * settings / Recents — each with its own export and import. A
  * section import accepts a section file or an old full backup and
  * applies only that section's slice; the full restore picks from
- * the same eight sections. Signed-in Google Drive backup/restore
- * stays here (Backup Manager) only; Drive is not an import/export
- * destination anywhere else (item 5).
+ * the same eight sections. Backup is local only (item 1.3 removed
+ * Google Drive completely); old backup files still restore here.
  */
 @Composable
 private fun BackupManager(model: AppModel, settings: Settings) {
@@ -5413,10 +5423,10 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                     if (restored.isEmpty) {
                         status = context.getString(
                             when (Backup.inspect(text)) {
-                                Backup.Inspection.TOO_NEW -> R.string.drive_too_new
+                                Backup.Inspection.TOO_NEW -> R.string.backup_too_new
                                 Backup.Inspection.NOT_A_BACKUP,
                                 Backup.Inspection.EMPTY ->
-                                    R.string.drive_not_importable
+                                    R.string.backup_not_importable
                                 Backup.Inspection.OK -> R.string.backup_failed
                             }
                         )
@@ -5446,10 +5456,10 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                     if (restored.isEmpty) {
                         status = context.getString(
                             when (Backup.inspect(text)) {
-                                Backup.Inspection.TOO_NEW -> R.string.drive_too_new
+                                Backup.Inspection.TOO_NEW -> R.string.backup_too_new
                                 Backup.Inspection.NOT_A_BACKUP,
                                 Backup.Inspection.EMPTY ->
-                                    R.string.drive_not_importable
+                                    R.string.backup_not_importable
                                 Backup.Inspection.OK -> R.string.backup_failed
                             }
                         )
@@ -5515,11 +5525,6 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         ManagerTitle(R.string.s18_backup_title)
         ManagerBody(R.string.s18_backup_body)
     }
-
-    // Signed-in Drive backup/restore (kept, item 5): a downloaded,
-    // integrity-checked backup lands in the same selective-restore
-    // section checkboxes below as a file restore.
-    DriveBackupSection(settings) { restored -> showPending(restored) }
 
     SectionCard {
         ManagerTitle(R.string.backup)

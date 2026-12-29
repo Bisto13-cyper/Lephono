@@ -92,12 +92,21 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_THREAD_ID = "lephono_open_thread_id"
         const val EXTRA_OPEN_THREAD_TITLE = "lephono_open_thread_title"
         const val EXTRA_OPEN_THREAD_ADDRESS = "lephono_open_thread_address"
+        /** Specific message to scroll to/highlight (1.9.26 item 1.1). */
+        const val EXTRA_OPEN_MESSAGE_ID = "lephono_open_message_id"
+        /** Identifies one notification post; dedupes taps/recreation. */
+        const val EXTRA_NAV_TOKEN = "lephono_nav_token"
+        private const val STATE_HANDLED_NAV_TOKEN = "lephono_handled_nav_token"
     }
 
-    /** One-shot navigation request from a widget tap or a chat bubble. */
+    /**
+     * One-shot navigation request from a widget tap, notification or
+     * chat bubble. [target] is the parsed core/NotificationNav target:
+     * a conversation is identified by thread id OR address, with the
+     * specific message and post token carried through.
+     */
     data class NavRequest(
-        val tabKey: String?,
-        val thread: Triple<Long, String, String>?
+        val target: com.lephono.bisto.core.NotificationNav.Target
     )
 
     private val model: AppModel by viewModels()
@@ -128,9 +137,28 @@ class MainActivity : ComponentActivity() {
     private val dialPrefill = androidx.compose.runtime.mutableStateOf<String?>(null)
     private val navRequest = androidx.compose.runtime.mutableStateOf<NavRequest?>(null)
 
+    /**
+     * Token of the last notification post already navigated to.
+     * Saved across recreation so the retained launch intent cannot
+     * replay the same tap (1.9.26 item 1.1); a new message carries a
+     * new token and still navigates.
+     */
+    private var handledNavToken: String = ""
+
+    /** True when this instance is the expanded chat-bubble window. */
+    private fun launchedFromBubble(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+            try {
+                isLaunchedFromBubble
+            } catch (t: Throwable) {
+                false
+            }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.lephono.bisto.platform.Diagnostics.installCrashHandler(this)
+        handledNavToken =
+            savedInstanceState?.getString(STATE_HANDLED_NAV_TOKEN).orEmpty()
         dialPrefill.value = telFromIntent(intent)
         navRequest.value = navFromIntent(intent)
         setContent {
@@ -138,33 +166,63 @@ class MainActivity : ComponentActivity() {
                 model = model,
                 dialPrefill = dialPrefill.value,
                 navRequest = navRequest.value,
-                onNavConsumed = { navRequest.value = null }
+                handledNavToken = handledNavToken,
+                inBubbleWindow = launchedFromBubble(),
+                onNavConsumed = { token ->
+                    if (token.isNotEmpty()) handledNavToken = token
+                    navRequest.value = null
+                    // Strip the one-shot extras so nothing downstream
+                    // (recreation, intent re-read) can replay them.
+                    try {
+                        intent?.removeExtra(EXTRA_OPEN_TAB)
+                        intent?.removeExtra(EXTRA_OPEN_THREAD_ID)
+                        intent?.removeExtra(EXTRA_OPEN_THREAD_TITLE)
+                        intent?.removeExtra(EXTRA_OPEN_THREAD_ADDRESS)
+                        intent?.removeExtra(EXTRA_OPEN_MESSAGE_ID)
+                        intent?.removeExtra(EXTRA_NAV_TOKEN)
+                    } catch (t: Throwable) {
+                    }
+                }
             )
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_HANDLED_NAV_TOKEN, handledNavToken)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         dialPrefill.value = telFromIntent(intent)
-        navRequest.value = navFromIntent(intent)
+        // Repeated tap on the same post while it is still pending (or
+        // already handled) must not queue a second navigation.
+        val next = navFromIntent(intent)
+        if (next != null && next.target.token.isNotEmpty() &&
+            (next.target.token == handledNavToken ||
+                next.target.token == navRequest.value?.target?.token)
+        ) {
+            return
+        }
+        navRequest.value = next
     }
 
     private fun navFromIntent(intent: android.content.Intent?): NavRequest? {
         if (intent == null) return null
-        val tabKey = intent.getStringExtra(EXTRA_OPEN_TAB)
-        val threadId = intent.getLongExtra(EXTRA_OPEN_THREAD_ID, -1L)
-        val thread = if (threadId >= 0) {
-            Triple(
-                threadId,
-                intent.getStringExtra(EXTRA_OPEN_THREAD_TITLE) ?: "",
-                intent.getStringExtra(EXTRA_OPEN_THREAD_ADDRESS) ?: ""
-            )
-        } else {
-            null
+        val target = com.lephono.bisto.core.NotificationNav.parse(
+            tabKey = intent.getStringExtra(EXTRA_OPEN_TAB),
+            threadId = intent.getLongExtra(EXTRA_OPEN_THREAD_ID, -1L),
+            threadTitle = intent.getStringExtra(EXTRA_OPEN_THREAD_TITLE),
+            threadAddress = intent.getStringExtra(EXTRA_OPEN_THREAD_ADDRESS),
+            messageId = intent.getLongExtra(EXTRA_OPEN_MESSAGE_ID, -1L),
+            token = intent.getStringExtra(EXTRA_NAV_TOKEN)
+        ) ?: return null
+        // Recreation replaying the retained launch intent.
+        if (target.token.isNotEmpty() && target.token == handledNavToken) {
+            return null
         }
-        if (tabKey == null && thread == null) return null
-        return NavRequest(tabKey, thread)
+        return NavRequest(target)
     }
 
     private fun telFromIntent(intent: android.content.Intent?): String? {
@@ -193,7 +251,9 @@ private fun AppRoot(
     model: AppModel,
     dialPrefill: String? = null,
     navRequest: MainActivity.NavRequest? = null,
-    onNavConsumed: () -> Unit = {}
+    handledNavToken: String = "",
+    inBubbleWindow: Boolean = false,
+    onNavConsumed: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val settings = model.settings.collectAsState().value
@@ -559,26 +619,61 @@ private fun AppRoot(
     val smsGranted = remember(permsTick) { granted(Manifest.permission.READ_SMS) }
 
     LaunchedEffect(Unit) { model.refreshEverything() }
-    // Widget taps and chat bubbles land here: switch tab and/or open the
-    // conversation, then clear the request so recomposition cannot replay it.
+    // Widget taps, notifications and chat bubbles land here (1.9.26
+    // item 1.1): open the exact conversation — resolved by address
+    // when the thread id was unknown, never Messages home — with the
+    // specific message highlighted, then consume the request with its
+    // token so recomposition/recreation/repeated taps cannot replay
+    // it. Already viewing that conversation/message is a no-op.
     LaunchedEffect(navRequest) {
         val request = navRequest ?: return@LaunchedEffect
-        val thread = request.thread
-        if (thread != null) {
-            navigate(
-                tabDestination(Tab.Messages)
+        val target = request.target
+        val decision = com.lephono.bisto.core.NotificationNav.decide(
+            target = target,
+            handledToken = handledNavToken,
+            currentThreadId = openThread?.first ?: -1L,
+            currentThreadAddress = openThread?.third.orEmpty(),
+            currentHighlight = openThreadHighlight
+        )
+        if (decision ==
+            com.lephono.bisto.core.NotificationNav.Decision.NAVIGATE
+        ) {
+            if (target.isThread) {
+                val resolvedThreadId = if (target.threadId > 0) {
+                    target.threadId
+                } else {
+                    model.threadIdForAddress(target.threadAddress)
+                }
+                val destination = tabDestination(Tab.Messages)
                     .withOverlay(NavDestination.OVERLAY_THREAD)
                     .copy(
-                        threadId = thread.first,
-                        threadTitle = thread.second,
-                        threadAddress = thread.third
+                        threadId = resolvedThreadId,
+                        threadTitle = target.threadTitle,
+                        threadAddress = target.threadAddress,
+                        threadHighlight = target.messageId
                     )
-            )
-        } else {
-            Tab.values().firstOrNull { it.key == request.tabKey }
-                ?.let { goToTab(it, animate = true) }
+                if (openThread != null &&
+                    navStack.current.overlay ==
+                    NavDestination.OVERLAY_THREAD &&
+                    (openThread!!.first == resolvedThreadId ||
+                        openThread!!.third == target.threadAddress)
+                ) {
+                    // Already in this conversation (new message):
+                    // update the highlight in place instead of
+                    // stacking a second copy of the same thread.
+                    navStack.replaceCurrent(destination)
+                    applyDestination(destination)
+                    syncNavHistory()
+                } else {
+                    navigate(destination)
+                }
+                model.refreshSms()
+            } else {
+                Tab.values().firstOrNull { it.key == target.tabKey }
+                    ?.let { goToTab(it, animate = true) }
+            }
         }
-        onNavConsumed()
+        onNavConsumed(target.token)
     }
     LaunchedEffect(openContact) {
         val id = openContact ?: return@LaunchedEffect
@@ -785,7 +880,19 @@ private fun AppRoot(
                     model = model,
                     contact = contact,
                     onBack = { goBack() },
-                    onCall = { call(it, contactSubId = model.styleFor(contact.lookupKey).lineSubId) }
+                    onCall = { call(it, contactSubId = model.styleFor(contact.lookupKey).lineSubId) },
+                    // Item 3 Timeline destinations, from inside the
+                    // contact profile only.
+                    onOpenThread = { id, title, address, highlight ->
+                        openThreadDestination(id, title, address, highlight)
+                    },
+                    onOpenNote = { noteId ->
+                        navigate(
+                            tabDestination(Tab.Notes)
+                                .copy(openNoteId = noteId),
+                            animateTab = true
+                        )
+                    }
                 )
 
                 openThread != null -> ThreadScreen(
@@ -794,7 +901,8 @@ private fun AppRoot(
                     title = openThread!!.second,
                     address = openThread!!.third,
                     onBack = { goBack() },
-                    highlightMessageId = openThreadHighlight
+                    highlightMessageId = openThreadHighlight,
+                    inBubbleWindow = inBubbleWindow
                 )
 
                 showFamilyTree -> FamilyTreeScreen(
@@ -862,8 +970,17 @@ private fun AppRoot(
                         if (intent != null) roleLauncher.launch(intent)
                     },
                     onRequestSmsRole = {
-                        val intent = Role.smsRoleIntent(context)
-                        if (intent != null) roleLauncher.launch(intent)
+                        // Re-read live state at tap time (1.9.26 item
+                        // 1.4): never prompt again once ROLE_SMS is
+                        // genuinely held, even if the row was composed
+                        // from a stale value. Returning from the role
+                        // screen refreshes via roleLauncher + onResume.
+                        if (Role.smsRoleDecision(context).showRequest) {
+                            val intent = Role.smsRoleIntent(context)
+                            if (intent != null) roleLauncher.launch(intent)
+                        } else {
+                            model.refreshRole()
+                        }
                     },
                     onRequestScreeningRole = {
                         val intent = Role.callScreeningRequestIntent(context)

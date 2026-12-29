@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -37,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -222,6 +225,22 @@ fun ContactsScreen(
     val relationEdges = remember(metaTick, contacts) {
         ContactMeta.relationEdges(context)
     }
+    // Item 6: pinned contacts (Lephono-local, separate from the
+    // provider favourite/star). Pins for contacts that no longer
+    // exist are pruned so a deleted contact leaves no ghost pin.
+    val pinnedKeys = remember(metaTick, contacts) {
+        ContactMeta.pinnedKeys(context)
+    }
+    LaunchedEffect(contacts) {
+        if (contacts.isNotEmpty() &&
+            ContactMeta.prunePinned(
+                context, contacts.map { it.lookupKey }.toSet()
+            )
+        ) {
+            metaTick++
+        }
+    }
+    var pinMenuFor by remember { mutableStateOf<String?>(null) }
 
     val filtered = remember(
         query, visibleContacts, effectiveGroupFilter, sortMode, calls,
@@ -682,6 +701,180 @@ fun ContactsScreen(
                     }
                 }
 
+
+                // One contact row, shared by the pinned section, the
+                // normal list and search results (items 4 + 6): the
+                // relationship tag sits next to the name (secondary
+                // style, ellipsized, absent when none; other tags stay
+                // hidden in rows), a pinned contact carries a clear
+                // "Pinned" indicator, and pin/unpin lives in the row
+                // menu. Long-press keeps its selection meaning.
+                @Composable
+                fun ContactRow(c: Contact) {
+                    val isSelected = selected.contains(c.lookupKey)
+                    val isPinned = c.lookupKey in pinnedKeys
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (selected.isEmpty()) onOpenContact(c.id)
+                                    else selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
+                                },
+                                onLongClick = {
+                                    selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
+                                }
+                            )
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PhotoAvatar(
+                            photoUri = c.photoUri,
+                            initials = c.initials,
+                            colour = colourFor(c, styles),
+                            size = 44
+                        )
+                        Spacer(Modifier.size(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = c.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                val relationLabels =
+                                    com.lephono.bisto.core.ContactListCore
+                                        .selectRelationLabels(
+                                            com.lephono.bisto.core.Relations
+                                                .labelsForContact(
+                                                    relationEdges, c.lookupKey
+                                                )
+                                                .map { (kind, label) ->
+                                                    relationKindLabel(kind, label)
+                                                }
+                                        )
+                                if (relationLabels.isNotEmpty()) {
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        text = relationLabels
+                                            .joinToString(" \u00b7 "),
+                                        style = MaterialTheme.typography
+                                            .labelSmall,
+                                        color = MaterialTheme.colorScheme
+                                            .primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                    )
+                                }
+                            }
+                            val secondary = c.primary?.let {
+                                localizeDigits(Phones.format(it.number), arabicDigits)
+                            } ?: c.emails.firstOrNull()?.address
+                            if (secondary != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = secondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val primary = c.primary
+                                    if (primary != null &&
+                                        isBlockedNumber(primary.number)
+                                    ) {
+                                        Spacer(Modifier.size(8.dp))
+                                        BlockedLabel()
+                                    }
+                                }
+                            }
+                            if (hiddenUnlocked && hiddenKeys.contains(c.lookupKey)) {
+                                Text(
+                                    text = stringResource(R.string.c18_hidden),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (isPinned) {
+                            Text(
+                                text = stringResource(R.string.pinned_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                        c.emails.firstOrNull()?.let { email ->
+                            IconButton(onClick = { sendEmail(context, email.address) }) {
+                                Icon(
+                                    lephonoActionIcon("mail"),
+                                    contentDescription = stringResource(R.string.c18_send_email)
+                                )
+                            }
+                        }
+                        if (c.starred) {
+                            Icon(
+                                lephonoActionIcon("star"),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (selected.isEmpty()) {
+                            Box {
+                                IconButton(
+                                    onClick = { pinMenuFor = c.lookupKey }
+                                ) {
+                                    Icon(
+                                        lephonoActionIcon("more"),
+                                        contentDescription = stringResource(
+                                            if (isPinned) {
+                                                R.string.unpin_contact
+                                            } else {
+                                                R.string.pin_contact
+                                            }
+                                        )
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = pinMenuFor == c.lookupKey,
+                                    onDismissRequest = { pinMenuFor = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(
+                                                    if (isPinned) {
+                                                        R.string.unpin_contact
+                                                    } else {
+                                                        R.string.pin_contact
+                                                    }
+                                                )
+                                            )
+                                        },
+                                        onClick = {
+                                            pinMenuFor = null
+                                            ContactMeta.setPinned(
+                                                context, c.lookupKey,
+                                                !isPinned, c.name
+                                            )
+                                            metaTick++
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 LazyColumn(Modifier.fillMaxSize().imePadding()) {
                     if (favouritesFirst && query.isBlank() && effectiveGroupFilter < 0 && favourites.isNotEmpty()) {
                         item {
@@ -700,7 +893,7 @@ fun ContactsScreen(
                                 items(favourites.take(20)) { c ->
                                     Column(
                                         modifier = Modifier
-                                            .size(74.dp)
+                                            .size(width = 74.dp, height = 96.dp)
                                             .clickable { onOpenContact(c.id) },
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
@@ -717,6 +910,39 @@ fun ContactsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(top = 4.dp)
                                         )
+                                        // Item 4: relationship tag with the
+                                        // name in Favourites too (secondary
+                                        // style, nothing when none).
+                                        val favRelation =
+                                            com.lephono.bisto.core
+                                                .ContactListCore
+                                                .selectRelationLabels(
+                                                    com.lephono.bisto.core
+                                                        .Relations
+                                                        .labelsForContact(
+                                                            relationEdges,
+                                                            c.lookupKey
+                                                        )
+                                                        .map { (kind, label) ->
+                                                            relationKindLabel(
+                                                                kind, label
+                                                            )
+                                                        }
+                                                )
+                                        if (favRelation.isNotEmpty()) {
+                                            Text(
+                                                favRelation.joinToString(
+                                                    " \u00b7 "
+                                                ),
+                                                style = MaterialTheme
+                                                    .typography.labelSmall,
+                                                color = MaterialTheme
+                                                    .colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow =
+                                                    TextOverflow.Ellipsis
+                                            )
+                                        }
                                         val primary = c.primary
                                         if (primary != null &&
                                             isBlockedNumber(primary.number)
@@ -729,107 +955,38 @@ fun ContactsScreen(
                         }
                     }
 
-                    items(filtered, key = { it.id }) { c ->
-                        val isSelected = selected.contains(c.lookupKey)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
-                                )
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selected.isEmpty()) onOpenContact(c.id)
-                                        else selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
-                                    },
-                                    onLongClick = {
-                                        selected = if (isSelected) selected - c.lookupKey else selected + c.lookupKey
-                                    }
-                                )
-                                .padding(horizontal = 18.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PhotoAvatar(
-                                photoUri = c.photoUri,
-                                initials = c.initials,
-                                colour = colourFor(c, styles),
-                                size = 44
+                    // Item 6: pinned section at the top of the main
+                    // list, above the normal list and separate from
+                    // Favourites; pinned contacts are not repeated
+                    // below, and in search/filtered views every match
+                    // shows once with no section. Sorting is preserved
+                    // inside each part (partitionPinned).
+                    val (pinnedSection, normalSection) =
+                        com.lephono.bisto.core.ContactListCore
+                            .partitionPinned(
+                                filtered, pinnedKeys,
+                                searching = query.isNotBlank() ||
+                                    effectiveGroupFilter >= 0
                             )
-                            Spacer(Modifier.size(14.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = c.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                    if (pinnedSection.isNotEmpty()) {
+                        item(key = "pinned-header") {
+                            Text(
+                                stringResource(R.string.pinned_contacts),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    start = 20.dp, top = 10.dp, bottom = 4.dp
                                 )
-                                val secondary = c.primary?.let {
-                                    localizeDigits(Phones.format(it.number), arabicDigits)
-                                } ?: c.emails.firstOrNull()?.address
-                                if (secondary != null) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = secondary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val primary = c.primary
-                                        if (primary != null &&
-                                            isBlockedNumber(primary.number)
-                                        ) {
-                                            Spacer(Modifier.size(8.dp))
-                                            BlockedLabel()
-                                        }
-                                    }
-                                }
-                                if (hiddenUnlocked && hiddenKeys.contains(c.lookupKey)) {
-                                    Text(
-                                        text = stringResource(R.string.c18_hidden),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                                val relationLabels =
-                                    com.lephono.bisto.core.Relations
-                                        .labelsForContact(
-                                            relationEdges, c.lookupKey
-                                        )
-                                if (relationLabels.isNotEmpty()) {
-                                    Text(
-                                        text = relationLabels.take(3)
-                                            .map { (kind, label) ->
-                                                relationKindLabel(kind, label)
-                                            }
-                                            .joinToString(" \u00b7 "),
-                                        style = MaterialTheme.typography
-                                            .labelSmall,
-                                        color = MaterialTheme.colorScheme
-                                            .primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                }
-                            }
-                            c.emails.firstOrNull()?.let { email ->
-                                IconButton(onClick = { sendEmail(context, email.address) }) {
-                                    Icon(
-                                        lephonoActionIcon("mail"),
-                                        contentDescription = stringResource(R.string.c18_send_email)
-                                    )
-                                }
-                            }
-                            if (c.starred) {
-                                Icon(
-                                    lephonoActionIcon("star"),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            )
                         }
+                        items(
+                            pinnedSection,
+                            key = { "pinned-" + it.id }
+                        ) { c -> ContactRow(c) }
+                    }
+                    items(normalSection, key = { it.id }) { c ->
+                        ContactRow(c)
                     }
                 }
             }
@@ -1401,7 +1558,16 @@ fun ContactsScreen(
                 TextButton(onClick = {
                     val doomed = contacts.filter { selected.contains(it.lookupKey) }
                     val snapshot = doomed.map { it.name to (it.primary?.number ?: "") }
-                    for (c in doomed) ContactsWriter.delete(context, c.lookupKey)
+                    for (c in doomed) {
+                        if (ContactsWriter.delete(context, c.lookupKey)) {
+                            // Item 6: a deleted contact's pin is cleaned
+                            // (undo re-creates name+number only).
+                            ContactMeta.setPinned(
+                                context, c.lookupKey, false, c.name
+                            )
+                        }
+                    }
+                    metaTick++
                     undo = snapshot
                     selected = emptySet()
                     confirmingDelete = false

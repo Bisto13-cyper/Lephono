@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lephono.bisto.AppModel
+import com.lephono.bisto.core.EditorSections
 import com.lephono.bisto.R
 import com.lephono.bisto.core.ContactStyle
 import com.lephono.bisto.data.CallScreenPrefs
@@ -77,6 +78,7 @@ import com.lephono.bisto.ui.stagedTag
 import com.lephono.bisto.ui.toggleFieldAttachment
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.groupSourceLabel
+import com.lephono.bisto.ui.EditorSection
 import com.lephono.bisto.ui.SectionCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -124,7 +126,13 @@ fun ContactEditScreen(
     var websites by remember { mutableStateOf(listOf("")) }
     var company by remember { mutableStateOf("") }
     var jobTitle by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
+    // Item 2.1: Job department + structured Address, all optional.
+    var department by remember { mutableStateOf("") }
+    var street by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("") }
+    var country by remember { mutableStateOf("") }
+    var postalCode by remember { mutableStateOf("") }
+    var mapLink by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var starred by remember { mutableStateOf(false) }
     var colour by remember { mutableStateOf(0) }
@@ -174,6 +182,13 @@ fun ContactEditScreen(
     var groupName by remember { mutableStateOf("") }
     var callBgPath by remember { mutableStateOf<String?>(null) }
     var confirmingDiscard by remember { mutableStateOf(false) }
+    // Item 5: collapsible sections, all collapsed initially (same
+    // organisation and behaviour as Edit), several open at once.
+    var expandedSections by remember {
+        mutableStateOf(
+            com.lephono.bisto.core.EditorSections.initialExpanded()
+        )
+    }
     // Inline rows: Add appends a blank editable row and focuses it.
     var focusPhoneIndex by remember { mutableStateOf(-1) }
     var focusEmailIndex by remember { mutableStateOf(-1) }
@@ -285,7 +300,8 @@ fun ContactEditScreen(
     val fingerprint = listOf(
         givenName, middleName, familyName, nickname, phones.toString(),
         emails.toString(), photoJpeg?.contentHashCode().toString(), birthday,
-        websites.toString(), company, jobTitle, address, note,
+        websites.toString(), company, jobTitle, department, street,
+        city, country, postalCode, mapLink, note,
         starred.toString(),
         colour.toString(), ringMode.toString(), lineSubId.toString(),
         myGroupIds.toString(), systemGroupIds.toString(),
@@ -299,6 +315,31 @@ fun ContactEditScreen(
     val initialFingerprint = remember { fingerprint }
     val dirty = fingerprint != initialFingerprint
     BackHandler(enabled = dirty && !saving) { confirmingDiscard = true }
+    val phonesCountSummary = stringResource(
+        R.string.editor_summary_count,
+        com.lephono.bisto.core.EditorSections.filledCount(
+            phones.map { it.number }
+        )
+    )
+    val emailsCountSummary = stringResource(
+        R.string.editor_summary_count,
+        com.lephono.bisto.core.EditorSections.filledCount(
+            emails.map { it.address }
+        )
+    )
+    val relationsCountSummary = stringResource(
+        R.string.editor_summary_count, relations.size
+    )
+    val tagsCountSummary = stringResource(
+        R.string.editor_summary_count, selectedTagIds.size
+    )
+    val groupsCountSummary = stringResource(
+        R.string.editor_summary_count,
+        myGroupIds.size + systemGroupIds.size + stagedNewGroups.size
+    )
+    val remindersCountSummary = stringResource(
+        R.string.editor_summary_count, customReminders.size
+    )
 
     val save: () -> Unit = {
                     saving = true
@@ -318,7 +359,11 @@ fun ContactEditScreen(
                         websites = websites,
                         company = company,
                         jobTitle = jobTitle,
-                        address = address,
+                        department = department,
+                        street = street,
+                        city = city,
+                        country = country,
+                        postalCode = postalCode,
                         starred = starred,
                         systemGroupIds = systemGroupIds.toList(),
                         account = chosenAccount
@@ -407,11 +452,10 @@ fun ContactEditScreen(
                                             )
                                         }
                                 }
-                                if (fields.isNotEmpty() || hiddenContact ||
-                                    ringtoneUri != null ||
-                                    reminders.isNotEmpty() ||
-                                    relations.isNotEmpty()
-                                ) {
+                                // Item 3: always write the meta so
+                                // the creation is recorded in the
+                                // contact's Timeline edit history.
+                                if (true) {
                                     ContactMeta.save(
                                         context, lookupKey,
                                         ContactMeta.Meta(
@@ -421,7 +465,22 @@ fun ContactEditScreen(
                                             reminders = reminders,
                                             ringtoneUri = ringtoneUri,
                                             ringtoneTitle = ringtoneTitle,
-                                            contactName = displayName
+                                            contactName = displayName,
+                                            mapLink = mapLink.trim(),
+                                            editHistory = listOf(
+                                                com.lephono.bisto.core
+                                                    .ContactTimeline
+                                                    .createdRecord(
+                                                        System
+                                                            .currentTimeMillis(),
+                                                        displayName.ifBlank {
+                                                            phones.firstOrNull {
+                                                                it.number
+                                                                    .isNotBlank()
+                                                            }?.number ?: ""
+                                                        }
+                                                    )
+                                            )
                                         )
                                     )
                                     reminders.forEach { reminder ->
@@ -459,11 +518,13 @@ fun ContactEditScreen(
                     }
     }
 
+    // Item 5: header (with Save) stays fixed above the scrolling
+    // sections, so Save is always accessible however many sections
+    // are open.
     Column(
         Modifier
             .fillMaxSize()
             .imePadding()
-            .verticalScroll(rememberScrollState())
     ) {
         Row(
             modifier = Modifier
@@ -493,6 +554,11 @@ fun ContactEditScreen(
                 Text(stringResource(R.string.save))
             }
         }
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
 
         // Photo, exactly like the detail header (tap to pick).
         Column(
@@ -524,14 +590,51 @@ fun ContactEditScreen(
             }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.PERSONAL,
+            summary = EditorSections.summary(listOf(displayName, nickname, birthday)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.PERSONAL),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.PERSONAL
+                )
+            }
+        ) {
             Field(givenName, { givenName = it }, stringResource(R.string.first_name))
             Field(middleName, { middleName = it }, stringResource(R.string.middle_name))
             Field(familyName, { familyName = it }, stringResource(R.string.last_name))
             Field(nickname, { nickname = it }, stringResource(R.string.nickname))
+            Spacer(Modifier.size(12.dp))
+            BirthdayField(
+                birthday = birthday,
+                onBirthdayChange = { birthday = it },
+                reminder = birthdayReminder,
+                onReminderChange = { birthdayReminder = it }
+            )
+            Spacer(Modifier.size(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.favourite),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = starred, onCheckedChange = { starred = it })
+            }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.PHONES,
+            summary = EditorSections.summary(listOf(EditorSections.firstFilled(phones.map { it.number }), phonesCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.PHONES),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.PHONES
+                )
+            }
+        ) {
             Text(
                 stringResource(R.string.numbers),
                 style = MaterialTheme.typography.labelLarge,
@@ -659,7 +762,16 @@ fun ContactEditScreen(
             }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.EMAIL,
+            summary = EditorSections.summary(listOf(EditorSections.firstFilled(emails.map { it.address }), emailsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.EMAIL),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.EMAIL
+                )
+            }
+        ) {
             Text(
                 stringResource(R.string.email_label),
                 style = MaterialTheme.typography.labelLarge,
@@ -787,95 +899,153 @@ fun ContactEditScreen(
             }
         }
 
-        SectionCard {
-            BirthdayField(
-                birthday = birthday,
-                onBirthdayChange = { birthday = it },
-                reminder = birthdayReminder,
-                onReminderChange = { birthdayReminder = it }
-            )
-            // Links: as many rows as edit allows, Add appends a blank row.
+        EditorSection(
+            section = EditorSections.Section.WORK,
+            summary = EditorSections.summary(listOf(jobTitle, company, department)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.WORK),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.WORK
+                )
+            }
+        ) {
+            Field(jobTitle, { jobTitle = it }, stringResource(R.string.job_title))
+            Field(company, { company = it }, stringResource(R.string.company))
+            Field(department, { department = it }, stringResource(R.string.department))
+        }
+
+        EditorSection(
+            section = EditorSections.Section.ADDRESS,
+            summary = EditorSections.summary(listOf(street, city, country)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.ADDRESS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.ADDRESS
+                )
+            }
+        ) {
+            Field(street, { street = it }, stringResource(R.string.street))
+            Field(city, { city = it }, stringResource(R.string.city))
+            Field(country, { country = it }, stringResource(R.string.country))
+            Field(postalCode, { postalCode = it }, stringResource(R.string.postal_code))
+            Field(mapLink, { mapLink = it }, stringResource(R.string.map_link))
+        }
+
+        EditorSection(
+            section = EditorSections.Section.RELATIONSHIPS,
+            summary = EditorSections.summary(listOf(relations.firstOrNull()?.nameSnapshot ?: "", relationsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.RELATIONSHIPS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.RELATIONSHIPS
+                )
+            }
+        ) {
             Text(
-                stringResource(R.string.links),
+                stringResource(R.string.c18_relations),
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val linkFocus = remember(websites.size) {
-                List(websites.size) { FocusRequester() }
+            if (relations.isEmpty()) {
+                Text(
+                    stringResource(R.string.c18_no_relations),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
             }
-            LaunchedEffect(focusLinkIndex, websites.size) {
-                if (focusLinkIndex in linkFocus.indices) {
-                    try {
-                        linkFocus[focusLinkIndex].requestFocus()
-                    } catch (t: Throwable) {
-                    }
-                    focusLinkIndex = -1
+            relations.forEach { relation ->
+                val target = allContacts.firstOrNull {
+                    it.lookupKey == relation.lookupKey
                 }
-            }
-            websites.forEachIndexed { index, site ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = site,
-                        onValueChange = { v ->
-                            websites = websites.toMutableList()
-                                .also { it[index] = v }
-                        },
-                        label = { Text(stringResource(R.string.links)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri
-                        ),
-                        modifier = Modifier.weight(1f)
-                            .padding(vertical = 4.dp)
-                            .focusRequester(linkFocus[index])
-                    )
-                    if (websites.size > 1) {
-                        IconButton(onClick = {
-                            websites = websites.toMutableList()
-                                .also { it.removeAt(index) }
-                        }) {
-                            Icon(
-                                lephonoActionIcon("close"),
-                                contentDescription =
-                                    stringResource(R.string.delete)
-                            )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            target?.name ?: relation.nameSnapshot,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            relationKindLabel(relation.kind, relation.label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = {
+                        relations = relations.filter {
+                            it.lookupKey != relation.lookupKey
                         }
+                    }) {
+                        Icon(
+                            lephonoActionIcon("delete"),
+                            contentDescription = stringResource(R.string.remove)
+                        )
                     }
                 }
             }
-            TextButton(onClick = {
-                websites = websites + ""
-                focusLinkIndex = websites.lastIndex
-            }) {
+            TextButton(onClick = { addingRelation = true }) {
                 Icon(lephonoActionIcon("add"), contentDescription = null)
                 Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.add_link))
-            }
-            Field(company, { company = it }, stringResource(R.string.company))
-            Field(jobTitle, { jobTitle = it }, stringResource(R.string.job_title))
-            Field(address, { address = it }, stringResource(R.string.address_label))
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                label = { Text(stringResource(R.string.notes)) },
-                minLines = 2
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.favourite),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(checked = starred, onCheckedChange = { starred = it })
+                Text(stringResource(R.string.c18_add_relation))
             }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.TAGS_GROUPS,
+            summary = EditorSections.summary(listOf(tagsCountSummary, groupsCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.TAGS_GROUPS),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.TAGS_GROUPS
+                )
+            }
+        ) {
+            TagSelector(
+                tags = allTags,
+                selectedIds = selectedTagIds,
+                onToggle = { id ->
+                    selectedTagIds = if (id in selectedTagIds) {
+                        selectedTagIds - id
+                    } else {
+                        selectedTagIds + id
+                    }
+                    if (id !in selectedTagIds) {
+                        fieldAttachments =
+                            fieldAttachments.filter { it.tagId != id }
+                    }
+                },
+                onAddNewTag = { name, category, global ->
+                    val existing = allTags.firstOrNull {
+                        !it.local == global &&
+                            com.lephono.bisto.core.TagDefs.sameDefinition(
+                                it.category, it.name, category, name
+                            )
+                    }
+                    if (existing != null) {
+                        selectedTagIds = selectedTagIds + existing.id
+                    } else {
+                        val stagedId = com.lephono.bisto.core.TagDefs
+                            .encodeStaged(name, category, global)
+                        val staged = ContactTags.Tag(
+                            stagedId, name,
+                            ContactTags.PALETTE[Math.floorMod(
+                                com.lephono.bisto.core.TagDefs
+                                    .key(category, name).hashCode(),
+                                ContactTags.PALETTE.size
+                            )],
+                            com.lephono.bisto.core.TagDefs
+                                .normalizeCategory(category),
+                            local = !global
+                        )
+                        allTags = allTags + staged
+                        selectedTagIds = selectedTagIds + staged.id
+                    }
+                },
+                contactLevelOnly = true
+            )
+            Spacer(Modifier.size(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -935,7 +1105,83 @@ fun ContactEditScreen(
                 }
         }
 
-        SectionCard {
+        EditorSection(
+            section = EditorSections.Section.OTHER,
+            summary = EditorSections.summary(listOf(note.lineSequence().firstOrNull() ?: "", remindersCountSummary)),
+            expanded = EditorSections.isExpanded(expandedSections, EditorSections.Section.OTHER),
+            onToggle = {
+                expandedSections = EditorSections.toggled(
+                    expandedSections, EditorSections.Section.OTHER
+                )
+            }
+        ) {
+            // Links: as many rows as edit allows, Add appends a blank row.
+            Text(
+                stringResource(R.string.links),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            val linkFocus = remember(websites.size) {
+                List(websites.size) { FocusRequester() }
+            }
+            LaunchedEffect(focusLinkIndex, websites.size) {
+                if (focusLinkIndex in linkFocus.indices) {
+                    try {
+                        linkFocus[focusLinkIndex].requestFocus()
+                    } catch (t: Throwable) {
+                    }
+                    focusLinkIndex = -1
+                }
+            }
+            websites.forEachIndexed { index, site ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = site,
+                        onValueChange = { v ->
+                            websites = websites.toMutableList()
+                                .also { it[index] = v }
+                        },
+                        label = { Text(stringResource(R.string.links)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        ),
+                        modifier = Modifier.weight(1f)
+                            .padding(vertical = 4.dp)
+                            .focusRequester(linkFocus[index])
+                    )
+                    if (websites.size > 1) {
+                        IconButton(onClick = {
+                            websites = websites.toMutableList()
+                                .also { it.removeAt(index) }
+                        }) {
+                            Icon(
+                                lephonoActionIcon("close"),
+                                contentDescription =
+                                    stringResource(R.string.delete)
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = {
+                websites = websites + ""
+                focusLinkIndex = websites.lastIndex
+            }) {
+                Icon(lephonoActionIcon("add"), contentDescription = null)
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.add_link))
+            }
+            Spacer(Modifier.size(12.dp))
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                label = { Text(stringResource(R.string.notes)) },
+                minLines = 2
+            )
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.colour),
                 style = MaterialTheme.typography.labelLarge,
@@ -1013,10 +1259,7 @@ fun ContactEditScreen(
                     }
                 }
             }
-        }
-
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.c18_custom_fields),
                 style = MaterialTheme.typography.labelLarge,
@@ -1136,61 +1379,7 @@ fun ContactEditScreen(
                     }) { Text(stringResource(R.string.c18_clear_ringtone)) }
                 }
             }
-        }
-
-        SectionCard {
-            Text(
-                stringResource(R.string.c18_relations),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (relations.isEmpty()) {
-                Text(
-                    stringResource(R.string.c18_no_relations),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
-            }
-            relations.forEach { relation ->
-                val target = allContacts.firstOrNull {
-                    it.lookupKey == relation.lookupKey
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            target?.name ?: relation.nameSnapshot,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        Text(
-                            relationKindLabel(relation.kind, relation.label),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = {
-                        relations = relations.filter {
-                            it.lookupKey != relation.lookupKey
-                        }
-                    }) {
-                        Icon(
-                            lephonoActionIcon("delete"),
-                            contentDescription = stringResource(R.string.remove)
-                        )
-                    }
-                }
-            }
-            TextButton(onClick = { addingRelation = true }) {
-                Icon(lephonoActionIcon("add"), contentDescription = null)
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.c18_add_relation))
-            }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.c18_reminders),
                 style = MaterialTheme.typography.labelLarge,
@@ -1258,9 +1447,7 @@ fun ContactEditScreen(
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_reminder))
             }
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.call_background),
                 style = MaterialTheme.typography.labelLarge,
@@ -1310,55 +1497,7 @@ fun ContactEditScreen(
                     }
                 }
             }
-        }
-
-        SectionCard {
-            TagSelector(
-                tags = allTags,
-                selectedIds = selectedTagIds,
-                onToggle = { id ->
-                    selectedTagIds = if (id in selectedTagIds) {
-                        selectedTagIds - id
-                    } else {
-                        selectedTagIds + id
-                    }
-                    if (id !in selectedTagIds) {
-                        fieldAttachments =
-                            fieldAttachments.filter { it.tagId != id }
-                    }
-                },
-                onAddNewTag = { name, category, global ->
-                    val existing = allTags.firstOrNull {
-                        !it.local == global &&
-                            com.lephono.bisto.core.TagDefs.sameDefinition(
-                                it.category, it.name, category, name
-                            )
-                    }
-                    if (existing != null) {
-                        selectedTagIds = selectedTagIds + existing.id
-                    } else {
-                        val stagedId = com.lephono.bisto.core.TagDefs
-                            .encodeStaged(name, category, global)
-                        val staged = ContactTags.Tag(
-                            stagedId, name,
-                            ContactTags.PALETTE[Math.floorMod(
-                                com.lephono.bisto.core.TagDefs
-                                    .key(category, name).hashCode(),
-                                ContactTags.PALETTE.size
-                            )],
-                            com.lephono.bisto.core.TagDefs
-                                .normalizeCategory(category),
-                            local = !global
-                        )
-                        allTags = allTags + staged
-                        selectedTagIds = selectedTagIds + staged.id
-                    }
-                },
-                contactLevelOnly = true
-            )
-        }
-
-        SectionCard {
+            Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.save_to),
                 style = MaterialTheme.typography.labelLarge,
@@ -1428,6 +1567,7 @@ fun ContactEditScreen(
             )
         }
         Spacer(Modifier.size(24.dp))
+            }
     }
 
     if (addingRelation) {

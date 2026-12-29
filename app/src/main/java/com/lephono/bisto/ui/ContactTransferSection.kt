@@ -59,9 +59,8 @@ import kotlinx.coroutines.withContext
  * picked file is still content-validated, so a mislabelled file is
  * refused with a clear message instead of being parsed on trust.
  *
- * Item 5: Drive is not an import/export destination here — no
- * Drive buttons and no embedded Drive card. Signed-in Google Drive
- * backup/restore lives in Backup Manager only.
+ * Import/export is local files only (item 1.3 removed Google Drive
+ * backup completely; there is no Drive route anywhere in the app).
  *
  * Coordinator wiring (Settings): render this inside
  * ImportExportManager, e.g. `ContactTransferSection(model)`, and

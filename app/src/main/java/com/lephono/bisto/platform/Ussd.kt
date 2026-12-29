@@ -21,6 +21,8 @@ import com.lephono.bisto.core.UssdProblem
 import com.lephono.bisto.core.UssdRoute
 import com.lephono.bisto.core.UssdRouting
 import com.lephono.bisto.core.UssdHistoryEntry
+import com.lephono.bisto.core.UssdSimSelection
+import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.UssdHistoryStore
 
 /**
@@ -29,8 +31,16 @@ import com.lephono.bisto.data.UssdHistoryStore
  * instead of a system dialog.
  *
  * The request goes out on the line the owner picked on the dialpad
- * ([send]'s `subId`, via `createForSubscriptionId`); Auto (null) uses the
- * default voice subscription, falling back to the plain TelephonyManager.
+ * ([send]'s `subId`, via `createForSubscriptionId`). Auto (null) is
+ * resolved by core/UssdSimSelection (app default > system default
+ * voice subscription > only line); several lines with no reliable
+ * automatic choice returns [Result.NeedsSimChoice] so the UI asks —
+ * a code is never sent on a guessed SIM and never, on any path,
+ * reinterpreted as a normal voice call (1.9.26 item 1.5). Plain USSD
+ * failures are reported, not auto-handed to Telecom placeCall;
+ * supplementary-service MMI goes to Telecom MMI handling directly,
+ * and the explicit system-dialer button only prefills plain USSD in
+ * another dialer (ACTION_DIAL) for the owner to send there.
  *
  * Limits, honestly: `sendUssdRequest` is single-shot — there is no public
  * API to keep a USSD session open and answer a menu inside it. [sendReply]
@@ -51,7 +61,6 @@ object Ussd {
     // pending fails immediately with -1, which looks like a carrier
     // rejection. Guard in-flight (main thread only, like the callbacks).
     private var inFlight = false
-    private const val FALLBACK_DELAY_MS = 1_200L
 
     sealed class Result {
         /** The carrier answered. [text] may be blank on some networks. */
@@ -82,6 +91,13 @@ object Ussd {
         /** Handed to the system dialer (service codes, which the public
          *  sendUssdRequest API cannot run). Nothing more will arrive. */
         object HandedOff : Result()
+
+        /**
+         * Auto SIM, several active lines, no reliable automatic
+         * choice: the UI must show the SIM picker and re-send with the
+         * picked subscription. Nothing was sent or dialled.
+         */
+        object NeedsSimChoice : Result()
     }
 
     fun hasCallPermission(context: Context): Boolean =
@@ -116,6 +132,42 @@ object Ussd {
         Result.InvalidReply -> UssdDiagnosisMapper.of(UssdProblem.INVALID_REPLY)
         is Result.Unavailable -> UssdDiagnosisMapper.of(result.problem)
         Result.HandedOff -> null
+        Result.NeedsSimChoice ->
+            UssdDiagnosisMapper.of(UssdProblem.SIM_CHOICE_REQUIRED)
+    }
+
+    /**
+     * Resolve Auto to a determined subscription (see
+     * core/UssdSimSelection). Manual picks pass through untouched.
+     */
+    // activeSubscriptionInfoList is permission-gated on some builds;
+    // a refusal is caught and treated as "line list unreadable".
+    @SuppressLint("MissingPermission")
+    fun resolveSim(context: Context, subId: Int?): UssdSimSelection.Decision {
+        val available = try {
+            val sm = context.getSystemService(SubscriptionManager::class.java)
+            val list = sm?.activeSubscriptionInfoList
+            list?.map { it.subscriptionId }.orEmpty()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+        val appDefault = try {
+            Prefs(context).load().defaultSimSubId
+        } catch (t: Throwable) {
+            -1
+        }
+        val systemDefault = try {
+            SubscriptionManager.getDefaultVoiceSubscriptionId()
+                .takeIf { SubscriptionManager.isValidSubscriptionId(it) } ?: -1
+        } catch (t: Throwable) {
+            -1
+        }
+        return UssdSimSelection.resolve(
+            explicitSubId = subId,
+            appDefaultSubId = appDefault,
+            systemDefaultSubId = systemDefault,
+            available = available
+        )
     }
 
     /**
@@ -129,12 +181,21 @@ object Ussd {
             onResult(Result.InvalidCode)
             return
         }
+        // Auto must become a determined subscription before anything
+        // is sent or handed off; with several lines and no reliable
+        // choice the owner picks (Result.NeedsSimChoice), for MMI too.
+        val sim = resolveSim(context, subId)
+        if (sim.ask) {
+            record(context, normalized, subId, "sim choice required")
+            onResult(Result.NeedsSimChoice)
+            return
+        }
         if (UssdRouting.routeFor(normalized) != UssdRoute.SEND_REQUEST) {
             // Supplementary-service MMI / call-forwarding / hidden service
             // codes: sendUssdRequest rejects these (-1, or -3 on Android
             // 17 QPR2). Telecom MMI handling is how the stock dialer runs
             // them, so go straight there instead of failing first.
-            val opened = openInSystemDialer(context, normalized, subId)
+            val opened = openInSystemDialer(context, normalized, sim.subId)
             onResult(
                 if (opened) {
                     Result.HandedOff
@@ -146,7 +207,7 @@ object Ussd {
             )
             return
         }
-        request(context, normalized, subId, onResult)
+        request(context, normalized, sim.subId, onResult)
     }
 
     /**
@@ -167,7 +228,15 @@ object Ussd {
             onResult(Result.InvalidReply)
             return
         }
-        request(context, text, subId, onResult, fallbackCode = originalCode)
+        val sim = resolveSim(context, subId)
+        if (sim.ask) {
+            record(context, text, subId, "sim choice required")
+            onResult(Result.NeedsSimChoice)
+            return
+        }
+        // A failed reply is reported, never auto-re-run as a call;
+        // originalCode stays in the signature for UI/history symmetry.
+        request(context, text, sim.subId, onResult)
     }
 
     /**
@@ -181,12 +250,21 @@ object Ussd {
     }
 
     /**
-     * Hand [code] to the system dialer as `ACTION_CALL tel:*100%23` — the
-     * `#` must be percent-encoded or the URI parser treats it as a fragment
-     * and dials `*100`. Without CALL_PHONE this degrades to ACTION_DIAL,
-     * which pre-fills the code for the owner to send. The picked line is
-     * passed as a phone-account extra where it can be mapped; dialers that
-     * ignore it use their own default. Returns false when nothing opened.
+     * Hand [code] to the system dialer — by route, never as a voice
+     * call (1.9.26 item 1.5):
+     *  - Plain carrier USSD and hidden service codes: ACTION_DIAL
+     *    prefill in ANOTHER dialer only. The owner presses send there
+     *    and that dialer's privileged session runs the code. There is
+     *    deliberately no Telecom placeCall / ACTION_CALL here: that is
+     *    how a USSD code surfaced as a normal call in Lephono's own
+     *    in-call screen. No other dialer -> false (honest failure).
+     *  - Supplementary-service MMI: Telecom's own MMI handling via
+     *    placeCall, which is the correct stock-dialer path for these
+     *    codes, pinned to the picked line's phone account. A picked
+     *    line that cannot be mapped to an account is NOT run on a
+     *    guessed line; it degrades to the ACTION_DIAL prefill.
+     * The `#` is percent-encoded or the URI parser treats it as a
+     * fragment and dials `*100`. Returns false when nothing opened.
      */
     // Guarded by hasCallPermission() + try/catch below.
     @SuppressLint("MissingPermission")
@@ -199,8 +277,6 @@ object Ussd {
         // Incomplete codes are refused outright: handing "*100" to Telecom
         // would voice-dial 100, the exact bug the code path exists to avoid.
         val normalized = Phones.ussdCode(code) ?: return false
-        // '#' must be percent-encoded or the URI parser treats it as a
-        // fragment and dials "*100" instead of running *100#.
         val uri = Uri.parse("tel:" + Uri.encode(normalized))
         val handle = subId?.takeIf { it >= 0 }?.let {
             try {
@@ -209,13 +285,12 @@ object Ussd {
                 null
             }
         }
+        val route = UssdRouting.routeFor(normalized)
         var opened = false
-        if (!confirmOnly && hasCallPermission(context)) {
-            // Telecom first: it runs the MMI/USSD code itself on the picked
-            // phone account. A plain ACTION_CALL intent was the old fallback
-            // and it resolves to Lephono itself (it declares ACTION_CALL and
-            // is usually the default dialer), so the code just re-opened the
-            // dialpad prefilled and never ran — "USSD doesn't work".
+        if (route == UssdRoute.TELECOM_MMI && !confirmOnly &&
+            hasCallPermission(context) &&
+            (subId == null || subId < 0 || handle != null)
+        ) {
             try {
                 val telecom = context.getSystemService(TelecomManager::class.java)
                 if (telecom != null) {
@@ -229,14 +304,10 @@ object Ussd {
                     opened = true
                 }
             } catch (t: Throwable) {
-                // fall through to the intents below
-            }
-            if (!opened) {
-                opened = startDialIntent(context, Intent.ACTION_CALL, uri, handle)
+                // fall through to the prefill below
             }
         }
         if (!opened) {
-            // No CALL_PHONE (or Telecom refused): prefill in another dialer.
             opened = startDialIntent(context, Intent.ACTION_DIAL, uri, handle)
         }
         record(
@@ -247,9 +318,10 @@ object Ussd {
     }
 
     /**
-     * Start a CALL/DIAL intent pinned to a dialer that is NOT Lephono, so the
-     * fallback cannot loop back into our own dialpad. Unpinned only when no
-     * other dialer exists (then ACTION_DIAL at least prefills the code).
+     * Start an ACTION_DIAL prefill pinned to a dialer that is NOT
+     * Lephono, so the handoff cannot loop back into our own dialpad
+     * (where pressing call would just re-run the same failing path).
+     * No other dialer -> false, an honest failure the UI can name.
      */
     private fun startDialIntent(
         context: Context,
@@ -270,8 +342,7 @@ object Ussd {
             null
         }
         val attempts = listOfNotNull(
-            other?.let { Intent(base).setPackage(it) },
-            if (other == null) base else null
+            other?.let { Intent(base).setPackage(it) }
         )
         for (intent in attempts) {
             try {
@@ -307,14 +378,14 @@ object Ussd {
         Result.InvalidReply -> "invalid reply"
         is Result.Unavailable -> "unavailable (${result.problem})"
         Result.HandedOff -> "opened in system dialer"
+        Result.NeedsSimChoice -> "sim choice required"
     }
 
     private fun request(
         context: Context,
         code: String,
         subId: Int?,
-        onResult: (Result) -> Unit,
-        fallbackCode: String? = code
+        onResult: (Result) -> Unit
     ) {
         if (inFlight) {
             val result = Result.Unavailable(UssdProblem.SESSION_BUSY)
@@ -367,27 +438,12 @@ object Ussd {
             inFlight = false
             handler.removeCallbacksAndMessages(null)
             record(context, code, subId, describe(result))
-            // Automatic layered fallback (once): -1/-2 -> Telecom MMI
-            // session after a short delay so the failed session clears;
-            // -3 -> ACTION_DIAL confirmation per Android 17 guidance.
-            // Timeout never auto-falls-back (request may still land).
-            val fallback = (result as? Result.Failed)?.let {
-                UssdRouting.autoFallback(it.failureCode)
-            }
-            val target = fallbackCode?.let { Phones.ussdCode(it) }
-            if (fallback != null && target != null) {
-                handler.postDelayed({
-                    val opened = openInSystemDialer(
-                        context, target, subId,
-                        confirmOnly = fallback == UssdRoute.SYSTEM_DIALER
-                    )
-                    onResult(
-                        if (opened) Result.HandedOff else result
-                    )
-                }, FALLBACK_DELAY_MS)
-            } else {
-                onResult(result)
-            }
+            // No automatic fallback (1.9.26 item 1.5): a failed plain
+            // USSD is reported with its diagnosis. The old -1/-2 ->
+            // Telecom placeCall hand-off could surface the code as a
+            // normal voice call; the system-dialer prefill stays an
+            // explicit owner tap in the failure dialog.
+            onResult(result)
         }
         handler.postDelayed({ deliver(Result.TimedOut) }, TIMEOUT_MS)
         try {

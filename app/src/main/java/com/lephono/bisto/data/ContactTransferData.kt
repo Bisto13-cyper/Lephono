@@ -248,6 +248,9 @@ object ContactTransferData {
             )
             Backup.exportSelectedContacts(
                 contacts = selected.map { contact ->
+                    // Items 2.1/6 ride the selected-contacts backup too.
+                    val extra = ContactExtras.load(context, contact.id)
+                    val meta = ContactMeta.load(context, contact.lookupKey)
                     Backup.BackupContact(
                         name = contact.name,
                         numbers = contact.numbers.map { it.number }
@@ -255,7 +258,17 @@ object ContactTransferData {
                         starred = contact.starred,
                         lookupKey = contact.lookupKey,
                         emails = contact.emails.map { it.address }
-                            .filter { it.isNotBlank() }
+                            .filter { it.isNotBlank() },
+                        jobTitle = extra.jobTitle,
+                        company = extra.company,
+                        department = extra.department,
+                        street = extra.street,
+                        city = extra.city,
+                        country = extra.country,
+                        postalCode = extra.postalCode,
+                        address = extra.address,
+                        mapLink = meta.mapLink,
+                        pinned = meta.pinned
                     )
                 },
                 groups = groups,

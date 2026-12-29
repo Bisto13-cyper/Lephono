@@ -49,6 +49,14 @@ enum class UssdProblem {
     /** Carrier answered, but with an empty message. */
     EMPTY_RESPONSE,
 
+    /**
+     * Auto SIM with several active lines and no reliable automatic
+     * choice (no manual pick, no app default, no system default voice
+     * subscription): the owner must pick a SIM first (1.9.26 item
+     * 1.5). Nothing was sent, and nothing was voice-dialled.
+     */
+    SIM_CHOICE_REQUIRED,
+
     /** Anything else; [UssdDiagnosis.failureCode] carries the raw code. */
     UNKNOWN
 }
@@ -81,7 +89,10 @@ data class UssdDiagnosis(
         get() = problem !in setOf(
             UssdProblem.INVALID_INPUT,
             UssdProblem.INVALID_REPLY,
-            UssdProblem.NO_TELEPHONY
+            UssdProblem.NO_TELEPHONY,
+            // Picking a SIM is the fix; the system dialer would face
+            // the same unanswered choice.
+            UssdProblem.SIM_CHOICE_REQUIRED
         )
 }
 
@@ -167,16 +178,79 @@ object UssdRouting {
     }
 
     /**
-     * After sendUssdRequest fails, may Lephono automatically hand the code
-     * to Telecom/system dialer (once)? -1/-2: yes, Telecom MMI session.
-     * -3: yes, but via ACTION_DIAL confirmation (Android 17 guidance).
-     * Timeout: no — the request may still land and re-running could
-     * execute a paid code twice; the manual button stays.
+     * After sendUssdRequest fails, may Lephono AUTOMATICALLY hand the
+     * code to Telecom/system dialer? 1.9.26 item 1.5: never. The old
+     * -1/-2 -> Telecom placeCall fallback is how a plain USSD code
+     * could surface as a normal voice call (Lephono is usually the
+     * default dialer, so Telecom handed the "call" straight back to
+     * its in-call screen when the stack did not MMI-intercept it).
+     * A failed plain USSD is reported with its diagnosis; handing it
+     * to the system dialer stays an explicit owner tap, and even then
+     * only as an ACTION_DIAL prefill for plain USSD (see
+     * platform/Ussd.openInSystemDialer). Supplementary-service MMI
+     * never reaches sendUssdRequest at all: [routeFor] sends it to
+     * Telecom MMI handling directly, which is where it belongs.
      */
-    fun autoFallback(failureCode: Int): UssdRoute? = when (failureCode) {
-        UssdDiagnosisMapper.CODE_RETURN_FAILURE,
-        UssdDiagnosisMapper.CODE_SERVICE_UNAVAIL -> UssdRoute.TELECOM_MMI
-        UssdDiagnosisMapper.CODE_NOT_ALLOWED -> UssdRoute.SYSTEM_DIALER
-        else -> null
+    fun autoFallback(
+        @Suppress("UNUSED_PARAMETER") failureCode: Int
+    ): UssdRoute? = null
+}
+
+/**
+ * 1.9.26 item 1.5: which subscription a USSD/MMI code runs on.
+ *
+ * Root cause this replaces: Auto (null) fell through to the default
+ * voice subscription when one existed and otherwise to the UNBOUND
+ * TelephonyManager — on a dual-SIM phone set to "ask every time"
+ * there is no default voice subscription, so the request went out on
+ * whatever line the platform picked (or failed), and the failure then
+ * auto-fell-back to Telecom placeCall, i.e. a voice-call surface.
+ *
+ * Priority: explicit manual pick (preserved even if the active list
+ * cannot confirm it — the platform then fails honestly as
+ * SIM_INACTIVE instead of silently switching carrier) > app-wide
+ * default SIM > system default voice subscription > the only active
+ * line. Several active lines with none of those is [Decision.ask]:
+ * the UI shows the SIM picker; nothing is sent and nothing is dialled.
+ * With no readable active list (permission) and no manual pick, the
+ * system default is used when known, else the unbound manager as
+ * before — Android itself then has a single/no line to choose.
+ */
+object UssdSimSelection {
+
+    enum class Source { EXPLICIT, APP_DEFAULT, SYSTEM_DEFAULT, SINGLE, UNKNOWN, ASK }
+
+    data class Decision(val subId: Int?, val source: Source) {
+        val ask: Boolean get() = source == Source.ASK
+    }
+
+    fun resolve(
+        explicitSubId: Int?,
+        appDefaultSubId: Int,
+        systemDefaultSubId: Int,
+        available: List<Int>
+    ): Decision {
+        val lines = available.distinct().filter { it >= 0 }
+        if (explicitSubId != null && explicitSubId >= 0) {
+            return Decision(explicitSubId, Source.EXPLICIT)
+        }
+        if (appDefaultSubId in lines) {
+            return Decision(appDefaultSubId, Source.APP_DEFAULT)
+        }
+        if (systemDefaultSubId in lines) {
+            return Decision(systemDefaultSubId, Source.SYSTEM_DEFAULT)
+        }
+        return when {
+            lines.size == 1 -> Decision(lines[0], Source.SINGLE)
+            lines.size > 1 -> Decision(null, Source.ASK)
+            // No readable line list: trust a known system default,
+            // else let the unbound TelephonyManager decide (single
+            // SIM / no telephony is diagnosed elsewhere).
+            systemDefaultSubId >= 0 ->
+                Decision(systemDefaultSubId, Source.SYSTEM_DEFAULT)
+            appDefaultSubId >= 0 ->
+                Decision(appDefaultSubId, Source.APP_DEFAULT)
+            else -> Decision(null, Source.UNKNOWN)
+        }
     }
 }

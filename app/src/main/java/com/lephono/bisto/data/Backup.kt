@@ -119,18 +119,27 @@ import java.util.Locale
  * Keystore and cannot leave the device), the app-lock PIN hash,
  * contact photos and every other image file (call-screen
  * backgrounds, group/message-group pictures, photo overrides),
- * call recordings, the scheduled-backup folder URI, the Drive
- * account and auto-backup choice, and transient state (pending
- * outgoing-message status, pending call artifacts, last post-call
- * card, crash log, backup last-run results, local backup copies).
- * Those are unrecoverable after a wipe even with a backup.
+ * call recordings, the scheduled-backup folder URI, and transient
+ * state (pending outgoing-message status, pending call artifacts,
+ * last post-call card, crash log, backup last-run results, local
+ * backup copies). Those are unrecoverable after a wipe even with a
+ * backup.
  *
- * Google Drive: signed-in Drive backup/restore lives in
- * [DriveBackup] (Drive REST v3, drive.file scope, system account
- * sign-in) and stays in Backup Manager only. Item 5 removed Drive
- * as a contact/file import-export destination: no Drive buttons,
- * notes or embedded Drive card remain in Import/Export; manual
- * import/export is the system file picker with no Drive labelling.
+ * 1.9.26 item 1.3: Google Drive backup/restore was removed completely
+ * (UI, transport, stored account, INTERNET permission). Backup is
+ * local only: full + eight sections + scheduled backup to a picked
+ * folder. Old backup files — including ones once downloaded from
+ * Drive — still restore through the same file picker; the format did
+ * not change.
+ *
+ * 1.9.26 items 2.1/6 (no version bump, optional keys only): each
+ * backup contact also carries its Job (jobTitle/company/department),
+ * Address (street/city/country/postalCode, legacy formatted
+ * "address", mapLink) and pinned flag, and appData contactMeta
+ * carries pinned + mapLink, so the Contacts section and the full
+ * backup both restore them; the Memory wipe clears the local parts
+ * (pin, map link) with the rest of ContactMeta. Older files without
+ * these keys restore exactly as before.
  */
 object Backup {
 
@@ -148,7 +157,7 @@ object Backup {
             "call-back reminders. " +
             "Does not contain: contact photos or any other image files " +
             "(call backgrounds, group pictures, photo overrides), call recordings, " +
-            "the codes vault, the app-lock PIN, the backup folder, or the Drive account."
+            "the codes vault, the app-lock PIN, or the backup folder."
 
     const val SECTION_CONTACTS = "contacts"
     const val SECTION_MESSAGES = "messages"
@@ -240,8 +249,40 @@ object Backup {
         val starred: Boolean = false,
         /** Lookup key on the exporting device (1.9.23, optional). */
         val lookupKey: String = "",
-        val emails: List<String> = emptyList()
-    )
+        val emails: List<String> = emptyList(),
+        // 1.9.26 items 2.1/6, all optional; absent in older files.
+        val jobTitle: String = "",
+        val company: String = "",
+        val department: String = "",
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = "",
+        /** Legacy formatted address (only when no structured parts). */
+        val address: String = "",
+        val mapLink: String = "",
+        val pinned: Boolean = false
+    ) {
+        val job: com.lephono.bisto.core.ContactProfile.JobInfo
+            get() = com.lephono.bisto.core.ContactProfile.JobInfo(
+                jobTitle, company, department
+            )
+
+        val addressInfo: com.lephono.bisto.core.ContactProfile.AddressInfo
+            get() = com.lephono.bisto.core.ContactProfile.AddressInfo(
+                street, city, country, postalCode, mapLink, address
+            )
+    }
+
+    /** Item 2.1/6 fields of [c] as JSON keys (blank parts omitted). */
+    private fun putProfileFields(o: JSONObject, c: BackupContact) {
+        com.lephono.bisto.core.ContactProfile.jobToFields(c.job)
+            .forEach { (k, v) -> o.put(k, v) }
+        com.lephono.bisto.core.ContactProfile
+            .addressToFields(c.addressInfo)
+            .forEach { (k, v) -> o.put(k, v) }
+        if (c.pinned) o.put("pinned", true)
+    }
 
     data class BackupMessage(
         val address: String,
@@ -515,10 +556,9 @@ object Backup {
     }
 
     /**
-     * Validate a candidate backup before offering restore (Batch D
-     * item 6: only importable backups are listed/applied). Integrity of
-     * the bytes themselves (SHA-256) is checked by the Drive layer;
-     * this checks format, version and that something restorable exists.
+     * Validate a candidate backup before offering restore: only
+     * importable backups are applied. This checks format, version and
+     * that something restorable exists.
      */
     fun inspect(text: String): Inspection {
         val root = try {
@@ -645,6 +685,7 @@ object Backup {
                         if (c.emails.isNotEmpty()) {
                             put("emails", JSONArray(c.emails))
                         }
+                        putProfileFields(this, c)
                     }
                 )
             }
@@ -781,7 +822,9 @@ object Backup {
             }?.filterValues { meta ->
                 meta.hidden || meta.customFields.isNotEmpty() ||
                     meta.reminders.isNotEmpty() ||
-                    meta.ringtoneUri != null || meta.localBirthday != null
+                    meta.ringtoneUri != null || meta.localBirthday != null ||
+                    meta.pinned || meta.mapLink.isNotBlank() ||
+                    meta.editHistory.isNotEmpty()
             },
             contactsSortMode = data?.contactsSortMode,
             hiddenPhotoKeys = data?.hiddenPhotoKeys
@@ -920,7 +963,11 @@ object Backup {
                     ringtoneUri = cur.ringtoneUri ?: meta.ringtoneUri,
                     ringtoneTitle = cur.ringtoneTitle ?: meta.ringtoneTitle,
                     contactName = cur.contactName.ifBlank { meta.contactName },
-                    localBirthday = cur.localBirthday ?: meta.localBirthday
+                    localBirthday = cur.localBirthday ?: meta.localBirthday,
+                    pinned = cur.pinned || meta.pinned,
+                    mapLink = cur.mapLink.ifBlank { meta.mapLink },
+                    editHistory = com.lephono.bisto.core.ContactTimeline
+                        .appendRecords(cur.editHistory, meta.editHistory)
                 )
             }
         }
@@ -1405,6 +1452,18 @@ object Backup {
                         if (meta.localBirthday != null) {
                             put("lb", meta.localBirthday)
                         }
+                        if (meta.pinned) put("pinned", true)
+                        if (meta.mapLink.isNotBlank()) {
+                            put("mapLink", meta.mapLink)
+                        }
+                        if (meta.editHistory.isNotEmpty()) {
+                            put("edits", JSONArray(meta.editHistory.map { r ->
+                                JSONObject().put("at", r.atMillis)
+                                    .put("f", r.field)
+                                    .put("o", r.oldValue)
+                                    .put("n", r.newValue)
+                            }))
+                        }
                     })
             }
             o.put("contactMeta", m)
@@ -1589,7 +1648,17 @@ object Backup {
                     ringtoneTitle = e.optString("ringTitle").ifBlank { null },
                     contactName = e.optString("name"),
                     localBirthday = if (e.has("lb")) e.optString("lb")
-                        else null
+                        else null,
+                    pinned = e.optBoolean("pinned", false),
+                    mapLink = e.optString("mapLink"),
+                    editHistory = objs("edits") { r ->
+                        com.lephono.bisto.core.ContactTimeline.EditRecord(
+                            atMillis = r.optLong("at"),
+                            field = r.optString("f"),
+                            oldValue = r.optString("o"),
+                            newValue = r.optString("n")
+                        ).takeIf { it.atMillis > 0 && it.field.isNotBlank() }
+                    }
                 )
             }
             out
@@ -1757,7 +1826,32 @@ object Backup {
             emptySet()
         }
         val contacts = try {
-            ContactsRepo(context).load().contacts.map { it.toBackupContact() }
+            val profiles = try {
+                ContactExtras.loadProfiles(context)
+            } catch (t: Throwable) {
+                emptyMap()
+            }
+            val metas = try {
+                ContactMeta.all(context)
+            } catch (t: Throwable) {
+                emptyMap()
+            }
+            ContactsRepo(context).load().contacts.map { contact ->
+                val extra = profiles[contact.id]
+                val meta = metas[contact.lookupKey]
+                contact.toBackupContact().copy(
+                    jobTitle = extra?.jobTitle.orEmpty(),
+                    company = extra?.company.orEmpty(),
+                    department = extra?.department.orEmpty(),
+                    street = extra?.street.orEmpty(),
+                    city = extra?.city.orEmpty(),
+                    country = extra?.country.orEmpty(),
+                    postalCode = extra?.postalCode.orEmpty(),
+                    address = extra?.address.orEmpty(),
+                    mapLink = meta?.mapLink.orEmpty(),
+                    pinned = meta?.pinned ?: false
+                )
+            }
         } catch (t: Throwable) {
             emptyList()
         }
@@ -1939,6 +2033,7 @@ object Backup {
                     put("starred", c.starred)
                     if (c.lookupKey.isNotBlank()) put("lookupKey", c.lookupKey)
                     if (c.emails.isNotEmpty()) put("emails", JSONArray(c.emails))
+                    putProfileFields(this, c)
                 }
             )
         }
@@ -2070,7 +2165,17 @@ object Backup {
                                 numbers = numbers,
                                 starred = o.optBoolean("starred", false),
                                 lookupKey = o.optString("lookupKey"),
-                                emails = emails
+                                emails = emails,
+                                jobTitle = o.optString("jobTitle"),
+                                company = o.optString("company"),
+                                department = o.optString("department"),
+                                street = o.optString("street"),
+                                city = o.optString("city"),
+                                country = o.optString("country"),
+                                postalCode = o.optString("postalCode"),
+                                address = o.optString("address"),
+                                mapLink = o.optString("mapLink"),
+                                pinned = o.optBoolean("pinned", false)
                             )
                         )
                     }
@@ -2596,11 +2701,42 @@ object Backup {
                         emails = contact.emails.map {
                             ContactsWriter.EmailEntry(it)
                         },
+                        company = contact.company,
+                        jobTitle = contact.jobTitle,
+                        department = contact.department,
+                        address = contact.address,
+                        street = contact.street,
+                        city = contact.city,
+                        country = contact.country,
+                        postalCode = contact.postalCode,
                         starred = contact.starred
                     )
                 )
                 if (created != null) {
                     contactsAdded++
+                    // Pin + map link are Lephono-local and keyed by
+                    // lookup key: land them on the NEW contact's key,
+                    // not the exporting device's (item 2.1/6). A
+                    // duplicate-skipped contact keeps its current
+                    // pin/link untouched, like its other fields.
+                    val newKey = created.lookupKey
+                    if (newKey != null &&
+                        (contact.pinned || contact.mapLink.isNotBlank())
+                    ) {
+                        try {
+                            ContactMeta.update(context, newKey) { meta ->
+                                meta.copy(
+                                    pinned = meta.pinned || contact.pinned,
+                                    mapLink = meta.mapLink.ifBlank {
+                                        contact.mapLink
+                                    },
+                                    contactName = meta.contactName
+                                        .ifBlank { contact.name }
+                                )
+                            }
+                        } catch (t: Throwable) {
+                        }
+                    }
                 } else {
                     contactsSkipped++
                 }
@@ -2934,7 +3070,15 @@ object Backup {
                                 current.contactName
                             },
                             localBirthday = meta.localBirthday
-                                ?: current.localBirthday
+                                ?: current.localBirthday,
+                            pinned = current.pinned || meta.pinned,
+                            mapLink = meta.mapLink.ifBlank {
+                                current.mapLink
+                            },
+                            editHistory = com.lephono.bisto.core
+                                .ContactTimeline.appendRecords(
+                                    current.editHistory, meta.editHistory
+                                )
                         )
                         if (merged != current) {
                             ContactMeta.save(context, key, merged)
@@ -3124,11 +3268,11 @@ object ScheduledBackup {
         val prefs = Prefs(context)
         val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pending = pendingIntent(context)
-        // Batch D: the alarm also serves automatic Drive backup, which
-        // needs no SAF folder — either destination keeps it armed.
+        // Local only (item 1.3): the alarm serves the picked SAF
+        // folder; with no folder/enabled switch it is cancelled.
         val safWanted = prefs.scheduledBackupEnabled() &&
             prefs.backupFolderUri() != null
-        if (!safWanted && !prefs.driveAutoEnabled()) {
+        if (!safWanted) {
             try {
                 alarms.cancel(pending)
             } catch (t: Throwable) {
@@ -3136,13 +3280,7 @@ object ScheduledBackup {
             return
         }
         val intervalMs = prefs.scheduledBackupIntervalDays() * 24L * 60L * 60L * 1000L
-        // Drive-only auto backup is due from its own last success, not
-        // from an unrelated (or absent) folder backup.
-        val lastOk = if (prefs.driveAutoEnabled() && !safWanted) {
-            prefs.lastDriveSuccessAt()
-        } else {
-            prefs.lastBackupSuccessAt()
-        }
+        val lastOk = prefs.lastBackupSuccessAt()
         val next = if (lastOk > 0) {
             maxOf(System.currentTimeMillis() + 60_000L, lastOk + intervalMs)
         } else {
@@ -3171,31 +3309,9 @@ object ScheduledBackup {
      */
     fun runNow(context: Context, notifyOnFailure: Boolean = true): String? {
         val prefs = Prefs(context)
-        // Batch D: automatic Drive backup rides the same alarm/interval.
-        // It is attempted independently of the SAF folder and recorded
-        // separately; a Drive failure never masks a folder success (or
-        // the other way round) in the recorded state, but the returned
-        // error names whichever failed so the UI/notification is honest.
-        var driveError: String? = null
-        if (prefs.driveAutoEnabled()) {
-            driveError = try {
-                DriveBackup.backupNow(context, prefs.load())
-            } catch (t: Throwable) {
-                t.message ?: t.javaClass.simpleName
-            }
-            prefs.recordDriveResult(
-                success = driveError == null, error = driveError
-            )
-            if (driveError != null && notifyOnFailure) notifyFailure(context)
-        }
         val folderUri = prefs.backupFolderUri()
         if (folderUri == null) {
-            // Drive-only automatic backup is a complete configuration.
-            return if (prefs.driveAutoEnabled()) {
-                driveError
-            } else {
-                fail(context, prefs, "no folder chosen", notifyOnFailure)
-            }
+            return fail(context, prefs, "no folder chosen", notifyOnFailure)
         }
         return try {
             val settings = prefs.load()
@@ -3212,7 +3328,7 @@ object ScheduledBackup {
                 out.write(text.toByteArray(Charsets.UTF_8))
             } ?: return fail(context, prefs, "could not open backup file", notifyOnFailure)
             prefs.recordBackupResult(success = true)
-            driveError
+            null
         } catch (t: Throwable) {
             fail(context, prefs, t.message ?: t.javaClass.simpleName, notifyOnFailure)
         }

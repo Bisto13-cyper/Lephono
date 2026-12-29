@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -925,4 +926,92 @@ fun RelationPickerDialog(
             }
         }
     )
+}
+
+/** Localised title for one collapsible editor section (item 5). */
+@Composable
+fun editorSectionTitle(
+    section: com.lephono.bisto.core.EditorSections.Section
+): String = stringResource(
+    when (section) {
+        com.lephono.bisto.core.EditorSections.Section.PERSONAL ->
+            R.string.editor_section_personal
+        com.lephono.bisto.core.EditorSections.Section.PHONES ->
+            R.string.editor_section_phones
+        com.lephono.bisto.core.EditorSections.Section.EMAIL ->
+            R.string.editor_section_email
+        com.lephono.bisto.core.EditorSections.Section.WORK ->
+            R.string.editor_section_work
+        com.lephono.bisto.core.EditorSections.Section.ADDRESS ->
+            R.string.editor_section_address
+        com.lephono.bisto.core.EditorSections.Section.RELATIONSHIPS ->
+            R.string.editor_section_relationships
+        com.lephono.bisto.core.EditorSections.Section.TAGS_GROUPS ->
+            R.string.editor_section_tags_groups
+        com.lephono.bisto.core.EditorSections.Section.OTHER ->
+            R.string.editor_section_other
+    }
+)
+
+/**
+ * One collapsible section of the Create/Edit contact form (item 5).
+ * The header (title, summary of what is set inside, expand/collapse
+ * indicator) is always visible and tapping it toggles only this
+ * section — several can be open at once, and all start collapsed.
+ * Field state is hoisted in the hosting screen, so a collapsed
+ * section keeps its values and Save includes them; the body is
+ * simply not composed while collapsed, which also keeps the scroll
+ * position anchored at this header instead of jumping.
+ */
+@Composable
+fun EditorSection(
+    section: com.lephono.bisto.core.EditorSections.Section,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val title = editorSectionTitle(section)
+    SectionCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall
+                )
+                if (summary.isNotBlank()) {
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            Icon(
+                lephonoActionIcon("dropdown"),
+                contentDescription = stringResource(
+                    if (expanded) R.string.editor_section_collapse
+                    else R.string.editor_section_expand,
+                    title
+                ),
+                modifier = Modifier
+                    .size(24.dp)
+                    .rotate(
+                        if (expanded) 180f else 0f
+                    ),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.size(8.dp))
+            content()
+        }
+    }
 }

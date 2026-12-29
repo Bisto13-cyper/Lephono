@@ -5,42 +5,9 @@ and the codes you keep needing. Dark first, Arabic, English and Deutsch, everyth
 device.
 
 Kotlin, Jetpack Compose, Material 3. Package `com.lephono.bisto`, minSdk 29, targetSdk 35.
-The only network use is Google Drive backup/restore (INTERNET permission, the owner's
-chosen Google account, `drive.file` scope — files Lephono itself created). Nothing else
-leaves the device; see "Google Drive backup" below.
-
-## Google Drive backup (Batch D)
-
-Backup Manager has a real Google Drive card: choose a Google account (Android's
-account chooser), back up now, list importable Drive backups, restore one through the
-same selective-restore checkboxes as a file restore, automatic backup on the scheduled
-interval, last success/error, progress with cancel. Transport is the Drive REST API v3
-over HttpURLConnection — no Play services / Google Sign-In SDK dependency. Only the
-`drive.file` scope is requested, so Lephono can see only backups it uploaded itself;
-each carries a SHA-256 in its Drive appProperties and a download that fails the
-integrity check, is not a Lephono backup, or is from a newer Lephono restores nothing.
-An identical backup already in Drive is not duplicated; an older-than-last-backup
-restore warns before applying. Sign-in cancel/failure is reported as such. No OAuth
-token is stored.
-
-**Setup step still needed (honest limit):** Google only issues Drive tokens to an app
-registered in a Google Cloud project. Exact steps for the owner (console.cloud.google.com):
-1. Create/select a project, then APIs & Services → Library → enable **Google Drive API**.
-2. APIs & Services → OAuth consent screen: External, app name Lephono, your support/
-   developer email; add the scope `https://www.googleapis.com/auth/drive.file`; while
-   the app is in Testing, add your own Google account under Test users (only test
-   users can sign in until it is published/verified).
-3. APIs & Services → Credentials → Create credentials → OAuth client ID → **Android**,
-   twice: package `com.lephono.bisto` with the **release** keystore certificate SHA-1,
-   and package `com.lephono.bisto.debug` with the **debug** keystore certificate SHA-1
-   (SHA-1 from `keytool -list -v -keystore <keystore>` or Gradle `signingReport`; the
-   two keystores are the ones in GitHub secrets — never commit them or their passwords).
-   No client ID/secret goes in the repo and no `google-services.json` is needed: Android
-   matches package + SHA-1 itself.
-That registration does not exist yet, so until it is done Google may refuse sign-in;
-the app shows the refusal verbatim and never fakes a backup. Local file
-backup/restore keeps working regardless. Drive is a backup destination only
-(signed-in, in Backup Manager); it is not a contact/file import-export route.
+Lephono has no INTERNET permission and makes no network requests: everything stays on
+the device except files the owner explicitly exports or shares. Backup is local only
+(full backup, eight section backups, scheduled backup to a picked folder).
 
 SIM badges can now pin a text label (SIM/eSIM/Dual/2G/3G/4G/5G/LTE/VoLTE/Calls/Data/
 Internet/Personal/Work/Travel) next to the shape/colour; Android-detected eSIM and
@@ -59,9 +26,7 @@ Next-development batches on 1.9.20: contacts CSV import with preview/
 selection and duplicate handling, relationship-graph focus/search with
 undo/redo, the general Tree Builder with its Relationship Manager,
 Recent's Voicemail / Quick contacts / Talk time tabs, Theme Manager in
-App and each section, real Google Drive backup/restore with selective
-restore (see "Google Drive backup" above — INTERNET is the only new
-permission, for Drive only), nine-slot Speed Dial, SIM/network badges
+App and each section, nine-slot Speed Dial, SIM/network badges
 with manual SIM numbers, better message phone/USSD recognition, and
 the Clear History and dialer-cursor fixes. Backup also now covers the
 Family Tree and message drafts the Memory wipe clears.
@@ -142,7 +107,7 @@ own sub-screen with its controls. Nothing expands inline in Settings
 any more — no toggles, sliders, buttons, lists or long text outside a
 sub-screen. This includes "Show or hide groups" (full group list,
 per-group switches, Select all / Hide Selected / Show Selected) and
-Import/Export (VCF/CSV actions, duplicate dialog; no Drive import/export),
+Import/Export (VCF/CSV actions, duplicate dialog; local files only),
 plus language/digits, contacts display, reminders, phone/SMS roles,
 gestures, recording, post-call, call screen, screening, message
 groups, blocked, recent and notes options, each in its own screen.
@@ -282,12 +247,10 @@ Messages: smart search (content/number/date), pin, archive, per-conversation col
 bubble styles + Android Bubbles notifications.
 General: recent-activity feed, quick contacts, widgets (quick contacts / dialpad / recent),
 custom theme builder + accent palette, icon packs + per-tab icons, biometric/PIN app lock,
-Google Drive backup (real sign-in, `drive.file` scope — see above; INTERNET is used
-for Drive only, and Drive is not an import/export destination) plus local file
-export via the system SAF picker, full selective restore, App backup by section
+Local file export via the system SAF picker, full selective restore, App backup by section
 (Graph / Tree / Contacts / Themes / Messages / Notes / App settings / Recents,
 each with its own export/import; section imports also work from old full
-backups), scheduled backup to a picked folder and/or Drive.
+backups), scheduled backup to a picked folder.
 Settings managers: Permissions, Default Apps, SIM, Notifications, Storage, Theme, Icons,
 Backup, Diagnostics (+ redacted report export), Feature Toggles, App Lock.
 

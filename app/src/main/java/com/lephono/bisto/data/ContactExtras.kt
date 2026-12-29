@@ -20,9 +20,31 @@ object ContactExtras {
         val note: String = "",
         val company: String = "",
         val jobTitle: String = "",
+        /** Provider formatted address (legacy single-field address). */
         val address: String = "",
-        val nickname: String = ""
-    )
+        val nickname: String = "",
+        // 1.9.26 item 2.1: structured Job/Address parts, all optional.
+        // Department is Organization.DEPARTMENT; street/city/country/
+        // postal are the StructuredPostal columns beside the formatted
+        // address. The map link is Lephono-local (ContactMeta.mapLink).
+        val department: String = "",
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = ""
+    ) {
+        val job: com.lephono.bisto.core.ContactProfile.JobInfo
+            get() = com.lephono.bisto.core.ContactProfile.JobInfo(
+                jobTitle, company, department
+            )
+
+        fun addressInfo(mapLink: String = "") =
+            com.lephono.bisto.core.ContactProfile.AddressInfo(
+                street = street, city = city, country = country,
+                postalCode = postalCode, mapLink = mapLink,
+                formatted = address
+            )
+    }
 
     /** One row of the detail-screen interaction timeline. */
     data class HistoryItem(
@@ -46,11 +68,18 @@ object ContactExtras {
         var jobTitle = ""
         var address = ""
         var nickname = ""
+        var department = ""
+        var street = ""
+        var city = ""
+        var country = ""
+        var postalCode = ""
         val sites = ArrayList<String>()
         try {
             // Most kinds below keep their value in data1; data2 is the type.
-            // Organisation title lives in data4. The old projection read
-            // Website.URL from the type column and took any Event
+            // Organisation title lives in data4, department in data5.
+            // StructuredPostal: formatted data1, street data4, city
+            // data7, postcode data9, country data10. The old projection
+            // read Website.URL from the type column and took any Event
             // (anniversary included) as the birthday.
             context.contentResolver.query(
                 ContactsContract.Data.CONTENT_URI,
@@ -58,7 +87,11 @@ object ContactExtras {
                     ContactsContract.Data.MIMETYPE,
                     ContactsContract.Data.DATA1,
                     ContactsContract.Data.DATA2,
-                    ContactsContract.Data.DATA4
+                    ContactsContract.Data.DATA4,
+                    ContactsContract.Data.DATA5,
+                    ContactsContract.Data.DATA7,
+                    ContactsContract.Data.DATA9,
+                    ContactsContract.Data.DATA10
                 ),
                 "${ContactsContract.Data.CONTACT_ID} = ?",
                 arrayOf(contactId.toString()),
@@ -86,9 +119,19 @@ object ContactExtras {
                             if (!value.isNullOrBlank()) company = value
                             val title = c.getString(3)
                             if (!title.isNullOrBlank()) jobTitle = title
+                            val dept = c.getString(4)
+                            if (!dept.isNullOrBlank()) department = dept
                         }
                         ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
                             if (!value.isNullOrBlank()) address = value
+                            c.getString(3)?.takeIf { it.isNotBlank() }
+                                ?.let { street = it }
+                            c.getString(5)?.takeIf { it.isNotBlank() }
+                                ?.let { city = it }
+                            c.getString(6)?.takeIf { it.isNotBlank() }
+                                ?.let { postalCode = it }
+                            c.getString(7)?.takeIf { it.isNotBlank() }
+                                ?.let { country = it }
                         }
                         ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE -> {
                             if (!value.isNullOrBlank()) nickname = value
@@ -100,8 +143,64 @@ object ContactExtras {
         }
         return Extras(
             birthday, sites.distinct(), note, company, jobTitle, address,
-            nickname
+            nickname, department, street, city, country, postalCode
         )
+    }
+
+    /**
+     * Job/Address parts for every contact that has any, keyed by
+     * contact id — one provider query for backup collection instead of
+     * one [load] per contact. Only the item-2.1 fields are filled.
+     */
+    fun loadProfiles(context: Context): Map<Long, Extras> {
+        val out = HashMap<Long, Extras>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA4,
+                    ContactsContract.Data.DATA5,
+                    ContactsContract.Data.DATA7,
+                    ContactsContract.Data.DATA9,
+                    ContactsContract.Data.DATA10
+                ),
+                "${ContactsContract.Data.MIMETYPE} IN (?, ?)",
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Organization
+                        .CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.StructuredPostal
+                        .CONTENT_ITEM_TYPE
+                ),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val cur = out[id] ?: Extras(null, emptyList())
+                    fun keep(old: String, v: String?) =
+                        v?.takeIf { it.isNotBlank() } ?: old
+                    out[id] = when (c.getString(1)) {
+                        ContactsContract.CommonDataKinds.Organization
+                            .CONTENT_ITEM_TYPE -> cur.copy(
+                            company = keep(cur.company, c.getString(2)),
+                            jobTitle = keep(cur.jobTitle, c.getString(3)),
+                            department = keep(cur.department, c.getString(4))
+                        )
+                        else -> cur.copy(
+                            address = keep(cur.address, c.getString(2)),
+                            street = keep(cur.street, c.getString(3)),
+                            city = keep(cur.city, c.getString(5)),
+                            postalCode = keep(cur.postalCode, c.getString(6)),
+                            country = keep(cur.country, c.getString(7))
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        return out
     }
 
     /**
@@ -215,6 +314,88 @@ object ContactExtras {
                 ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME
             )
         }
+
+    fun setDepartment(context: Context, lookupKey: String, department: String): Boolean =
+        setSingleValue(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.DEPARTMENT,
+            department
+        ) {
+            put(
+                ContactsContract.CommonDataKinds.Organization.TYPE,
+                ContactsContract.CommonDataKinds.Organization.TYPE_WORK
+            )
+        }
+
+    private fun setPostalPart(
+        context: Context,
+        lookupKey: String,
+        column: String,
+        value: String
+    ): Boolean = setSingleValue(
+        context, lookupKey,
+        ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+        column, value
+    ) {
+        put(
+            ContactsContract.CommonDataKinds.StructuredPostal.TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME
+        )
+    }
+
+    fun setStreet(context: Context, lookupKey: String, street: String): Boolean =
+        setPostalPart(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.StructuredPostal.STREET, street
+        )
+
+    fun setCity(context: Context, lookupKey: String, city: String): Boolean =
+        setPostalPart(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.StructuredPostal.CITY, city
+        )
+
+    fun setCountry(context: Context, lookupKey: String, country: String): Boolean =
+        setPostalPart(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.StructuredPostal.COUNTRY, country
+        )
+
+    fun setPostalCode(context: Context, lookupKey: String, postalCode: String): Boolean =
+        setPostalPart(
+            context, lookupKey,
+            ContactsContract.CommonDataKinds.StructuredPostal.POSTCODE,
+            postalCode
+        )
+
+    /**
+     * Write the whole Job + Address (item 2.1) for an existing contact:
+     * every part through its provider column, the formatted address
+     * re-synced from the structured parts (or cleared with them, so a
+     * stale legacy formatted address cannot resurrect a deleted
+     * address). Partial is fine — blank parts clear only themselves.
+     * False when any part was refused by every raw contact.
+     */
+    fun setJobAndAddress(
+        context: Context,
+        lookupKey: String,
+        job: com.lephono.bisto.core.ContactProfile.JobInfo,
+        address: com.lephono.bisto.core.ContactProfile.AddressInfo
+    ): Boolean {
+        val j = job.normalized()
+        val a = address.normalized()
+        var ok = true
+        if (!setJobTitle(context, lookupKey, j.title)) ok = false
+        if (!setCompany(context, lookupKey, j.company)) ok = false
+        if (!setDepartment(context, lookupKey, j.department)) ok = false
+        if (!setStreet(context, lookupKey, a.street)) ok = false
+        if (!setCity(context, lookupKey, a.city)) ok = false
+        if (!setCountry(context, lookupKey, a.country)) ok = false
+        if (!setPostalCode(context, lookupKey, a.postalCode)) ok = false
+        if (!setAddress(context, lookupKey, a.displayText())) ok = false
+        return ok
+    }
 
     fun setNickname(context: Context, lookupKey: String, nickname: String): Boolean =
         setSingleValue(

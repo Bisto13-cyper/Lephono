@@ -184,7 +184,7 @@ object Diagnostics {
     fun clearRecordings(context: Context): Long =
         clearDir(File(context.filesDir, "recordings"))
 
-    /** Delete local backup copies in files/backups (SAF/Drive files untouched). */
+    /** Delete local backup copies in files/backups (exported files untouched). */
     fun clearLocalBackups(context: Context): Long =
         clearDir(File(context.filesDir, "backups"))
 

@@ -50,7 +50,10 @@ object CallScreenPrefs {
     const val MAX_BLUR_DP = 40f
     private const val MAX_IMPORT_BYTES = 25L * 1024 * 1024
 
-    enum class EndButtonStyle { CIRCLE, PILL }
+    // SQUARE added 1.9.26 item 1.6; geometry in core/EndButtonShape.
+    // Backup/restore and prefs loading are name-based, so existing
+    // CIRCLE/PILL values and old backups are unaffected.
+    enum class EndButtonStyle { CIRCLE, PILL, SQUARE }
     enum class EndButtonIcon { PHONE_DOWN, X }
 
     data class Config(

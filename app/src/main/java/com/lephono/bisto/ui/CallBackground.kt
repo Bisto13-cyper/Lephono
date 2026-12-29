@@ -129,7 +129,12 @@ fun CallScreenBackground(
 
 /**
  * The big end/reject button, shaped and coloured by [CallScreenPrefs.Config]:
- * circle or pill, custom colour and size, phone-down or X icon, optional label.
+ * circle, pill or square (1.9.26 item 1.6; geometry in
+ * core/EndButtonShape), custom colour and size, phone-down or X
+ * icon, optional label. This one composable is every End/Close
+ * button — in-call, incoming reject and the Settings preview — so
+ * the chosen shape applies everywhere with the same hit area
+ * (height is always the chosen size; square = circle footprint).
  */
 @Composable
 fun CallEndButton(
@@ -140,18 +145,18 @@ fun CallEndButton(
 ) {
     val colour = Color(config.endColorArgb)
     val size = config.endSizeDp.dp
-    val shape = if (config.endStyle == CallScreenPrefs.EndButtonStyle.PILL) {
-        RoundedCornerShape(50)
-    } else {
+    val geometry = com.lephono.bisto.core.EndButtonShape
+        .geometryFor(config.endStyle.name)
+    val shape = if (geometry.cornerPercent >= 50 &&
+        config.endStyle == CallScreenPrefs.EndButtonStyle.CIRCLE
+    ) {
         CircleShape
-    }
-    val boxModifier = if (config.endStyle == CallScreenPrefs.EndButtonStyle.PILL) {
-        modifier
-            .width(size * 2.3f)
-            .height(size)
     } else {
-        modifier.size(size)
+        RoundedCornerShape(geometry.cornerPercent)
     }
+    val boxModifier = modifier
+        .width(size * geometry.widthFactor)
+        .height(size)
     Box(
         modifier = boxModifier
             .clip(shape)
@@ -160,7 +165,7 @@ fun CallEndButton(
         contentAlignment = Alignment.Center
     ) {
         val iconSize = size * 0.44f
-        if (config.endStyle == CallScreenPrefs.EndButtonStyle.PILL && config.endShowLabel) {
+        if (geometry.labelBesideIcon && config.endShowLabel) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,

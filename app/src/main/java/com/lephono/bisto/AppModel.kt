@@ -85,8 +85,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         roleHeld.value = Role.isDialer(ctx)
         roleAvailable.value = Role.isAvailable(ctx)
-        smsRoleHeld.value = Role.isDefaultSms(ctx)
-        smsRoleAvailable.value = Role.smsRoleAvailable(ctx)
+        // Live Android state (ROLE_SMS + default package), re-read on
+        // every resume / role-screen return via MainActivity — never a
+        // cached flag (1.9.26 item 1.4).
+        val sms = Role.smsRoleDecision(ctx)
+        smsRoleHeld.value = sms.held
+        smsRoleAvailable.value = sms.roleAvailable
     }
 
     fun refreshLocal() {
@@ -281,6 +285,20 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     suspend fun messages(threadId: Long): List<SmsMessage> = withContext(Dispatchers.IO) {
         smsRepo.messages(threadId)
     }
+
+    /**
+     * Thread id for an address-only notification tap (1.9.26 item
+     * 1.1), or -1 when no stored thread matches yet. The conversation
+     * still opens by address in that case, never Messages home.
+     */
+    suspend fun threadIdForAddress(address: String): Long =
+        withContext(Dispatchers.IO) {
+            try {
+                smsRepo.threadIdForAddress(address)
+            } catch (t: Throwable) {
+                -1L
+            }
+        }
 
     /** Needs the messaging role on most builds; a refusal is silent on purpose. */
     fun markThreadRead(threadId: Long) {

@@ -1640,7 +1640,14 @@ fun ThreadScreen(
     title: String,
     address: String,
     onBack: () -> Unit,
-    highlightMessageId: Long = -1L
+    highlightMessageId: Long = -1L,
+    /**
+     * True inside the expanded chat-bubble window (1.9.26 item 1.1):
+     * opening marks read but must NOT cancel the notification, or
+     * Android removes the bubble the owner is looking at. Dismissing
+     * the bubble stays the owner's separate action.
+     */
+    inBubbleWindow: Boolean = false
 ) {
     val context = LocalContext.current
     // Draft is hoisted, keyed per conversation and persisted on every
@@ -1679,6 +1686,11 @@ fun ThreadScreen(
     var searchIndex by remember { mutableStateOf(0) }
     var highlightKey by remember(threadId, address) {
         mutableStateOf<String?>(null)
+    }
+    // Highlight target already jumped to, so refresh polls do not
+    // re-scroll, but a target arriving in a later load still jumps.
+    var jumpedHighlight by remember(threadId, address) {
+        mutableStateOf(-1L)
     }
     var chosenSim by rememberSaveable(threadId, address) {
         mutableStateOf<Int?>(null)
@@ -1815,7 +1827,12 @@ fun ThreadScreen(
 
     fun markReadAndCancel() {
         model.markThreadRead(threadId)
-        SmsBubbles.cancelForThread(context, threadId, address)
+        // Full-screen: navigation is handled, so the notification can
+        // go now (it is not auto-cancel; see SmsBubbles). In the
+        // bubble window cancelling would remove the bubble itself.
+        if (!inBubbleWindow) {
+            SmsBubbles.cancelForThread(context, threadId, address)
+        }
     }
 
     LaunchedEffect(threadId, address) {
@@ -1890,9 +1907,14 @@ fun ThreadScreen(
         }
     }
 
-    // Search-hit / pinned jump target from the list.
-    LaunchedEffect(highlightMessageId, bubbles.isNotEmpty()) {
-        if (highlightMessageId > 0 && bubbles.isNotEmpty()) {
+    // Search-hit / pinned / notification jump target (1.9.26 item
+    // 1.1): jump once, when that exact message is actually loaded.
+    LaunchedEffect(highlightMessageId, bubbles) {
+        if (highlightMessageId > 0 &&
+            jumpedHighlight != highlightMessageId &&
+            bubbles.any { it.providerId == highlightMessageId }
+        ) {
+            jumpedHighlight = highlightMessageId
             jumpToKey("p$highlightMessageId")
         }
     }
@@ -3209,6 +3231,10 @@ private fun ussdOutcomeText(
             context.getString(R.string.mm_ussd_result) + "\n" + result.text
         }
     Ussd.Result.HandedOff -> context.getString(R.string.mm_ussd_handed_off)
+    // Per-SIM Run buttons above are the picker; this only surfaces
+    // when no line list was readable (item 1.5).
+    Ussd.Result.NeedsSimChoice ->
+        context.getString(R.string.ussd_choose_sim_body)
     else -> context.getString(
         R.string.mm_ussd_failed,
         Ussd.diagnosisOf(result)?.let { ussdProblemMessage(context, it) }

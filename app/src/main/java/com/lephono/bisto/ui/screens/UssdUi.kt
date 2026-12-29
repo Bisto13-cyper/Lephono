@@ -26,6 +26,8 @@ internal fun ussdProblemMessage(context: Context, diagnosis: UssdDiagnosis): Str
             context.getString(R.string.b6_ussd_platform_restricted)
         UssdProblem.TIMED_OUT -> context.getString(R.string.b6_ussd_timeout)
         UssdProblem.SESSION_BUSY -> context.getString(R.string.ussd_session_busy)
+        UssdProblem.SIM_CHOICE_REQUIRED ->
+            context.getString(R.string.ussd_choose_sim_body)
         UssdProblem.EMPTY_RESPONSE -> context.getString(R.string.b6_ussd_empty_response)
         UssdProblem.UNKNOWN -> context.getString(
             R.string.b6_ussd_unknown_code, diagnosis.failureCode ?: 0

@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Batch D: Google Drive backup/restore only (Drive REST API, the
-         owner's chosen account, drive.file scope). Nothing else in
-         Lephono uses the network; messages/contacts/calls never leave
-         the phone except inside a backup the owner sends to Drive. -->
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- No INTERNET permission (1.9.26 item 1.3 removed Google Drive
+         backup, its only user): Lephono makes no network requests;
+         messages/contacts/calls never leave the phone except inside
+         a backup/export the owner explicitly saves or shares, and a
+         maps link is handed to the owner's maps app by intent. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />

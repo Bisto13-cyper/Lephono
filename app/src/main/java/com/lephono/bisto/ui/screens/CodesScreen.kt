@@ -140,8 +140,11 @@ private fun CodesList(model: AppModel) {
     // Code whose USSD run failed, so the system-dialer fallback can be offered.
     var failedCode by remember { mutableStateOf<String?>(null) }
     var pendingCode by remember { mutableStateOf<CodeEntry?>(null) }
+    // 1.9.26 item 1.5: Auto SIM with no reliable choice — the code
+    // waiting for the owner to pick a line in the picker below.
+    var simChoiceCode by remember { mutableStateOf<CodeEntry?>(null) }
 
-    fun runCode(code: CodeEntry) {
+    fun runCode(code: CodeEntry, chosenSubId: Int? = model.prefs.dialpadSimSubId()) {
         val normalized = Phones.ussdCode(code.payload)
         if (normalized == null) {
             status = context.getString(R.string.ussd_incomplete)
@@ -150,21 +153,22 @@ private fun CodesList(model: AppModel) {
         }
         status = context.getString(R.string.ussd_running)
         failedCode = null
-        // Same line the dialpad would use.
-        val subId = model.prefs.dialpadSimSubId()
+        // Same line the dialpad would use, unless the picker chose one.
+        val subId = chosenSubId
         Ussd.send(context, normalized, subId) { result ->
-            // Batch 6: same diagnosed, distinct messages as the dialpad;
-            // the system-dialer fallback is offered only when it can help.
+            // Batch 6: same diagnosed, distinct messages as the dialpad.
+            // 1.9.26 item 1.5: failures are named, never silently handed
+            // to Telecom/system dialer (voice-call surface); the button
+            // below stays the explicit owner tap.
             val diagnosis = Ussd.diagnosisOf(result)
             when {
+                result is Ussd.Result.NeedsSimChoice -> {
+                    status = null
+                    simChoiceCode = code
+                }
                 result is Ussd.Result.Response && diagnosis == null ->
                     status = result.text
-                // 1.9.18: failure -> system dialer silently, no note.
                 result is Ussd.Result.HandedOff -> status = null
-                Ussd.openInSystemDialer(context, normalized, subId) -> {
-                    status = null
-                    failedCode = null
-                }
                 diagnosis != null -> {
                     status = ussdProblemMessage(context, diagnosis)
                     failedCode = if (diagnosis.canOpenSystemDialer) {
@@ -252,6 +256,58 @@ private fun CodesList(model: AppModel) {
             ) {
                 Text(stringResource(R.string.open_system_dialer))
             }
+        }
+
+        // SIM picker for Auto with no reliable choice (item 1.5):
+        // same badge rows as the call picker; nothing runs until a
+        // line is tapped.
+        simChoiceCode?.let { code ->
+            val badges = remember(code.id) {
+                try {
+                    com.lephono.bisto.platform.Lines.badges(context)
+                } catch (t: Throwable) {
+                    emptyList()
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { simChoiceCode = null },
+                title = { Text(stringResource(R.string.ussd_choose_sim_title)) },
+                text = {
+                    Column {
+                        Text(stringResource(R.string.ussd_choose_sim_body))
+                        badges.forEach { badge ->
+                            TextButton(
+                                onClick = {
+                                    simChoiceCode = null
+                                    runCode(code, chosenSubId = badge.subId)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    com.lephono.bisto.ui.SimBadge(
+                                        badge.shape,
+                                        androidx.compose.ui.graphics.Color(
+                                            badge.colourArgb
+                                        ),
+                                        16.dp
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(badge.shortLabel + " · " + badge.label)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { simChoiceCode = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
         }
 
         if (codes.isEmpty()) {

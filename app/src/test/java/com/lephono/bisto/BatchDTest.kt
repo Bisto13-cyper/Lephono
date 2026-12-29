@@ -1,6 +1,5 @@
 package com.lephono.bisto
 
-import com.lephono.bisto.core.DriveBackupCore
 import com.lephono.bisto.core.Phones
 import com.lephono.bisto.core.SimBadges
 import com.lephono.bisto.core.SimIdentitiesCodec
@@ -16,94 +15,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Batch D items 6/10/11/12: Drive backup decisions, SIM badge labels,
- * manual SIM number, and phone/USSD detection improvements.
+ * Batch D items 10/11/12: SIM badge labels, manual SIM number, and
+ * phone/USSD detection improvements. (Item 6 Drive backup tests were
+ * removed with Drive itself in 1.9.26 item 1.3; the local backup
+ * inspection test below stays.)
  */
 class BatchDTest {
 
-    // ---- Item 6: Drive ------------------------------------------------------
-
-    private val marker = mapOf(
-        DriveBackupCore.PROP_MARKER_KEY to DriveBackupCore.PROP_MARKER_VALUE,
-        DriveBackupCore.PROP_SHA256 to "abc"
-    )
-
-    @Test
-    fun driveOnlyImportableBackupsAreListed() {
-        assertTrue(
-            DriveBackupCore.isImportable(
-                "lephono-backup-20261224-2130.json", "application/json",
-                1234, marker, trashed = false
-            )
-        )
-        // Not ours, trashed, empty, wrong name, wrong type: never listed.
-        assertFalse(
-            DriveBackupCore.isImportable(
-                "lephono-backup-20261224-2130.json", "application/json",
-                1234, emptyMap(), trashed = false
-            )
-        )
-        assertFalse(
-            DriveBackupCore.isImportable(
-                "lephono-backup-20261224-2130.json", "application/json",
-                1234, marker, trashed = true
-            )
-        )
-        assertFalse(
-            DriveBackupCore.isImportable(
-                "lephono-backup-20261224-2130.json", "application/json",
-                0, marker, trashed = false
-            )
-        )
-        assertFalse(
-            DriveBackupCore.isImportable(
-                "holiday-photo.json", "application/json",
-                1234, marker, trashed = false
-            )
-        )
-        assertFalse(
-            DriveBackupCore.isImportable(
-                "lephono-backup-20261224-2130.json", "image/png",
-                1234, marker, trashed = false
-            )
-        )
-    }
-
-    @Test
-    fun driveIntegrityAndDuplicateAndConflict() {
-        val bytes = "backup-bytes".toByteArray()
-        val sha = DriveBackupCore.sha256Hex(bytes)
-        assertEquals(
-            DriveBackupCore.Integrity.OK,
-            DriveBackupCore.integrity(bytes, sha)
-        )
-        assertEquals(
-            DriveBackupCore.Integrity.MISMATCH,
-            DriveBackupCore.integrity("tampered".toByteArray(), sha)
-        )
-        assertEquals(
-            DriveBackupCore.Integrity.NO_STORED_HASH,
-            DriveBackupCore.integrity(bytes, null)
-        )
-        assertTrue(DriveBackupCore.alreadyUploaded(sha, listOf("x", sha)))
-        assertFalse(DriveBackupCore.alreadyUploaded(sha, listOf("x")))
-        assertEquals(
-            DriveBackupCore.RestoreConflict.OLDER_THAN_LAST_BACKUP,
-            DriveBackupCore.restoreConflict(100, 200)
-        )
-        assertEquals(
-            DriveBackupCore.RestoreConflict.UNKNOWN_AGE,
-            DriveBackupCore.restoreConflict(0, 200)
-        )
-        assertEquals(
-            DriveBackupCore.RestoreConflict.NONE,
-            DriveBackupCore.restoreConflict(300, 200)
-        )
-        assertEquals(
-            "lephono-backup-20261224-2130.json",
-            DriveBackupCore.fileName("20261224-2130")
-        )
-    }
+    // ---- Local backup inspection (kept after Drive removal) --------
 
     @Test
     fun backupInspectionDistinguishesTooNewAndNotABackup() {

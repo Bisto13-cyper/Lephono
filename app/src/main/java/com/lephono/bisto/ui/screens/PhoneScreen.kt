@@ -187,18 +187,30 @@ fun PhoneScreen(
     fun hideSystemKeyboard() {
         try { realKeyboard?.hide() } catch (t: Throwable) { }
     }
-    DisposableEffect(Unit) {
+    // 1.9.26 item 1.2: re-applied on entry, resume and dialog return,
+    // not only first composition. Gaps this closes: key(phonePrefill)
+    // recreation could dispose the old PhoneScreen (restoring the
+    // window mode) after the new one applied suppression; returning
+    // from a role/permission screen or a USSD-reply dialog (own
+    // window, real keyboard) could leave the IME up over the dialpad
+    // with the entry still focused, so no focus-change hide fired.
+    fun applyKeyboardSuppression() {
         val window = (context as? android.app.Activity)?.window
         window?.setSoftInputMode(
             PhoneKeyboard.suppressedMode(window.attributes.softInputMode)
         )
         hideSystemKeyboard()
+    }
+    DisposableEffect(Unit) {
+        applyKeyboardSuppression()
         onDispose {
+            val window = (context as? android.app.Activity)?.window
             window?.setSoftInputMode(
                 PhoneKeyboard.restoredMode(window.attributes.softInputMode)
             )
         }
     }
+    LaunchedEffect(Unit) { applyKeyboardSuppression() }
     val lines = model.lines.collectAsState().value
     // Dialpad SIM choice, persisted across launches; null is Auto. A saved
     // subId whose SIM is gone resolves to Auto (and is then cleared below,
@@ -219,10 +231,20 @@ fun PhoneScreen(
     // Bumped per request so a late answer cannot reopen a dismissed dialog.
     var ussdSession by remember { mutableStateOf(0) }
     var pendingUssd by remember { mutableStateOf<String?>(null) }
+    // SIM the current USSD run/reply belongs to (manual pick, picker
+    // choice, or Auto=null resolved inside Ussd), so a menu reply and
+    // the system-dialer button stay on the same line (item 1.5).
+    var ussdSubId by remember { mutableStateOf<Int?>(null) }
+    // USSD dialogs are separate windows with a real keyboard; when one
+    // closes over the dialpad, the IME must not stay up (item 1.2).
+    LaunchedEffect(ussdDialog) {
+        if (ussdDialog == null) applyKeyboardSuppression()
+    }
 
     fun runUssd(code: String, originalCode: String, isReply: Boolean, subId: Int? = effectiveSubId) {
         ussdSession += 1
         val session = ussdSession
+        ussdSubId = subId
         ussdDialog = UssdDialog.Running(code, originalCode)
         val onResult: (Ussd.Result) -> Unit = { result ->
             if (!isReply) {
@@ -241,13 +263,16 @@ fun PhoneScreen(
                 // (invalid / permission / no telephony / SIM inactive / no
                 // service / carrier rejection / platform restriction / …).
                 val diagnosis = Ussd.diagnosisOf(result)
-                // 1.9.18: any in-Lephono failure goes straight to the
-                // system dialer, silently - no explanatory note/dialog.
+                // 1.9.26 item 1.5: failures are shown with their
+                // diagnosis — never silently handed to Telecom/system
+                // dialer, which could surface the code as a voice
+                // call. Auto with no reliable SIM asks via the picker.
                 ussdDialog = when {
+                    result is Ussd.Result.NeedsSimChoice ->
+                        UssdDialog.ChooseSim(originalCode)
                     result is Ussd.Result.Response && diagnosis == null ->
                         UssdDialog.Response(originalCode, result.text)
                     result is Ussd.Result.HandedOff -> null
-                    Ussd.openInSystemDialer(context, originalCode, subId) -> null
                     diagnosis != null -> UssdDialog.Failed(
                         originalCode,
                         ussdProblemMessage(context, diagnosis),
@@ -266,9 +291,10 @@ fun PhoneScreen(
         }
     }
 
-    // Same CALL_PHONE flow MainActivity uses for voice calls: ask once, then
-    // run the pending code either way (refusal lands in the failure dialog,
-    // whose system-dialer fallback needs no permission).
+    // Same CALL_PHONE flow MainActivity uses for voice calls: ask once.
+    // Refusal lands in the failure dialog (whose explicit
+    // system-dialer button needs no permission); the code is never
+    // auto-handed anywhere (item 1.5).
     val ussdPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -277,8 +303,6 @@ fun PhoneScreen(
         if (code != null) {
             if (granted) {
                 runUssd(code, code, isReply = false)
-            } else if (Ussd.openInSystemDialer(context, code, effectiveSubId)) {
-                ussdDialog = null
             } else {
                 ussdDialog = UssdDialog.Failed(
                     code,
@@ -803,6 +827,7 @@ fun PhoneScreen(
         DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    applyKeyboardSuppression()
                     refocusEntry()
                     hideSystemKeyboard()
                 }
@@ -1202,11 +1227,26 @@ fun PhoneScreen(
                 ussdSession += 1
                 ussdDialog = null
             },
-            onReply = { reply -> runUssd(reply, dialog.originalCode, isReply = true) },
+            onReply = { reply ->
+                runUssd(
+                    reply, dialog.originalCode, isReply = true,
+                    subId = ussdSubId ?: effectiveSubId
+                )
+            },
             onOpenSystemDialer = {
                 ussdSession += 1
                 ussdDialog = null
-                Ussd.openInSystemDialer(context, dialog.originalCode, effectiveSubId)
+                Ussd.openInSystemDialer(
+                    context, dialog.originalCode,
+                    ussdSubId ?: effectiveSubId
+                )
+            },
+            simLines = lines,
+            onChooseSim = { subId ->
+                runUssd(
+                    dialog.originalCode, dialog.originalCode,
+                    isReply = false, subId = subId
+                )
             },
             // Dual SIM: a code that fails on the picked line often works on
             // the other carrier, so offer a one-tap retry there (and make it
@@ -1692,6 +1732,9 @@ private sealed class UssdDialog {
 
     data class Running(val code: String, override val originalCode: String) : UssdDialog()
     data class Response(override val originalCode: String, val text: String) : UssdDialog()
+
+    /** Auto SIM with no reliable choice: pick a line, then it runs. */
+    data class ChooseSim(override val originalCode: String) : UssdDialog()
     data class Failed(
         override val originalCode: String,
         val message: String,
@@ -1709,9 +1752,43 @@ private fun UssdDialogView(
     onOpenSystemDialer: () -> Unit,
     retryOtherSimLabel: String? = null,
     retryOtherSimBadge: Lines.LineBadge? = null,
-    onRetryOtherSim: () -> Unit = {}
+    onRetryOtherSim: () -> Unit = {},
+    simLines: List<LineInfo> = emptyList(),
+    onChooseSim: (Int) -> Unit = {}
 ) {
+    val context = LocalContext.current
     when (dialog) {
+        // 1.9.26 item 1.5: Auto + several lines + no reliable choice.
+        // Same badge rows as the call SIM picker; tapping a line runs
+        // the code on that subscription via sendUssdRequest.
+        is UssdDialog.ChooseSim -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.ussd_choose_sim_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.ussd_choose_sim_body))
+                    simLines.forEach { line ->
+                        val badge = Lines.badgeFor(context, line)
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { onChooseSim(line.subId) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            com.lephono.bisto.ui.SimBadge(
+                                badge.shape, Color(badge.colourArgb), 16.dp
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(badge.shortLabel + " · " + badge.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
         is UssdDialog.Running -> androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.kind_ussd) + "  " + dialog.code) },

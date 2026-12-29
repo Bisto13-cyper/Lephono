@@ -102,7 +102,30 @@ object ContactMeta {
          * Event-row write (read-only account): null = none, "" = cleared
          * locally, otherwise the stored YYYY-MM-DD / --MM-DD value.
          */
-        val localBirthday: String? = null
+        val localBirthday: String? = null,
+        /**
+         * 1.9.26 item 6: pinned to the top of the Contacts list.
+         * Separate from the provider starred/favourite flag, which is
+         * untouched. Lephono-local (the provider has no pin column);
+         * carried in the Contacts backup section / full backup and
+         * cleared by the Memory wipe with the rest of this store.
+         */
+        val pinned: Boolean = false,
+        /**
+         * 1.9.26 item 2.1: owner-supplied maps link for the contact's
+         * address (provider StructuredPostal has no link column).
+         * Same backup/wipe treatment as [pinned].
+         */
+        val mapLink: String = "",
+        /**
+         * 1.9.26 item 3: contact edit history recorded going forward
+         * (timestamp, field, old/new). Rides this store, so the
+         * Contacts backup section / full backup carry it and the
+         * Memory wipe clears it with the rest of the meta. Capped at
+         * core.ContactTimeline.MAX_EDIT_RECORDS per contact.
+         */
+        val editHistory: List<com.lephono.bisto.core.ContactTimeline.EditRecord> =
+            emptyList()
     )
 
     private const val PREFS = "lephono_contact_meta"
@@ -205,7 +228,17 @@ object ContactMeta {
                 ringtoneUri = o.optString("ring").ifBlank { null },
                 ringtoneTitle = o.optString("ringTitle").ifBlank { null },
                 contactName = o.optString("name"),
-                localBirthday = if (o.has("lb")) o.optString("lb") else null
+                localBirthday = if (o.has("lb")) o.optString("lb") else null,
+                pinned = o.optBoolean("pinned", false),
+                mapLink = o.optString("mapLink"),
+                editHistory = o.optJSONArray("edits").mapObjects {
+                    com.lephono.bisto.core.ContactTimeline.EditRecord(
+                        atMillis = it.optLong("at"),
+                        field = it.optString("f"),
+                        oldValue = it.optString("o"),
+                        newValue = it.optString("n")
+                    )
+                }.filter { it.atMillis > 0 && it.field.isNotBlank() }
             )
         } catch (t: Throwable) {
             Meta()
@@ -272,6 +305,19 @@ object ContactMeta {
             o.put("ring", meta.ringtoneUri ?: "")
             o.put("ringTitle", meta.ringtoneTitle ?: "")
             if (meta.localBirthday != null) o.put("lb", meta.localBirthday)
+            o.put("pinned", meta.pinned)
+            o.put("mapLink", meta.mapLink)
+            o.put("edits", JSONArray().apply {
+                com.lephono.bisto.core.ContactTimeline
+                    .prune(meta.editHistory).forEach { record ->
+                        put(
+                            JSONObject().put("at", record.atMillis)
+                                .put("f", record.field)
+                                .put("o", record.oldValue)
+                                .put("n", record.newValue)
+                        )
+                    }
+            })
             prefs(context).edit().putString(PREFIX + lookupKey, o.toString()).apply()
             val keptIds = meta.reminders.map { it.id }.toSet()
             for (removedId in previousReminderIds - keptIds) {
@@ -282,6 +328,25 @@ object ContactMeta {
                 )
             }
         } catch (t: Throwable) {
+        }
+    }
+
+    /**
+     * Append edit-history records (item 3) to the stored meta,
+     * preserving every other field exactly as stored. Used by the
+     * create save and the detail staged save; a no-op for no records.
+     */
+    fun recordEdits(
+        context: Context,
+        lookupKey: String,
+        records: List<com.lephono.bisto.core.ContactTimeline.EditRecord>
+    ) {
+        if (records.isEmpty() || lookupKey.isBlank()) return
+        update(context, lookupKey) { meta ->
+            meta.copy(
+                editHistory = com.lephono.bisto.core.ContactTimeline
+                    .appendRecords(meta.editHistory, records)
+            )
         }
     }
 
@@ -304,6 +369,41 @@ object ContactMeta {
 
     fun hiddenKeys(context: Context): Set<String> =
         all(context).filterValues { it.hidden }.keys
+
+    /** Lookup keys pinned to the top of the Contacts list (item 6). */
+    fun pinnedKeys(context: Context): Set<String> =
+        all(context).filterValues { it.pinned }.keys
+
+    /** Pin/unpin one contact; every other meta field is preserved. */
+    fun setPinned(
+        context: Context,
+        lookupKey: String,
+        pinned: Boolean,
+        contactName: String = ""
+    ) {
+        update(context, lookupKey) { meta ->
+            meta.copy(
+                pinned = pinned,
+                contactName = meta.contactName.ifBlank { contactName }
+            )
+        }
+    }
+
+    /**
+     * Drop pins whose contact no longer exists (deleted elsewhere, or
+     * removed by a restore). Returns true when anything changed.
+     * Only the pin flag is cleared; the rest of the meta stays.
+     */
+    fun prunePinned(context: Context, existingKeys: Set<String>): Boolean {
+        var changed = false
+        for ((key, meta) in all(context)) {
+            if (meta.pinned && key !in existingKeys) {
+                save(context, key, meta.copy(pinned = false))
+                changed = true
+            }
+        }
+        return changed
+    }
 
     // ---- Batch 4: relationship graph store (single relation system) ----
 
