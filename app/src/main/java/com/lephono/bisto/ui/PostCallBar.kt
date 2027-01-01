@@ -435,6 +435,8 @@ private fun PostCallNotesDialog(info: PostCall.Info, onClose: () -> Unit) {
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     var refreshTick by remember { mutableIntStateOf(0) }
+    // #30: template note with exact placement, beside timed notes.
+    var showTemplateNote by remember { mutableStateOf(false) }
     val notes = remember(refreshTick) {
         try {
             CallExtras.notesForCall(context, info.number, info.startedAt)
@@ -549,6 +551,11 @@ private fun PostCallNotesDialog(info: PostCall.Info, onClose: () -> Unit) {
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
+                TextButton(onClick = { showTemplateNote = true }) {
+                    Text(
+                        stringResource(R.string.i28e_tpl_postcall_title)
+                    )
+                }
             }
         },
         confirmButton = {
@@ -574,6 +581,13 @@ private fun PostCallNotesDialog(info: PostCall.Info, onClose: () -> Unit) {
             }
         }
     )
+    if (showTemplateNote) {
+        PostCallTemplateNoteDialog(
+            info = info,
+            onDismiss = { showTemplateNote = false },
+            onSaved = { showTemplateNote = false }
+        )
+    }
 }
 
 private fun reminderBody(info: PostCall.Info): String =

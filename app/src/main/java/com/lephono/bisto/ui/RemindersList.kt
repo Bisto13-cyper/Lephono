@@ -172,29 +172,36 @@ fun RemindersListDialog(
     }
 
     fun complete(item: ReminderItem) {
+        // #25: completing a recurring occurrence advances the series;
+        // the status says so instead of claiming it is gone.
+        var advanced = false
         when (item) {
             is ReminderItem.Call -> {
                 CallReminders.cancel(context, item.entry.requestCode)
                 RecentActivityLog.deleteReminder(context, item.entry.id)
             }
             is ReminderItem.ContactItem ->
-                ContactReminders.completeReminder(
+                advanced = ContactReminders.completeReminder(
                     context, item.lookupKey, item.reminder.id
                 )
         }
         details = null
-        changed(R.string.ft6_done_status)
+        changed(
+            if (advanced) R.string.i28e_recur_advanced_status
+            else R.string.ft6_done_status
+        )
     }
 
     fun delete(item: ReminderItem) {
-        // Deletion cleans up exactly like completion (alarm + temp note).
+        // Deletion = end series (#25): alarm + temp note cleaned up,
+        // a recurring reminder does NOT advance.
         when (item) {
             is ReminderItem.Call -> {
                 CallReminders.cancel(context, item.entry.requestCode)
                 RecentActivityLog.deleteReminder(context, item.entry.id)
             }
             is ReminderItem.ContactItem ->
-                ContactReminders.completeReminder(
+                ContactReminders.endSeriesReminder(
                     context, item.lookupKey, item.reminder.id
                 )
         }
@@ -261,6 +268,32 @@ fun RemindersListDialog(
                                         " · " + stringResource(R.string.ft6_due)
                                     } else {
                                         ""
+                                    } +
+                                    if (item is ReminderItem.ContactItem &&
+                                        item.reminder.isRecurring
+                                    ) {
+                                        " · " + stringResource(
+                                            when (
+                                                item.reminder.recurrenceKind
+                                            ) {
+                                                com.lephono.bisto.core
+                                                    .ReminderCore.Recurrence
+                                                    .DAILY ->
+                                                    R.string.i28e_recur_daily
+                                                com.lephono.bisto.core
+                                                    .ReminderCore.Recurrence
+                                                    .WEEKLY ->
+                                                    R.string.i28e_recur_weekly
+                                                com.lephono.bisto.core
+                                                    .ReminderCore.Recurrence
+                                                    .MONTHLY ->
+                                                    R.string.i28e_recur_monthly
+                                                else ->
+                                                    R.string.i28e_recur_yearly
+                                            }
+                                        )
+                                    } else {
+                                        ""
                                     },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (due) {
@@ -277,11 +310,28 @@ fun RemindersListDialog(
                                     Text(stringResource(R.string.ft6_remind_again))
                                 }
                                 if (item !is ReminderItem.ContactItem ||
-                                    item.reminder.kind !=
-                                    ContactMeta.Reminder.KIND_BIRTHDAY
+                                    (item.reminder.kind !=
+                                        ContactMeta.Reminder.KIND_BIRTHDAY &&
+                                        item.reminder.kind !=
+                                        ContactMeta.Reminder
+                                            .KIND_ANNIVERSARY)
                                 ) {
                                     TextButton(onClick = { complete(item) }) {
                                         Text(stringResource(R.string.ft6_done))
+                                    }
+                                }
+                                // #25: ending the series is its own
+                                // explicit action beside Done (which
+                                // only completes this occurrence).
+                                if (item is ReminderItem.ContactItem &&
+                                    item.reminder.isRecurring
+                                ) {
+                                    TextButton(onClick = { delete(item) }) {
+                                        Text(
+                                            stringResource(
+                                                R.string.i28e_recur_end_series
+                                            )
+                                        )
                                     }
                                 }
                             }
@@ -324,7 +374,8 @@ fun RemindersListDialog(
             title = stringResource(R.string.c18_add_reminder),
             contacts = allContacts,
             onDismiss = { adding = false },
-            onConfirm = { title, linked, actions, noteText, trigger ->
+            onConfirm = { title, linked, actions, noteText, trigger,
+                    recurrence, seriesEndAt ->
                 val primary = linked.first()
                 val reminder = ContactMeta.Reminder(
                     id = System.currentTimeMillis(),
@@ -333,7 +384,9 @@ fun RemindersListDialog(
                     kind = ContactMeta.Reminder.KIND_CUSTOM,
                     contacts = linked,
                     actions = actions,
-                    noteText = noteText
+                    noteText = noteText,
+                    recurrence = recurrence.stored,
+                    seriesEndAt = seriesEndAt
                 )
                 val errors = ContactReminders.saveReminder(
                     context, primary.lookupKey, primary.name, reminder
@@ -398,14 +451,34 @@ fun RemindersListDialog(
                 contacts = allContacts,
                 initial = item.reminder,
                 onDismiss = { editing = null },
-                onConfirm = { title, linked, actions, noteText, trigger ->
+                onConfirm = { title, linked, actions, noteText, trigger,
+                        recurrence, seriesEndAt ->
                     val primary = linked.first()
                     val updated = item.reminder.copy(
                         title = title.ifBlank { primary.name },
                         triggerAt = trigger,
                         contacts = linked,
                         actions = actions,
-                        noteText = noteText
+                        noteText = noteText,
+                        recurrence = recurrence.stored,
+                        seriesEndAt = seriesEndAt,
+                        // Re-anchor when the repeat kind changes; a
+                        // same-kind edit keeps the original anchor
+                        // day even if this occurrence was clamped.
+                        anchorMonth = if (
+                            recurrence == item.reminder.recurrenceKind
+                        ) {
+                            item.reminder.anchorMonth
+                        } else {
+                            0
+                        },
+                        anchorDay = if (
+                            recurrence == item.reminder.recurrenceKind
+                        ) {
+                            item.reminder.anchorDay
+                        } else {
+                            0
+                        }
                     )
                     val errors = ContactReminders.saveReminder(
                         context, primary.lookupKey, primary.name, updated,
@@ -435,8 +508,11 @@ private fun ReminderDetailsDialog(
     onFollowUp: () -> Unit
 ) {
     val context = LocalContext.current
+    // Birthday and anniversary (custom-date) reminders re-arm yearly
+    // and are not completable: no Done, like each other.
     val isBirthday = item is ReminderItem.ContactItem &&
-        item.reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY
+        (item.reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY ||
+            item.reminder.kind == ContactMeta.Reminder.KIND_ANNIVERSARY)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(item.title) },

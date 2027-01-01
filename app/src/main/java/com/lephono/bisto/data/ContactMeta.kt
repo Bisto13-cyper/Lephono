@@ -81,11 +81,42 @@ object ContactMeta {
             emptyList(),
         val actions: List<com.lephono.bisto.core.ReminderCore.Action> =
             emptyList(),
-        val noteText: String = ""
+        val noteText: String = "",
+        /**
+         * Recurrence (#25, 1.9.28): ReminderCore.Recurrence stored
+         * value ("none"/"daily"/"weekly"/"monthly"/"yearly").
+         * [triggerAt] is always the NEXT occurrence; completing an
+         * occurrence advances it, ending the series deletes the
+         * reminder. [seriesEndAt] 0 = repeats until ended by hand.
+         * [anchorMonth]/[anchorDay] pin monthly/yearly to the first
+         * occurrence's day (Jan 31 / Feb 29 do not drift).
+         */
+        val recurrence: String =
+            com.lephono.bisto.core.ReminderCore.Recurrence.NONE.stored,
+        val seriesEndAt: Long = 0L,
+        val anchorMonth: Int = 0,
+        val anchorDay: Int = 0
     ) {
+        val recurrenceKind: com.lephono.bisto.core.ReminderCore.Recurrence
+            get() = com.lephono.bisto.core.ReminderCore.Recurrence
+                .fromStored(recurrence)
+        val isRecurring: Boolean
+            get() = kind == KIND_CUSTOM &&
+                recurrenceKind !=
+                com.lephono.bisto.core.ReminderCore.Recurrence.NONE
+
         companion object {
             const val KIND_BIRTHDAY = "birthday"
             const val KIND_CUSTOM = "custom"
+
+            /**
+             * Item 17: yearly reminder for one custom date field.
+             * [birthday] carries the field's stored date and [id] is
+             * core.CustomDates.reminderIdFor(field id), so re-saving
+             * the field re-arms the same alarm. Re-arms yearly like
+             * a birthday; no Done action (it is not completable).
+             */
+            const val KIND_ANNIVERSARY = "anniversary"
         }
     }
 
@@ -125,6 +156,15 @@ object ContactMeta {
          * core.ContactTimeline.MAX_EDIT_RECORDS per contact.
          */
         val editHistory: List<com.lephono.bisto.core.ContactTimeline.EditRecord> =
+            emptyList(),
+        /**
+         * Item 17: anniversaries / custom date fields (label + date,
+         * several per contact), Lephono-local like the rest of this
+         * store. Carried by the Contacts backup section / full
+         * backup (Backup "dates" array) and cleared by the Memory
+         * wipe with the rest of lephono_contact_meta.
+         */
+        val customDates: List<com.lephono.bisto.core.CustomDateField> =
             emptyList()
     )
 
@@ -238,7 +278,17 @@ object ContactMeta {
                         oldValue = it.optString("o"),
                         newValue = it.optString("n")
                     )
-                }.filter { it.atMillis > 0 && it.field.isNotBlank() }
+                }.filter { it.atMillis > 0 && it.field.isNotBlank() },
+                customDates = com.lephono.bisto.core.CustomDates.sanitize(
+                    o.optJSONArray("dates").mapObjects {
+                        com.lephono.bisto.core.CustomDateField(
+                            id = it.optLong("id"),
+                            label = it.optString("l"),
+                            date = it.optString("d"),
+                            remind = it.optBoolean("r", false)
+                        )
+                    }
+                )
             )
         } catch (t: Throwable) {
             Meta()
@@ -299,6 +349,10 @@ object ContactMeta {
                                 }
                             })
                             .put("note", r.noteText)
+                            .put("recur", r.recurrence)
+                            .put("seriesEnd", r.seriesEndAt)
+                            .put("anchorMonth", r.anchorMonth)
+                            .put("anchorDay", r.anchorDay)
                     )
                 }
             })
@@ -315,6 +369,17 @@ object ContactMeta {
                                 .put("f", record.field)
                                 .put("o", record.oldValue)
                                 .put("n", record.newValue)
+                        )
+                    }
+            })
+            o.put("dates", JSONArray().apply {
+                com.lephono.bisto.core.CustomDates
+                    .sanitize(meta.customDates).forEach { field ->
+                        put(
+                            JSONObject().put("id", field.id)
+                                .put("l", field.label)
+                                .put("d", field.date)
+                                .put("r", field.remind)
                         )
                     }
             })
@@ -602,6 +667,49 @@ object ContactMeta {
         if (cal.timeInMillis <= now) cal.add(Calendar.YEAR, 1)
         return cal.timeInMillis
     }
+
+    /**
+     * Item 17: [meta] with its anniversary reminders rebuilt from its
+     * custom date fields — one yearly 09:00 reminder per field whose
+     * remind flag is on, none for the rest. Birthday and one-shot
+     * reminders pass through untouched. Callers save the result and
+     * (re)schedule its reminders exactly like a birthday reminder;
+     * [titleFor] supplies the localised title per field.
+     */
+    fun withCustomDateReminders(
+        meta: Meta,
+        lookupKey: String,
+        contactName: String,
+        titleFor: (com.lephono.bisto.core.CustomDateField) -> String,
+        now: Long = System.currentTimeMillis()
+    ): Meta {
+        val fields = com.lephono.bisto.core.CustomDates
+            .sanitize(meta.customDates)
+        val kept = meta.reminders.filter {
+            it.kind != Reminder.KIND_ANNIVERSARY
+        }
+        val annual = fields.filter { it.remind }.mapNotNull { field ->
+            nextBirthdayMillis(field.date, now)?.let { next ->
+                Reminder(
+                    id = com.lephono.bisto.core.CustomDates
+                        .reminderIdFor(field.id),
+                    title = titleFor(field),
+                    triggerAt = next,
+                    kind = Reminder.KIND_ANNIVERSARY,
+                    birthday = field.date,
+                    contacts = listOf(
+                        com.lephono.bisto.core.ReminderCore.ContactRef(
+                            lookupKey, contactName, ""
+                        )
+                    )
+                )
+            }
+        }
+        return meta.copy(
+            customDates = fields,
+            reminders = kept + annual
+        )
+    }
 }
 
 /**
@@ -633,6 +741,8 @@ object ContactReminders {
     /** Actions as "kind\tname\tnumber" lines, for body + action buttons. */
     const val EXTRA_ACTIONS = "actions"
     const val EXTRA_NOTE = "note"
+    /** #25: recurrence stored value, for the notification body. */
+    const val EXTRA_RECURRENCE = "recurrence"
 
     fun schedule(
         context: Context,
@@ -675,7 +785,9 @@ object ContactReminders {
         for ((lookupKey, meta) in ContactMeta.all(context)) {
             for (reminder in meta.reminders) {
                 val effective = if (
-                    reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY &&
+                    (reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY ||
+                        reminder.kind ==
+                        ContactMeta.Reminder.KIND_ANNIVERSARY) &&
                     reminder.triggerAt <= now
                 ) {
                     val next = ContactMeta.nextBirthdayMillis(reminder.birthday, now)
@@ -818,13 +930,45 @@ object ContactReminders {
         reminder: ContactMeta.Reminder,
         previousOwnerKey: String? = null
     ): List<com.lephono.bisto.core.ReminderCore.Error> {
+        // #25: recurrence belongs to custom reminders only (birthday
+        // / anniversary re-arm yearly by kind); the anchor is pinned
+        // from the trigger when a series is first saved.
+        val recurrence = if (
+            reminder.kind == ContactMeta.Reminder.KIND_CUSTOM
+        ) {
+            reminder.recurrenceKind
+        } else {
+            com.lephono.bisto.core.ReminderCore.Recurrence.NONE
+        }
+        val (anchorMonth, anchorDay) = if (
+            recurrence == com.lephono.bisto.core.ReminderCore.Recurrence.NONE
+        ) {
+            0 to 0
+        } else if (reminder.anchorMonth in 1..12 &&
+            reminder.anchorDay in 1..31
+        ) {
+            reminder.anchorMonth to reminder.anchorDay
+        } else {
+            com.lephono.bisto.core.ReminderCore.anchorFor(reminder.triggerAt)
+        }
         val normalized = reminder.copy(
             contacts = com.lephono.bisto.core.ReminderCore.contactsFor(
                 reminder.contacts, ownerKey, ownerName
             ),
             actions = com.lephono.bisto.core.ReminderCore
                 .normalizeActions(reminder.actions),
-            noteText = reminder.noteText.trim()
+            noteText = reminder.noteText.trim(),
+            recurrence = recurrence.stored,
+            seriesEndAt = if (
+                recurrence ==
+                com.lephono.bisto.core.ReminderCore.Recurrence.NONE
+            ) {
+                0L
+            } else {
+                reminder.seriesEndAt
+            },
+            anchorMonth = anchorMonth,
+            anchorDay = anchorDay
         )
         if (normalized.kind == ContactMeta.Reminder.KIND_CUSTOM) {
             val errors = com.lephono.bisto.core.ReminderCore.validate(
@@ -865,11 +1009,61 @@ object ContactReminders {
     }
 
     /**
-     * Complete (or delete) a reminder: cancel its alarm, remove it
-     * from its owner and remove its temporary note from Notes.
-     * Normal notes are untouched.
+     * Complete a reminder (#25): a recurring series with a future
+     * occurrence ADVANCES — triggerAt moves to the next occurrence,
+     * the alarm re-arms and the temporary note stays — and this
+     * returns true. A one-shot reminder, or a series whose next
+     * occurrence would pass its end date, is removed exactly as
+     * before (alarm cancelled, temp note removed) and this returns
+     * false. Ending a series early is [endSeriesReminder], never a
+     * side effect of completing an occurrence.
      */
-    fun completeReminder(context: Context, ownerKey: String, reminderId: Long) {
+    fun completeReminder(
+        context: Context,
+        ownerKey: String,
+        reminderId: Long
+    ): Boolean {
+        val meta = ContactMeta.load(context, ownerKey)
+        val existing = meta.reminders.firstOrNull { it.id == reminderId }
+            ?: return false
+        if (existing.isRecurring) {
+            val completion = com.lephono.bisto.core.ReminderCore.completion(
+                triggerAt = existing.triggerAt,
+                recurrence = existing.recurrenceKind,
+                now = System.currentTimeMillis(),
+                seriesEndAt = existing.seriesEndAt,
+                anchorDay = existing.anchorDay,
+                anchorMonth = existing.anchorMonth
+            )
+            if (completion is
+                com.lephono.bisto.core.ReminderCore.Completion.Advance
+            ) {
+                cancel(context, ownerKey, existing)
+                val advanced = existing.copy(
+                    triggerAt = completion.nextTriggerAt
+                )
+                ContactMeta.update(context, ownerKey) { m ->
+                    m.copy(
+                        reminders = m.reminders.map {
+                            if (it.id == reminderId) advanced else it
+                        }
+                    )
+                }
+                syncTempNote(context, ownerKey, advanced)
+                schedule(context, ownerKey, meta.contactName, advanced)
+                return true
+            }
+        }
+        endSeriesReminder(context, ownerKey, reminderId)
+        return false
+    }
+
+    /**
+     * End a reminder for good (#25 "end series"; also plain delete):
+     * cancel its alarm, remove it from its owner and remove its
+     * temporary note from Notes. Normal notes are untouched.
+     */
+    fun endSeriesReminder(context: Context, ownerKey: String, reminderId: Long) {
         val existing = ContactMeta.load(context, ownerKey)
             .reminders.firstOrNull { it.id == reminderId }
         if (existing != null) cancel(context, ownerKey, existing)
@@ -910,7 +1104,15 @@ object ContactReminders {
             ),
             triggerAt = triggerAt,
             kind = ContactMeta.Reminder.KIND_CUSTOM,
-            birthday = ""
+            birthday = "",
+            // #25: a follow-up is one extra nudge, not a second
+            // series; completing a due recurring original advances
+            // the series and the follow-up stands beside it.
+            recurrence = com.lephono.bisto.core.ReminderCore
+                .Recurrence.NONE.stored,
+            seriesEndAt = 0L,
+            anchorMonth = 0,
+            anchorDay = 0
         )
         val errors = saveReminder(context, ownerKey, ownerName, followUp)
         if (errors.isNotEmpty()) return null
@@ -990,6 +1192,7 @@ object ContactReminders {
                 }
             )
             putExtra(EXTRA_NOTE, reminder.noteText)
+            putExtra(EXTRA_RECURRENCE, reminder.recurrence)
         }
         // Request code from lookup+id so cancelling one reminder is exact.
         val code = (lookupKey.hashCode() * 31 + reminder.id.hashCode())
@@ -1101,6 +1304,35 @@ class ContactReminderReceiver : BroadcastReceiver() {
                 append("\n")
                 append(noteText)
             }
+            // #25: say it repeats, so Done (= complete this
+            // occurrence, series advances) is not a surprise.
+            val recurrence = com.lephono.bisto.core.ReminderCore
+                .Recurrence.fromStored(
+                    intent.getStringExtra(
+                        ContactReminders.EXTRA_RECURRENCE
+                    )
+                )
+            if (recurrence !=
+                com.lephono.bisto.core.ReminderCore.Recurrence.NONE
+            ) {
+                append("\n")
+                append(
+                    context.getString(
+                        when (recurrence) {
+                            com.lephono.bisto.core.ReminderCore
+                                .Recurrence.DAILY ->
+                                R.string.i28e_recur_daily
+                            com.lephono.bisto.core.ReminderCore
+                                .Recurrence.WEEKLY ->
+                                R.string.i28e_recur_weekly
+                            com.lephono.bisto.core.ReminderCore
+                                .Recurrence.MONTHLY ->
+                                R.string.i28e_recur_monthly
+                            else -> R.string.i28e_recur_yearly
+                        }
+                    )
+                )
+            }
         }
         val builder = NotificationCompat.Builder(context, ContactReminders.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -1111,6 +1343,7 @@ class ContactReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         if (kind != ContactMeta.Reminder.KIND_BIRTHDAY &&
+            kind != ContactMeta.Reminder.KIND_ANNIVERSARY &&
             lookupKey.isNotBlank() && id != 0L
         ) {
             // Done = completion: removes the reminder and its temp note.
@@ -1172,7 +1405,10 @@ class ContactReminderReceiver : BroadcastReceiver() {
         } catch (t: Throwable) {
         }
 
-        if (kind == ContactMeta.Reminder.KIND_BIRTHDAY && lookupKey.isNotBlank()) {
+        if ((kind == ContactMeta.Reminder.KIND_BIRTHDAY ||
+                kind == ContactMeta.Reminder.KIND_ANNIVERSARY) &&
+            lookupKey.isNotBlank()
+        ) {
             val next = ContactMeta.nextBirthdayMillis(
                 birthday, System.currentTimeMillis() + 60_000L
             )

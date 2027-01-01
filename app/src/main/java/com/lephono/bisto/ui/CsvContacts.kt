@@ -601,7 +601,14 @@ private fun csvFieldLabel(field: ContactCsv.Field): String = stringResource(
         ContactCsv.Field.BIRTHDAY -> R.string.birthday
         ContactCsv.Field.COMPANY -> R.string.company
         ContactCsv.Field.JOB_TITLE -> R.string.csv_field_job_title
+        ContactCsv.Field.DEPARTMENT -> R.string.department
         ContactCsv.Field.ADDRESS -> R.string.csv_field_address
+        ContactCsv.Field.STREET -> R.string.street
+        ContactCsv.Field.CITY -> R.string.city
+        ContactCsv.Field.COUNTRY -> R.string.country
+        ContactCsv.Field.POSTAL_CODE -> R.string.postal_code
+        ContactCsv.Field.MAP_LINK -> R.string.map_link
+        ContactCsv.Field.PINNED -> R.string.pinned_label
         ContactCsv.Field.NOTE -> R.string.notes
         ContactCsv.Field.WEBSITES -> R.string.csv_field_websites
         ContactCsv.Field.GROUPS -> R.string.groups
@@ -622,7 +629,14 @@ private fun csvFieldValue(
     ContactCsv.Field.BIRTHDAY -> row.birthday
     ContactCsv.Field.COMPANY -> row.company
     ContactCsv.Field.JOB_TITLE -> row.jobTitle
+    ContactCsv.Field.DEPARTMENT -> row.department
     ContactCsv.Field.ADDRESS -> row.address
+    ContactCsv.Field.STREET -> row.street
+    ContactCsv.Field.CITY -> row.city
+    ContactCsv.Field.COUNTRY -> row.country
+    ContactCsv.Field.POSTAL_CODE -> row.postalCode
+    ContactCsv.Field.MAP_LINK -> row.mapLink
+    ContactCsv.Field.PINNED -> if (row.pinned) "✓" else ""
     ContactCsv.Field.NOTE -> row.note
     ContactCsv.Field.WEBSITES -> row.websites.joinToString(", ")
     ContactCsv.Field.GROUPS -> row.groups.joinToString(", ")

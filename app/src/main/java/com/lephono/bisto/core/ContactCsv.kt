@@ -22,7 +22,15 @@ object ContactCsv {
         val birthday: String = "",
         val company: String = "",
         val jobTitle: String = "",
+        // 1.9.28 item 5: structured job/address parts + local extras.
+        val department: String = "",
         val address: String = "",
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = "",
+        val mapLink: String = "",
+        val pinned: Boolean = false,
         val note: String = "",
         val websites: List<String> = emptyList(),
         val groups: List<String> = emptyList(),
@@ -39,7 +47,9 @@ object ContactCsv {
 
     enum class Field {
         NAME, NICKNAME, PHONES, EMAILS, BIRTHDAY, COMPANY, JOB_TITLE,
-        ADDRESS, NOTE, WEBSITES, GROUPS, TAGS, STARRED, CUSTOM_FIELDS
+        DEPARTMENT, ADDRESS, STREET, CITY, COUNTRY, POSTAL_CODE,
+        MAP_LINK, PINNED, NOTE, WEBSITES, GROUPS, TAGS, STARRED,
+        CUSTOM_FIELDS
     }
 
     /** Fields offered (and shown) before export; NAME is always written. */
@@ -129,7 +139,14 @@ object ContactCsv {
                 Field.BIRTHDAY -> headers.add("Birthday")
                 Field.COMPANY -> headers.add("Company")
                 Field.JOB_TITLE -> headers.add("Job Title")
+                Field.DEPARTMENT -> headers.add("Department")
                 Field.ADDRESS -> headers.add("Address")
+                Field.STREET -> headers.add("Street")
+                Field.CITY -> headers.add("City")
+                Field.COUNTRY -> headers.add("Country")
+                Field.POSTAL_CODE -> headers.add("Postal Code")
+                Field.MAP_LINK -> headers.add("Map Link")
+                Field.PINNED -> headers.add("Pinned")
                 Field.NOTE -> headers.add("Note")
                 Field.WEBSITES ->
                     for (i in 1..webCols) headers.add("Website $i")
@@ -158,7 +175,14 @@ object ContactCsv {
                     Field.BIRTHDAY -> cells.add(row.birthday)
                     Field.COMPANY -> cells.add(row.company)
                     Field.JOB_TITLE -> cells.add(row.jobTitle)
+                    Field.DEPARTMENT -> cells.add(row.department)
                     Field.ADDRESS -> cells.add(row.address)
+                    Field.STREET -> cells.add(row.street)
+                    Field.CITY -> cells.add(row.city)
+                    Field.COUNTRY -> cells.add(row.country)
+                    Field.POSTAL_CODE -> cells.add(row.postalCode)
+                    Field.MAP_LINK -> cells.add(row.mapLink)
+                    Field.PINNED -> cells.add(if (row.pinned) "TRUE" else "FALSE")
                     Field.NOTE -> cells.add(row.note)
                     Field.WEBSITES -> for (i in 0 until webCols) {
                         cells.add(row.websites.getOrElse(i) { "" })
@@ -191,7 +215,8 @@ object ContactCsv {
 
     private enum class Column {
         NAME, FIRST_NAME, MIDDLE_NAME, LAST_NAME, PREFIX, SUFFIX, NICKNAME,
-        PHONE, EMAIL, BIRTHDAY, COMPANY, JOB_TITLE, ADDRESS, NOTE, WEBSITE,
+        PHONE, EMAIL, BIRTHDAY, COMPANY, JOB_TITLE, DEPARTMENT, ADDRESS,
+        STREET, CITY, COUNTRY, POSTAL_CODE, MAP_LINK, PINNED, NOTE, WEBSITE,
         GROUPS, TAGS, STARRED, CUSTOM_FIELDS, CUSTOM_SINGLE, IGNORED, UNKNOWN
     }
 
@@ -346,7 +371,14 @@ object ContactCsv {
             birthday = birthday,
             company = first(Column.COMPANY),
             jobTitle = first(Column.JOB_TITLE),
+            department = first(Column.DEPARTMENT),
             address = values(Column.ADDRESS).joinToString(", "),
+            street = first(Column.STREET),
+            city = first(Column.CITY),
+            country = first(Column.COUNTRY),
+            postalCode = first(Column.POSTAL_CODE),
+            mapLink = first(Column.MAP_LINK),
+            pinned = values(Column.PINNED).any { parseBoolean(it) },
             note = values(Column.NOTE).joinToString("\n"),
             websites = values(Column.WEBSITE)
                 .flatMap { splitMulti(it) }
@@ -457,7 +489,9 @@ object ContactCsv {
             isType = true
             base = base.removeSuffix(" type").trim()
         }
-        base = base.replace(Regex("\\s*\\d+$"), "").trim()
+        // "Address 1 - Street" -> "address street" (item 5 parts).
+        base = base.replace(Regex("\\s+\\d+\\s+"), " ")
+            .replace(Regex("\\s*\\d+$"), "").trim()
         if (isType) return Column.IGNORED
         return ALIASES[base] ?: Column.UNKNOWN
     }
@@ -510,8 +544,31 @@ object ContactCsv {
         )
         put(
             Column.ADDRESS, "Address", "Home Address", "Work Address",
-            "العنوان", "Adresse", "Anschrift", "Straße"
+            "العنوان", "Adresse", "Anschrift"
         )
+        // Item 5 structured address/job parts (Google CSV uses
+        // "Address 1 - Street" etc.; classify strips the index and the
+        // "Address" prefix is aliased here in full).
+        put(
+            Column.DEPARTMENT, "Department", "Organization Department",
+            "القسم", "Abteilung"
+        )
+        put(
+            Column.STREET, "Street", "Street Address", "Address Street",
+            "الشارع", "Straße", "Strasse"
+        )
+        put(Column.CITY, "City", "Address City", "المدينة", "Stadt", "Ort")
+        put(
+            Column.COUNTRY, "Country", "Address Country", "الدولة",
+            "البلد", "Land"
+        )
+        put(
+            Column.POSTAL_CODE, "Postal Code", "Postcode", "ZIP",
+            "Zip Code", "Address Postal Code", "الرمز البريدي", "PLZ",
+            "Postleitzahl"
+        )
+        put(Column.MAP_LINK, "Map Link", "Maps Link", "رابط الخريطة")
+        put(Column.PINNED, "Pinned", "Pin", "مثبت", "Angeheftet")
         put(Column.NOTE, "Note", "Notes", "ملاحظات", "ملحوظة", "Notiz", "Notizen")
         put(
             Column.WEBSITE, "Website", "Web Site", "URL", "Web", "الموقع",
@@ -535,9 +592,7 @@ object ContactCsv {
         )
         // Kept as custom fields rather than dropped.
         put(
-            Column.CUSTOM_SINGLE, "Anniversary", "Department",
-            "Organization Department", "Gender", "القسم", "Abteilung",
-            "Jahrestag"
+            Column.CUSTOM_SINGLE, "Anniversary", "Gender", "Jahrestag"
         )
         // Recognised metadata with no importable contact value.
         put(
@@ -545,8 +600,7 @@ object ContactCsv {
             "Phonetic Last Name", "File As", "Photo", "Relation", "Event",
             "IM", "SIP", "Directory Server", "Mileage", "Hobby",
             "Sensitivity", "Priority", "Subject", "Keywords", "Location",
-            "Language", "Initials", "Billing Information", "City", "State",
-            "Postal Code", "Country", "المدينة", "الدولة", "Stadt", "Land"
+            "Language", "Initials", "Billing Information", "State"
         )
     }
 
@@ -752,7 +806,14 @@ object ContactCsv {
         scalar(Field.BIRTHDAY, imported.birthday, existing.birthday)
         scalar(Field.COMPANY, imported.company, existing.company)
         scalar(Field.JOB_TITLE, imported.jobTitle, existing.jobTitle)
+        scalar(Field.DEPARTMENT, imported.department, existing.department)
         scalar(Field.ADDRESS, imported.address, existing.address)
+        scalar(Field.STREET, imported.street, existing.street)
+        scalar(Field.CITY, imported.city, existing.city)
+        scalar(Field.COUNTRY, imported.country, existing.country)
+        scalar(Field.POSTAL_CODE, imported.postalCode, existing.postalCode)
+        scalar(Field.MAP_LINK, imported.mapLink, existing.mapLink)
+        if (imported.pinned && !existing.pinned) out.add(Field.PINNED)
         if (imported.note.isNotBlank() &&
             !existing.note.contains(imported.note)
         ) {
@@ -789,7 +850,8 @@ object ContactCsv {
     fun defaultMergeFields(imported: Row, existing: Row): Set<Field> {
         val additive = setOf(
             Field.PHONES, Field.EMAILS, Field.NOTE, Field.WEBSITES,
-            Field.GROUPS, Field.TAGS, Field.STARRED, Field.CUSTOM_FIELDS
+            Field.GROUPS, Field.TAGS, Field.STARRED, Field.CUSTOM_FIELDS,
+            Field.PINNED
         )
         return availableMergeFields(imported, existing).filter { field ->
             field in additive || when (field) {
@@ -798,7 +860,13 @@ object ContactCsv {
                 Field.BIRTHDAY -> existing.birthday.isBlank()
                 Field.COMPANY -> existing.company.isBlank()
                 Field.JOB_TITLE -> existing.jobTitle.isBlank()
+                Field.DEPARTMENT -> existing.department.isBlank()
                 Field.ADDRESS -> existing.address.isBlank()
+                Field.STREET -> existing.street.isBlank()
+                Field.CITY -> existing.city.isBlank()
+                Field.COUNTRY -> existing.country.isBlank()
+                Field.POSTAL_CODE -> existing.postalCode.isBlank()
+                Field.MAP_LINK -> existing.mapLink.isBlank()
                 else -> false
             }
         }.toSet()

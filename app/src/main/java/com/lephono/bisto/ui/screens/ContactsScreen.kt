@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +64,7 @@ import com.lephono.bisto.core.Search
 import com.lephono.bisto.data.ContactExtras
 import com.lephono.bisto.data.ContactMeta
 import com.lephono.bisto.data.ContactTags
+import com.lephono.bisto.data.ContactUndo
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.Db
 import com.lephono.bisto.data.GroupImages
@@ -70,6 +73,8 @@ import com.lephono.bisto.data.GroupsRepo
 import com.lephono.bisto.platform.Dialer
 import com.lephono.bisto.platform.SmsCompose
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.DuplicateFinderDialog
+import com.lephono.bisto.ui.QrScanImportDialog
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.GroupSourceBadge
 import com.lephono.bisto.ui.groupSavedWhere
@@ -105,7 +110,10 @@ fun ContactsScreen(
     var groupImage by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
     var newNumber by remember { mutableStateOf("") }
-    var undo by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    // Item 4: full snapshots (contact + pin/local meta), not name+number.
+    var undo by remember {
+        mutableStateOf<List<ContactUndo.Snapshot>>(emptyList())
+    }
     var confirmingBlockSelected by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<Group?>(null) }
     var editGroupTitle by remember { mutableStateOf("") }
@@ -124,6 +132,10 @@ fun ContactsScreen(
     var blockedTab by rememberSaveable { mutableStateOf(false) }
     var editGroupHidden by remember { mutableStateOf(false) }
     var metaTick by remember { mutableStateOf(0) }
+    // 1.9.28: duplicate finder + QR import entry points (overflow menu).
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showDuplicates by remember { mutableStateOf(false) }
+    var showQrImport by remember { mutableStateOf(false) }
 
     val contacts = model.contacts.collectAsState().value
     val styles = model.styles.collectAsState().value
@@ -139,6 +151,13 @@ fun ContactsScreen(
     val effectiveGroupFilter =
         if (visibleSystemGroups.any { it.id == groupFilter }) groupFilter else -1L
     val arabicDigits = model.settings.collectAsState().value.arabicDigits
+    // 1.9.28 item 1: the Group messaging feature toggle gates messaging
+    // a whole contact group at once. While off, "message all" disappears
+    // (header + chooser) and sendGroupMessage refuses multi-recipient
+    // sends; messaging one member at a time keeps working. Message
+    // groups in the Messages tab are a separate concept, untouched.
+    val groupMessagingOn = model.settings.collectAsState().value
+        .featureEnabled(com.lephono.bisto.core.Settings.FEATURE_GROUP_MESSAGING)
     val blockedNow = model.blocked.collectAsState().value
     val myMembership = model.myMembership.collectAsState().value
     val calls = model.calls.collectAsState().value
@@ -316,6 +335,43 @@ fun ContactsScreen(
                         onClick = { graphTab = true; blockedTab = false },
                         label = { Text(stringResource(R.string.rg_open_graph)) }
                     )
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(
+                                lephonoActionIcon("more"),
+                                contentDescription = stringResource(
+                                    R.string.i28d_dup_title
+                                )
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(R.string.i28d_dup_title)
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDuplicates = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(R.string.i28d_qr_scan)
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showQrImport = true
+                                }
+                            )
+                        }
+                    }
                 }
             } else {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -459,10 +515,11 @@ fun ContactsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = {
-                            for ((name, number) in undo) {
-                                ContactsWriter.add(context, name, number)
+                            for (snapshot in undo) {
+                                ContactUndo.restore(context, snapshot)
                             }
                             undo = emptyList()
+                            metaTick++
                             model.refreshContacts()
                         }) { Text(stringResource(R.string.undo)) }
                     }
@@ -559,7 +616,10 @@ fun ContactsScreen(
                                     Text(stringResource(R.string.call_ellipsis))
                                 }
                             }
-                            TextButton(
+                            // Message-all only while the toggle is on; a
+                            // single reachable number is not a group send
+                            // and stays available either way.
+                            if (reachable.size <= 1 || groupMessagingOn) TextButton(
                                 enabled = reachable.isNotEmpty(),
                                 onClick = {
                                     sendGroupMessage(
@@ -1039,6 +1099,26 @@ fun ContactsScreen(
         }
     }
 
+    if (showDuplicates) {
+        DuplicateFinderDialog(
+            contacts = contacts,
+            onMerged = {
+                metaTick++
+                model.refreshContacts()
+            },
+            onDismiss = { showDuplicates = false }
+        )
+    }
+    if (showQrImport) {
+        QrScanImportDialog(
+            onImported = {
+                metaTick++
+                model.refreshContacts()
+            },
+            onDismiss = { showQrImport = false }
+        )
+    }
+
     if (confirmingBlockSelected) {
         val chosen = contacts.filter { selected.contains(it.lookupKey) }
         val numbers = chosen.flatMap { c -> c.numbers.map { it.number } }
@@ -1515,7 +1595,7 @@ fun ContactsScreen(
             title = { Text(stringResource(R.string.message_person, messageChoice.title)) },
             text = {
                 Column {
-                    TextButton(onClick = {
+                    if (groupMessagingOn) TextButton(onClick = {
                         choosingMessageFor = null
                         sendGroupMessage(context, options.map { it.second })
                     }) { Text(stringResource(R.string.message_all, options.size)) }
@@ -1576,16 +1656,21 @@ fun ContactsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val doomed = contacts.filter { selected.contains(it.lookupKey) }
-                    val snapshot = doomed.map { it.name to (it.primary?.number ?: "") }
-                    for (c in doomed) {
+                    // Item 4: snapshot contact + pin/local meta BEFORE
+                    // deleting; undo restores all of it onto the new
+                    // lookup key. The pin is not cleared here — the
+                    // snapshot carries it, and prunePinned cleans the
+                    // ghost pin if undo is never tapped.
+                    val snapshots = doomed.map {
+                        ContactUndo.capture(context, it)
+                    }
+                    val deleted = ArrayList<ContactUndo.Snapshot>()
+                    for ((c, snapshot) in doomed.zip(snapshots)) {
                         if (ContactsWriter.delete(context, c.lookupKey)) {
-                            // Item 6: a deleted contact's pin is cleaned
-                            // (undo re-creates name+number only).
-                            ContactMeta.setPinned(
-                                context, c.lookupKey, false, c.name
-                            )
+                            deleted.add(snapshot)
                         }
                     }
+                    val snapshot = deleted
                     metaTick++
                     undo = snapshot
                     selected = emptySet()
@@ -1780,6 +1865,21 @@ fun sendGroupMessage(context: android.content.Context, numbers: List<String>) {
         val digits = Phones.digits(number)
         if (number.trim().startsWith("+")) "+$digits" else digits
     }.filter { it.isNotEmpty() }.distinct()
+    // 1.9.28 item 1 belt-and-braces: the UI hides message-all while the
+    // Group messaging toggle is off; refuse here too so no other caller
+    // can send to a whole group. Single-recipient sends always pass.
+    val featureOn = try {
+        com.lephono.bisto.data.Prefs(context).load()
+            .featureEnabled(com.lephono.bisto.core.Settings.FEATURE_GROUP_MESSAGING)
+    } catch (t: Throwable) {
+        true
+    }
+    if (!com.lephono.bisto.core.FeatureTogglesAudit.groupMessageAllowed(
+            featureOn, clean.size
+        )
+    ) {
+        return
+    }
     when {
         clean.isEmpty() -> Unit
         clean.size == 1 -> SmsCompose.open(context, clean.first())

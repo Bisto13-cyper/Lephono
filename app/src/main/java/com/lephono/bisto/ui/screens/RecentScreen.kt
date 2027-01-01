@@ -78,10 +78,12 @@ import com.lephono.bisto.data.SmsRepo
 import com.lephono.bisto.data.VoicemailRepo
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsCompose
+import com.lephono.bisto.ui.ActivityReportCard
 import com.lephono.bisto.ui.Avatar
 import com.lephono.bisto.ui.CallSimBadge
 import com.lephono.bisto.ui.rememberCallSimCandidates
 import com.lephono.bisto.ui.BlockedLabel
+import com.lephono.bisto.ui.ReputationRowLabel
 import com.lephono.bisto.ui.HistoryToggleHeader
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.Format
@@ -196,6 +198,29 @@ fun RecentScreen(
         }
     }
     val withDays = remember(groups) { groups.map { it to Format.dayLabel(it.latest.date) } }
+    // 1.9.28 caller reputation for history rows: one history load for
+    // the whole list; saved contacts are never labelled.
+    var reputationByNumber by remember {
+        mutableStateOf<Map<String, com.lephono.bisto.core.CallerReputation.Assessment>>(
+            emptyMap()
+        )
+    }
+    LaunchedEffect(groups) {
+        reputationByNumber = withContext(Dispatchers.IO) {
+            try {
+                val numbers = groups.map { it.latest.number }
+                    .filter { it.isNotBlank() }.distinct()
+                val contactNumbers = numbers.filter {
+                    model.nameFor(it) != null
+                }.toSet()
+                com.lephono.bisto.data.ReputationLookup.assessAll(
+                    context, numbers, contactNumbers
+                )
+            } catch (t: Throwable) {
+                emptyMap()
+            }
+        }
+    }
 
     // Missed-call repeat reminder: once per missed call (watermark in
     // CallNotes), scheduled when Recent is opened. The in-call service could
@@ -500,7 +525,14 @@ fun RecentScreen(
                 )
             }
             item { TalkTimeCard(model = model, calls = visible, arabic = arabic) }
-            item {
+            // #28 periodic activity report (every N days, owner's
+            // choice) with stored reports.
+            item { ActivityReportCard() }
+            // 1.9.28 item 1: no vault entry while its feature toggle is off.
+            if (settings.featureEnabled(
+                    com.lephono.bisto.core.Settings.FEATURE_CODES_VAULT
+                )
+            ) item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -744,6 +776,7 @@ fun RecentScreen(
                     blocked = com.lephono.bisto.data.BlocklistRepo
                         .matches(call.number, blockedNow),
                     unknown = rowName == null,
+                    reputation = reputationByNumber[call.number],
                     onDetails = { detailsFor = call },
                     selected = selected.contains(call.id),
                     count = group.calls.size,
@@ -1041,6 +1074,7 @@ private fun CallRowItem(
     name: String?,
     blocked: Boolean = false,
     unknown: Boolean = false,
+    reputation: com.lephono.bisto.core.CallerReputation.Assessment? = null,
     onDetails: (() -> Unit)? = null,
     selected: Boolean,
     count: Int = 1,
@@ -1161,6 +1195,9 @@ private fun CallRowItem(
                 // Which SIM this call used; "SIM ?" when the log did
                 // not record one — never a guess.
                 CallSimBadge(result = simResult)
+                if (reputation != null && !blocked) {
+                    ReputationRowLabel(reputation)
+                }
             }
             if (!note.isNullOrBlank()) {
                 LinkifiedText(

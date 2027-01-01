@@ -41,12 +41,17 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- 1.8 app lock: framework BiometricPrompt (fingerprint/face + PIN fallback). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- 1.9.28 QR contact import: camera only while the scanner is open,
+         runtime-asked there; images are decoded on-device, never uploaded
+         (no INTERNET). Picking an image needs no permission. -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- (RECEIVE_BOOT_COMPLETED above also re-arms the 1.8 scheduled backup.) -->
     <!-- MANAGE_OWN_CALLS above is only the Android 14+ prerequisite for the
          phoneCall foreground-service type; Lephono is not a self-managed VoIP
          ConnectionService and places carrier calls through Telecom. -->
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>
         <intent>
@@ -98,10 +103,11 @@
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- No MAIN/LAUNCHER here (1.9.28 app-icon variants): the
+                 launcher entry is one of the activity-aliases below,
+                 exactly one enabled at a time. Explicit intents to
+                 MainActivity (widgets, notifications, dialer role)
+                 are unaffected by the chosen icon. -->
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -124,6 +130,108 @@
                 <data android:scheme="tel" />
             </intent-filter>
         </activity>
+
+
+        <!-- 1.9.28 app-icon variants (platform/AppIconSwitcher.kt):
+             exactly one alias enabled; switching enables the target
+             first, then disables the rest. -->
+        <activity-alias
+            android:name=".MainActivityAliasDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasOcean"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ocean"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_ocean"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasSunset"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sunset"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_sunset"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasGrape"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_grape"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_grape"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasMint"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_mint"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_mint"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasRose"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rose"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_rose"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasMono"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_mono"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_mono"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".ui.InCallActivity"
@@ -301,6 +409,37 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_recent_calls_info" />
+        </receiver>
+
+        <!-- 1.9.28 scheduled SMS alarm + boot re-arm (data/ScheduledSmsStore.kt). -->
+        <receiver
+            android:name=".data.ScheduledSmsReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 1.9.28 periodic activity report alarm + boot re-arm (data/ActivityReportStore.kt). -->
+        <receiver
+            android:name=".data.ActivityReportReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 1.9.28 upcoming-events home-screen widget. -->
+        <receiver
+            android:name=".platform.widgets.EventsWidget"
+            android:exported="false"
+            android:label="@string/i28f_widget_events_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_events_info" />
         </receiver>
     </application>
 </manifest>

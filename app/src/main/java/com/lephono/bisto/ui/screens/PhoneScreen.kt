@@ -357,6 +357,15 @@ fun PhoneScreen(
 
     val calls = model.calls.collectAsState().value
     val settings = model.settings.collectAsState().value
+    // 1.9.28 item 1: the Smart search feature toggle genuinely gates
+    // SmartSearch. While off, no smart hits are computed or shown, the
+    // filter chips disappear, and plain T9 contact search (below) is
+    // the whole search - exactly the pre-smart-search behaviour.
+    val smartSearchOn = com.lephono.bisto.core.FeatureTogglesAudit.smartSearchActive(
+        settings.featureEnabled(
+            com.lephono.bisto.core.Settings.FEATURE_SMART_SEARCH
+        )
+    )
     // Existing T9 contact search, kept as a safety net under SmartSearch.
     val results: List<Contact> = remember(number, contacts) {
         if (number.length >= 2) Search.contacts(contacts, number).take(8) else emptyList()
@@ -371,8 +380,8 @@ fun PhoneScreen(
     var timedNotes by remember {
         mutableStateOf<List<Triple<Long, String, String>>>(emptyList())
     }
-    LaunchedEffect(number) {
-        if (number.length >= 2) {
+    LaunchedEffect(number, smartSearchOn) {
+        if (smartSearchOn && number.length >= 2) {
             callNotes = withContext(Dispatchers.IO) {
                 runCatching { CallNotes.all(context) }.getOrDefault(emptyMap())
             }
@@ -383,8 +392,8 @@ fun PhoneScreen(
             }
         }
     }
-    val smartHits = remember(number, contacts, calls, callNotes, timedNotes) {
-        if (number.length < 2) {
+    val smartHits = remember(number, contacts, calls, callNotes, timedNotes, smartSearchOn) {
+        if (!smartSearchOn || number.length < 2) {
             emptyList()
         } else {
             val noteNumbers = HashMap<Long, String>()
@@ -413,8 +422,11 @@ fun PhoneScreen(
         }
     }
     // T9 contacts SmartSearch did not already surface (by lookup or number).
-    val extraT9 = remember(results, smartHits, searchFilter) {
-        if (searchFilter != 0 && searchFilter != 1) {
+    // Smart search off: plain T9 is the whole result list.
+    val extraT9 = remember(results, smartHits, searchFilter, smartSearchOn) {
+        if (!smartSearchOn) {
+            results
+        } else if (searchFilter != 0 && searchFilter != 1) {
             emptyList()
         } else {
             val hitLookups = smartHits.map { it.contactLookup }.filter { it.isNotBlank() }.toSet()
@@ -584,8 +596,9 @@ fun PhoneScreen(
             if (number.length >= 2) {
                 Column(Modifier.fillMaxSize()) {
                     // Smart-search filter chips: All / Contacts / Recents /
-                    // Notes / Unknown.
-                    Row(
+                    // Notes / Unknown. Hidden while the Smart search
+                    // feature toggle is off (plain T9 needs no filters).
+                    if (smartSearchOn) Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
@@ -1158,7 +1171,11 @@ fun PhoneScreen(
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     Row {
-                    IconButton(onClick = onOpenCodes) {
+                    // 1.9.28 item 1: no vault entry while its toggle is off.
+                    if (settings.featureEnabled(
+                            com.lephono.bisto.core.Settings.FEATURE_CODES_VAULT
+                        )
+                    ) IconButton(onClick = onOpenCodes) {
                         Icon(
                             lephonoActionIcon("lock"),
                             contentDescription = stringResource(R.string.important_codes)

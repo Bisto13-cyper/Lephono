@@ -20,7 +20,7 @@ object UpcomingEvents {
      */
     const val WINDOW_DAYS: Long = 7
 
-    enum class Kind { BIRTHDAY, REMINDER, CALL_REMINDER }
+    enum class Kind { BIRTHDAY, REMINDER, CALL_REMINDER, CUSTOM_DATE }
 
     data class BirthdayInput(
         val contactId: Long,
@@ -30,6 +30,24 @@ object UpcomingEvents {
         val initials: String,
         /** Stored value: YYYY-MM-DD or --MM-DD (see [Birthday]). */
         val birthday: String
+    )
+
+    /**
+     * Item 17: one anniversary / custom date field of one contact.
+     * [date] is the stored YYYY-MM-DD / --MM-DD value; the event is
+     * its next yearly occurrence inside the window, titled by the
+     * owner's [label] with the contact name as subtitle.
+     */
+    data class CustomDateInput(
+        val contactId: Long,
+        val lookupKey: String,
+        val name: String,
+        val photoUri: String?,
+        val initials: String,
+        /** Stable field id (CustomDateField.id) for de-duplication. */
+        val fieldId: Long,
+        val label: String,
+        val date: String
     )
 
     data class ReminderInput(
@@ -50,7 +68,15 @@ object UpcomingEvents {
          * birthday: when the birthday itself is listed for the same day,
          * the reminder is the same event and must not appear twice.
          */
-        val isBirthdayReminder: Boolean = false
+        val isBirthdayReminder: Boolean = false,
+        /**
+         * Item 17: identity of the annual event this reminder belongs
+         * to — "birthday:<lookupKey>" or "date:<lookupKey>:<fieldId>".
+         * When that event itself is listed for the same day, the
+         * reminder is the same event and must not appear twice.
+         * Blank = an ordinary one-shot reminder.
+         */
+        val annualKey: String = ""
     )
 
     data class Event(
@@ -108,7 +134,8 @@ object UpcomingEvents {
         zone: ZoneId,
         birthdays: List<BirthdayInput>,
         reminders: List<ReminderInput>,
-        limit: Int = 100
+        limit: Int = 100,
+        customDates: List<CustomDateInput> = emptyList()
     ): List<Event> {
         val out = ArrayList<Event>()
 
@@ -144,10 +171,54 @@ object UpcomingEvents {
             )
         }
 
+        val seenCustomDates = HashSet<String>()
+        for (input in customDates) {
+            val identity = input.lookupKey + ":" + input.fieldId
+            if (!seenCustomDates.add(identity)) continue
+            val date = nextBirthdayDate(input.date, today) ?: continue
+            val daysUntil = ChronoUnit.DAYS.between(today, date)
+            if (daysUntil > WINDOW_DAYS) continue
+            val startYear = Birthday.parse(input.date)?.year
+            out.add(
+                Event(
+                    id = "customdate-" + identity,
+                    kind = Kind.CUSTOM_DATE,
+                    title = input.label.ifBlank { input.name },
+                    subtitle = input.name,
+                    date = date,
+                    sortMillis = date.atTime(9, 0).atZone(zone)
+                        .toInstant().toEpochMilli(),
+                    triggerAt = null,
+                    daysUntil = daysUntil,
+                    turningAge = startYear?.let { date.year - it }
+                        ?.takeIf { it > 0 },
+                    contactId = input.contactId,
+                    lookupKey = input.lookupKey,
+                    number = "",
+                    photoUri = input.photoUri,
+                    initials = input.initials
+                )
+            )
+        }
+
         val birthdayDays = out
             .filter { it.kind == Kind.BIRTHDAY }
             .map { it.lookupKey to it.date }
             .toSet()
+        // Annual events listed above, by reminder identity + day.
+        val annualDays = HashSet<Pair<String, LocalDate>>()
+        for (event in out) {
+            when (event.kind) {
+                Kind.BIRTHDAY -> annualDays.add(
+                    ("birthday:" + event.lookupKey) to event.date
+                )
+                Kind.CUSTOM_DATE -> annualDays.add(
+                    ("date:" + event.id.removePrefix("customdate-")) to
+                        event.date
+                )
+                else -> Unit
+            }
+        }
         val seenReminders = HashSet<String>()
         for (input in reminders) {
             if (!seenReminders.add(input.id)) continue
@@ -155,9 +226,16 @@ object UpcomingEvents {
                 .atZone(zone).toLocalDate()
             val daysUntil = ChronoUnit.DAYS.between(today, date)
             if (daysUntil > WINDOW_DAYS) continue
-            if (daysUntil < 0 && input.isBirthdayReminder) continue
+            val annual = input.isBirthdayReminder ||
+                input.annualKey.isNotBlank()
+            if (daysUntil < 0 && annual) continue
             if (input.isBirthdayReminder &&
                 (input.lookupKey to date) in birthdayDays
+            ) {
+                continue
+            }
+            if (input.annualKey.isNotBlank() &&
+                (input.annualKey to date) in annualDays
             ) {
                 continue
             }

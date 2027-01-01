@@ -104,6 +104,11 @@ import com.lephono.bisto.data.NotesStore
 import com.lephono.bisto.data.Prefs
 import com.lephono.bisto.data.SavedThemes
 import com.lephono.bisto.data.ScheduledBackup
+import com.lephono.bisto.data.SelfCheckPrefs
+import com.lephono.bisto.ui.AppIconSection
+import com.lephono.bisto.ui.AutoThemeSection
+import com.lephono.bisto.ui.CustomFontSection
+import com.lephono.bisto.ui.ThemePresetGallerySection
 import com.lephono.bisto.platform.Diagnostics
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Role
@@ -412,10 +417,17 @@ private fun SettingsCategoryScreen(
                             !Role.isCallScreeningActive(context)
                     }
                     listOf(
-                        "permissions", "defaults", "notifications", "storage",
+                        "permissions", "permaudit", "defaults",
+                        "notifications", "storage",
                         "memory", "icons", "diagnostics", "features",
-                        "applock"
+                        "applock", "selfcheck"
                     ).filter { it != "defaults" || anyRoleMissing }
+                        // Self-check stays hidden until revealed by
+                        // tapping the version in About three times.
+                        .filter {
+                            it != "selfcheck" ||
+                                SelfCheckPrefs.isRevealed(context)
+                        }
                         .forEach { key ->
                         HorizontalDivider()
                         ManagerNavRow(
@@ -431,6 +443,8 @@ private fun SettingsCategoryScreen(
                                 "diagnostics" -> R.string.s18_diag_body
                                 "features" -> R.string.s18_features_body
                                 "applock" -> R.string.s18_lock_body
+                                "permaudit" -> R.string.i28a_permaudit_body
+                                "selfcheck" -> R.string.i28a_selfcheck_body
                                 else -> null
                             }
                         ) { onOpenManager(key) }
@@ -1050,6 +1064,8 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "blockedsettings" to R.string.blocked_list,
     "recentgeneral" to R.string.settings_recent_general,
     "notesgeneral" to R.string.settings_notes_general,
+    "permaudit" to R.string.i28a_permaudit_title,
+    "selfcheck" to R.string.i28a_selfcheck_title,
     "about" to R.string.about
 )
 
@@ -1134,6 +1150,11 @@ private fun ManagerScreen(
             "blockedsettings" -> BlockedSettingsManager(model, onOpenBlocked)
             "recentgeneral" -> RecentGeneralManager(model, settings, set)
             "notesgeneral" -> NotesGeneralManager(onOpenManager)
+            "permaudit" -> PermissionAuditManager()
+            "selfcheck" -> SelfCheckManager(
+                onHidden = onBack,
+                onOpenPermissionAudit = { onOpenManager("permaudit") }
+            )
             "about" -> AboutManager()
             else -> if (manager.startsWith("theme:")) {
                 ThemeManager(
@@ -1797,6 +1818,15 @@ SectionCard {
         }
     )
 }
+    // 1.9.28 phone sections: call forwarding, ringtone/vibration per
+    // group and SIM, call-duration guard, caller reputation.
+    val phoneLines = model.lines.collectAsState().value
+    val phoneGroups = model.myGroups.collectAsState().value +
+        model.systemGroups.collectAsState().value
+    CallForwardingSection(phoneLines)
+    RingtoneVibrationSection(phoneGroups, phoneLines)
+    CallDurationGuardSection()
+    ReputationInfoSection()
 }
 
 @Composable
@@ -3039,7 +3069,18 @@ SectionCard {
             }
         },
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // 1.9.28: three taps reveal the hidden self-check row.
+        modifier = Modifier.clickable {
+            val outcome = SelfCheckPrefs.onVersionTap(context)
+            if (outcome.revealedNow) {
+                android.widget.Toast.makeText(
+                    context,
+                    R.string.i28a_selfcheck_revealed,
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     )
 }
 }
@@ -4447,6 +4488,9 @@ private fun ThemeManager(
                 }
             )
         }
+        // 1.9.28 scoped: preset gallery + custom font for this section.
+        ThemePresetGallerySection(settings, set, scopedSection)
+        CustomFontSection(settings, set, scopedSection)
         return
     }
 
@@ -4809,6 +4853,13 @@ private fun ThemeManager(
             )
         }
     }
+
+    // 1.9.28 global theme sections: preset gallery, automatic
+    // day/night theme, custom fonts, app icon.
+    ThemePresetGallerySection(settings, set)
+    AutoThemeSection(settings, set)
+    CustomFontSection(settings, set)
+    AppIconSection()
 
     if (savingTheme) {
         SaveThemeDialog(
@@ -5364,6 +5415,22 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     var exportKind by remember { mutableStateOf(Backup.SectionKind.GRAPH) }
     var importKind by remember { mutableStateOf(Backup.SectionKind.GRAPH) }
     var applying by remember { mutableStateOf(false) }
+    // 1.9.28 backup encryption / secrets / verify state.
+    var exportOptions by remember {
+        mutableStateOf(Backup.ExportOptions())
+    }
+    var showEncryptDialog by remember { mutableStateOf(false) }
+    var showPlainSecretsDialog by remember { mutableStateOf(false) }
+    var pendingEncrypted by remember {
+        mutableStateOf<Pair<String, Backup.SectionKind?>?>(null)
+    }
+    var pendingPlainSecrets by remember {
+        mutableStateOf<Pair<Backup.Restored, Backup.SectionKind?>?>(null)
+    }
+    var pendingAllowSecrets by remember { mutableStateOf(false) }
+    var keepCount by remember {
+        mutableStateOf(ScheduledBackup.keepCount(context))
+    }
 
     val prefs = remember { Prefs(context) }
     var folderUri by remember { mutableStateOf(prefs.backupFolderUri()) }
@@ -5378,18 +5445,89 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         status = null
     }
 
-    fun writeExport(uri: android.net.Uri, produce: () -> String) {
+    /** Route a parsed backup to full preview or one section. */
+    fun routeParsed(restored: Backup.Restored, kind: Backup.SectionKind?) {
+        if (kind == null) {
+            showPending(restored)
+        } else if (!Backup.hasSectionData(kind, restored)) {
+            status = context.getString(
+                R.string.bk6_import_no_data,
+                context.getString(backupSectionTitleRes(kind))
+            )
+            pendingSection = null
+        } else {
+            pendingSection = kind to Backup.sliceForSection(kind, restored)
+            status = null
+        }
+    }
+
+    /**
+     * Import gate (1.9.28): encrypted files ask for the password,
+     * checksum mismatches are refused, plaintext secrets need an
+     * explicit confirmation before they may be restored.
+     */
+    fun handleImportText(text: String, kind: Backup.SectionKind?) {
+        pendingAllowSecrets = false
+        if (Backup.isEncrypted(text)) {
+            pendingEncrypted = text to kind
+            return
+        }
+        if (Backup.checksumState(text) == Backup.Checksum.MISMATCH) {
+            status = context.getString(R.string.i28b_checksum_mismatch)
+            pendingRestore = null
+            pendingSection = null
+            return
+        }
+        val restored = Backup.parse(text)
+        if (restored.isEmpty) {
+            status = context.getString(
+                when (Backup.inspect(text)) {
+                    Backup.Inspection.TOO_NEW -> R.string.backup_too_new
+                    Backup.Inspection.NOT_A_BACKUP,
+                    Backup.Inspection.EMPTY ->
+                        R.string.backup_not_importable
+                    Backup.Inspection.OK -> R.string.backup_failed
+                }
+            )
+            pendingRestore = null
+            pendingSection = null
+            return
+        }
+        if (restored.secrets?.isEmpty == false && !restored.fromEncrypted) {
+            pendingPlainSecrets = restored to kind
+            return
+        }
+        routeParsed(restored, kind)
+    }
+
+    fun writeExport(
+        uri: android.net.Uri,
+        options: Backup.ExportOptions,
+        produce: () -> String
+    ) {
         scope.launch {
             status = try {
                 val text = withContext(Dispatchers.IO) { produce() }
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("no output stream")
+                // Verify before write (item 38): test-read the exact
+                // bytes; a backup that does not verify is not written.
+                val verification = withContext(Dispatchers.IO) {
+                    Backup.verify(text, options.password)
                 }
-                context.getString(R.string.backup_done)
+                if (!verification.ok) {
+                    context.getString(R.string.i28b_verify_failed)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)
+                            ?.use { out ->
+                                out.write(text.toByteArray(Charsets.UTF_8))
+                            } ?: throw IllegalStateException("no output stream")
+                    }
+                    context.getString(R.string.backup_done)
+                }
             } catch (t: Throwable) {
                 context.getString(R.string.backup_failed)
+            } finally {
+                exportOptions = Backup.ExportOptions()
             }
         }
     }
@@ -5397,7 +5535,12 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) writeExport(uri) { Backup.collectFull(context, settings) }
+        if (uri != null) {
+            val options = exportOptions
+            writeExport(uri, options) {
+                Backup.collectFull(context, settings, options)
+            }
+        }
     }
 
     val sectionExportLauncher = rememberLauncherForActivityResult(
@@ -5405,7 +5548,10 @@ private fun BackupManager(model: AppModel, settings: Settings) {
     ) { uri ->
         if (uri != null) {
             val kind = exportKind
-            writeExport(uri) { Backup.collectSection(context, settings, kind) }
+            // Section exports stay plain and secret-free.
+            writeExport(uri, Backup.ExportOptions()) {
+                Backup.collectSection(context, settings, kind)
+            }
         }
     }
 
@@ -5419,21 +5565,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         context.contentResolver.openInputStream(uri)
                             ?.bufferedReader()?.use { it.readText() } ?: ""
                     }
-                    val restored = Backup.parse(text)
-                    if (restored.isEmpty) {
-                        status = context.getString(
-                            when (Backup.inspect(text)) {
-                                Backup.Inspection.TOO_NEW -> R.string.backup_too_new
-                                Backup.Inspection.NOT_A_BACKUP,
-                                Backup.Inspection.EMPTY ->
-                                    R.string.backup_not_importable
-                                Backup.Inspection.OK -> R.string.backup_failed
-                            }
-                        )
-                        pendingRestore = null
-                    } else {
-                        showPending(restored)
-                    }
+                    handleImportText(text, null)
                 } catch (t: Throwable) {
                     status = context.getString(R.string.backup_failed)
                 }
@@ -5452,29 +5584,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                         context.contentResolver.openInputStream(uri)
                             ?.bufferedReader()?.use { it.readText() } ?: ""
                     }
-                    val restored = Backup.parse(text)
-                    if (restored.isEmpty) {
-                        status = context.getString(
-                            when (Backup.inspect(text)) {
-                                Backup.Inspection.TOO_NEW -> R.string.backup_too_new
-                                Backup.Inspection.NOT_A_BACKUP,
-                                Backup.Inspection.EMPTY ->
-                                    R.string.backup_not_importable
-                                Backup.Inspection.OK -> R.string.backup_failed
-                            }
-                        )
-                        pendingSection = null
-                    } else if (!Backup.hasSectionData(kind, restored)) {
-                        status = context.getString(
-                            R.string.bk6_import_no_data,
-                            context.getString(backupSectionTitleRes(kind))
-                        )
-                        pendingSection = null
-                    } else {
-                        pendingSection =
-                            kind to Backup.sliceForSection(kind, restored)
-                        status = null
-                    }
+                    handleImportText(text, kind)
                 } catch (t: Throwable) {
                     status = context.getString(R.string.backup_failed)
                 }
@@ -5523,14 +5633,23 @@ private fun BackupManager(model: AppModel, settings: Settings) {
 
     SectionCard {
         ManagerTitle(R.string.s18_backup_title)
-        ManagerBody(R.string.s18_backup_body)
+        ManagerBody(R.string.i28b_backup_body)
     }
 
     SectionCard {
         ManagerTitle(R.string.backup)
         ManagerBody(R.string.backup_body)
         ManagerNavRow(titleRes = R.string.s18_backup_export_full) {
+            exportOptions = Backup.ExportOptions()
             exportLauncher.launch("lephono-backup.json")
+        }
+        HorizontalDivider()
+        ManagerNavRow(titleRes = R.string.i28b_export_encrypted_row) {
+            showEncryptDialog = true
+        }
+        HorizontalDivider()
+        ManagerNavRow(titleRes = R.string.i28b_export_plain_secrets_row) {
+            showPlainSecretsDialog = true
         }
         HorizontalDivider()
         ManagerNavRow(titleRes = R.string.s18_backup_restore_pick) {
@@ -5568,6 +5687,11 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 )
             }
             ManagerBody(R.string.s18_backup_messages_note)
+            if (pendingAllowSecrets &&
+                pending.secrets?.isEmpty == false
+            ) {
+                ManagerBody(R.string.i28b_restore_secrets_note)
+            }
             Button(
                 onClick = {
                     if (!applying && selectedKinds.isNotEmpty()) {
@@ -5588,7 +5712,8 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                         applySettings = { st ->
                                             model.updateSettings { st }
                                         },
-                                        currentSettings = settings
+                                        currentSettings = settings,
+                                        allowSecrets = pendingAllowSecrets
                                     )
                                 }
                                 model.refreshEverything()
@@ -5700,7 +5825,8 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                                         applySettings = { st ->
                                             model.updateSettings { st }
                                         },
-                                        currentSettings = settings
+                                        currentSettings = settings,
+                                        allowSecrets = pendingAllowSecrets
                                     )
                                 }
                                 model.refreshEverything()
@@ -5793,6 +5919,31 @@ private fun BackupManager(model: AppModel, settings: Settings) {
             }
         }
         Spacer(Modifier.size(8.dp))
+        Text(
+            stringResource(R.string.i28b_keep_backups),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            stringResource(R.string.i28b_keep_backups_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1, 3, 5, 10, 20).forEach { keep ->
+                FilterChip(
+                    selected = keepCount == keep,
+                    onClick = {
+                        keepCount = keep
+                        ScheduledBackup.setKeepCount(context, keep)
+                    },
+                    label = {
+                        Text(stringResource(R.string.i28b_keep_count, keep))
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
         // scheduleTick read: last-run lines refresh after run/folder change.
         val lastOk = remember(scheduleTick) { prefs.lastBackupSuccessAt() }
         val lastError = remember(scheduleTick) { prefs.lastBackupError() }
@@ -5837,6 +5988,246 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
+    }
+    // ---- 1.9.28 backup dialogs ----
+    if (showEncryptDialog) {
+        var password by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showEncryptDialog = false },
+            title = { Text(stringResource(R.string.i28b_encrypt_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.i28b_encrypt_body))
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = {
+                            Text(stringResource(R.string.i28b_encrypt_password))
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it },
+                        label = {
+                            Text(stringResource(R.string.i28b_encrypt_confirm))
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(
+                            R.string.i28b_encrypt_forgotten_warning
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    if (error != null) {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            error ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        password.length < 4 -> error = context.getString(
+                            R.string.i28b_encrypt_too_short
+                        )
+                        password != confirm -> error = context.getString(
+                            R.string.i28b_encrypt_mismatch
+                        )
+                        else -> {
+                            exportOptions = Backup.ExportOptions(
+                                password = password.toCharArray()
+                            )
+                            showEncryptDialog = false
+                            exportLauncher.launch(
+                                "lephono-backup.lephonoenc"
+                            )
+                        }
+                    }
+                }) {
+                    Text(stringResource(R.string.i28b_encrypt_export))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncryptDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showPlainSecretsDialog) {
+        AlertDialog(
+            onDismissRequest = { showPlainSecretsDialog = false },
+            title = {
+                Text(stringResource(R.string.i28b_plain_secrets_title))
+            },
+            text = {
+                Text(
+                    stringResource(R.string.i28b_plain_secrets_warning)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    exportOptions = Backup.ExportOptions(
+                        includeSecretsPlaintextWarned = true
+                    )
+                    showPlainSecretsDialog = false
+                    exportLauncher.launch("lephono-backup.json")
+                }) {
+                    Text(
+                        stringResource(R.string.i28b_plain_secrets_export)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPlainSecretsDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    pendingEncrypted?.let { (text, kind) ->
+        var password by remember(text) { mutableStateOf("") }
+        var error by remember(text) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { pendingEncrypted = null },
+            title = {
+                Text(stringResource(R.string.i28b_import_password_title))
+            },
+            text = {
+                Column {
+                    Text(
+                        stringResource(R.string.i28b_import_password_body)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = {
+                            Text(
+                                stringResource(R.string.i28b_encrypt_password)
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (error != null) {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            error ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val opened = withContext(Dispatchers.IO) {
+                            Backup.parseEncrypted(
+                                text, password.toCharArray()
+                            )
+                        }
+                        when (opened) {
+                            is Backup.EncryptedOpen.Ok -> {
+                                if (Backup.checksumState(opened.plainText) ==
+                                    Backup.Checksum.MISMATCH
+                                ) {
+                                    status = context.getString(
+                                        R.string.i28b_checksum_mismatch
+                                    )
+                                    pendingEncrypted = null
+                                } else if (opened.restored.isEmpty) {
+                                    status = context.getString(
+                                        R.string.backup_not_importable
+                                    )
+                                    pendingEncrypted = null
+                                } else {
+                                    // Decrypted with its password:
+                                    // secrets may be restored.
+                                    pendingAllowSecrets = true
+                                    pendingEncrypted = null
+                                    routeParsed(opened.restored, kind)
+                                }
+                            }
+                            Backup.EncryptedOpen.WrongPasswordOrCorrupt ->
+                                error = context.getString(
+                                    R.string.i28b_wrong_password
+                                )
+                            else -> {
+                                status = context.getString(
+                                    R.string.backup_not_importable
+                                )
+                                pendingEncrypted = null
+                            }
+                        }
+                    }
+                }) {
+                    Text(stringResource(R.string.s18_backup_restore_pick))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEncrypted = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    pendingPlainSecrets?.let { (restored, kind) ->
+        AlertDialog(
+            onDismissRequest = {
+                // Declining secrets still previews the rest.
+                pendingPlainSecrets = null
+                pendingAllowSecrets = false
+                routeParsed(restored, kind)
+            },
+            title = {
+                Text(stringResource(R.string.i28b_plain_secrets_title))
+            },
+            text = {
+                Text(
+                    stringResource(R.string.i28b_plain_secrets_confirm)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPlainSecrets = null
+                    pendingAllowSecrets = true
+                    routeParsed(restored, kind)
+                }) {
+                    Text(stringResource(R.string.s18_backup_apply_restore))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingPlainSecrets = null
+                    pendingAllowSecrets = false
+                    routeParsed(restored, kind)
+                }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }
 

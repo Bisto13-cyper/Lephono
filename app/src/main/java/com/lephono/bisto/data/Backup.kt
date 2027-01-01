@@ -26,6 +26,8 @@ import com.lephono.bisto.core.SimIdentitiesCodec
 import com.lephono.bisto.core.SimIdentity
 import com.lephono.bisto.core.SimManualNumber
 import com.lephono.bisto.core.ActivityLog
+import com.lephono.bisto.core.BackupCrypto
+import com.lephono.bisto.core.BackupRotation
 import com.lephono.bisto.core.FamilyTree
 import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.UssdHistoryEntry
@@ -115,15 +117,28 @@ import java.util.Locale
  * rules apply; duplicates already in the log are skipped and any
  * provider refusal is counted, never reported as success).
  *
- * Deliberately never included: the codes vault (its key lives in the
- * Keystore and cannot leave the device), the app-lock PIN hash,
- * contact photos and every other image file (call-screen
- * backgrounds, group/message-group pictures, photo overrides),
- * call recordings, the scheduled-backup folder URI, and transient
- * state (pending outgoing-message status, pending call artifacts,
- * last post-call card, crash log, backup last-run results, local
- * backup copies). Those are unrecoverable after a wipe even with a
- * backup.
+ * 1.9.28 items 5/37/38 (no version bump, optional keys only): a
+ * "complete" object now closes every remaining gap — all app-private
+ * files as base64 with size+SHA-256 (group/message-group pictures,
+ * photo overrides, call-screen backgrounds, call recordings,
+ * diagnostics), every SharedPreferences file raw (typed), any
+ * non-structured Db table raw, and registered store providers; see
+ * BackupComplete.kt / [BackupSectionRegistry] for the registry and
+ * how a new store joins. Contact rows also carry birthday, nickname,
+ * note, websites, ringtone, phone/email types+labels and the contact
+ * photo; groups carry colour + picture; message-group and call-screen
+ * backgrounds carry their file. A "checksum" (SHA-256 over the
+ * canonical JSON) lets a created backup be test-read and verified
+ * before it is trusted; pre-1.9.28 files have none and still restore.
+ * The codes vault and app-lock PIN hash ride a "secrets" object ONLY
+ * in a password-encrypted backup ([collectFullEncrypted], PBKDF2 +
+ * AES-GCM, core/BackupCrypto) or a plaintext backup the owner
+ * explicitly chose after a warning — never silently, never scheduled.
+ * Still never included: the scheduled-backup folder URI, local backup
+ * copies (no nesting), transient state (pending outgoing-message
+ * status, pending call artifacts, last post-call card, backup
+ * last-run results), and files over the size caps, which are named
+ * in complete.skipped instead of dropped silently.
  *
  * 1.9.26 item 1.3: Google Drive backup/restore was removed completely
  * (UI, transport, stored account, INTERNET permission). Backup is
@@ -148,16 +163,22 @@ object Backup {
 
     const val HEADER =
         "Lephono backup v6. May contain: settings (incl. post-call/reconnect), " +
-            "per-contact colours and ring modes, groups and their members, contacts, " +
+            "per-contact colours and ring modes, groups and their members, contacts " +
+            "(incl. job/address, birthday, nickname, note, websites, photo), " +
             "messages and message drafts, message/conversation meta and message groups, " +
             "blocklist, tags, notes, call notes and callmarks, SIM identities, " +
             "trees (incl. tree text colours), " +
             "saved themes, call-screening and call-screen settings, hidden groups, " +
-            "per-contact extras, call history, activity/USSD history and " +
-            "call-back reminders. " +
-            "Does not contain: contact photos or any other image files " +
-            "(call backgrounds, group pictures, photo overrides), call recordings, " +
-            "the codes vault, the app-lock PIN, or the backup folder."
+            "per-contact extras, call history, activity/USSD history, " +
+            "call-back reminders, and a complete section with app-private files " +
+            "(pictures, call backgrounds, photo overrides, call recordings) " +
+            "plus raw preferences/database rows for stores without a structured " +
+            "section. A checksum verifies the file. " +
+            "The codes vault and app-lock PIN are included ONLY in a " +
+            "password-encrypted backup or one the owner explicitly chose to " +
+            "export unencrypted after a warning. " +
+            "Does not contain: the backup folder choice, local backup copies, " +
+            "or transient pending state."
 
     const val SECTION_CONTACTS = "contacts"
     const val SECTION_MESSAGES = "messages"
@@ -169,10 +190,14 @@ object Backup {
     const val SECTION_TREES = "trees"
     const val SECTION_APP_DATA = "appData"
     const val SECTION_RECENTS = "recents"
+    /** 1.9.28 item 5: files + raw prefs/Db + providers (BackupComplete.kt). */
+    const val SECTION_COMPLETE = "complete"
+    /** 1.9.28 items 5/37: vault + PIN; encrypted or warned exports only. */
+    const val SECTION_SECRETS = "secrets"
     val ALL_SECTIONS = setOf(
         SECTION_CONTACTS, SECTION_MESSAGES, SECTION_SETTINGS, SECTION_BLOCKLIST,
         SECTION_TAGS, SECTION_NOTES, SECTION_SIMS, SECTION_TREES,
-        SECTION_APP_DATA, SECTION_RECENTS
+        SECTION_APP_DATA, SECTION_RECENTS, SECTION_COMPLETE
     )
 
     /**
@@ -261,7 +286,20 @@ object Backup {
         /** Legacy formatted address (only when no structured parts). */
         val address: String = "",
         val mapLink: String = "",
-        val pinned: Boolean = false
+        val pinned: Boolean = false,
+        // 1.9.28 item 5, all optional; absent in older files.
+        val birthday: String = "",
+        val nickname: String = "",
+        val note: String = "",
+        val websites: List<String> = emptyList(),
+        val ringtoneUri: String = "",
+        /** Parallel to [numbers] / [emails]: provider type + custom label. */
+        val numberTypes: List<Int> = emptyList(),
+        val numberLabels: List<String> = emptyList(),
+        val emailTypes: List<Int> = emptyList(),
+        val emailLabels: List<String> = emptyList(),
+        /** Contact photo bytes, base64; "" = none / over the size cap. */
+        val photoBase64: String = ""
     ) {
         val job: com.lephono.bisto.core.ContactProfile.JobInfo
             get() = com.lephono.bisto.core.ContactProfile.JobInfo(
@@ -283,6 +321,13 @@ object Backup {
             .forEach { (k, v) -> o.put(k, v) }
         if (c.pinned) o.put("pinned", true)
     }
+
+    /** Group colour + picture file (1.9.28 item 5), keyed by group title. */
+    data class BackupGroupExtra(
+        val colour: Int = 0,
+        /** Relative path inside the complete files ("groups/<name>"). */
+        val imageRelPath: String = ""
+    )
 
     data class BackupMessage(
         val address: String,
@@ -403,7 +448,17 @@ object Backup {
         val legacyFamilyTree: FamilyTree.State? = null,
         /** Lookup keys whose provider photo is hidden locally. */
         val hiddenPhotoKeys: Set<String>? = null,
-        val extraPrefs: BackupExtraPrefs? = null
+        val extraPrefs: BackupExtraPrefs? = null,
+        // 1.9.28: themes-section stores (auto theme / custom fonts /
+        // app icon) and the scheduled-SMS / activity-report /
+        // note-folder / note-template stores, as their export JSON.
+        val autoTheme: String? = null,
+        val customFonts: List<CustomFontStore.BackupFont>? = null,
+        val appIcon: String? = null,
+        val scheduledSms: String? = null,
+        val activityReport: String? = null,
+        val noteFolders: String? = null,
+        val noteTemplates: String? = null
     ) {
         /** Rough item count for the selective-restore checkbox. */
         val count: Int
@@ -414,7 +469,27 @@ object Backup {
                 (legacyFamilyTree?.members?.size ?: 0) +
                 (if (screening != null) 1 else 0) +
                 (if (callScreen != null) 1 else 0) +
-                (if (extraPrefs != null) 1 else 0)
+                (if (extraPrefs != null) 1 else 0) +
+                (if (autoTheme != null) 1 else 0) +
+                (customFonts?.size ?: 0) +
+                (if (appIcon != null) 1 else 0) +
+                (if (scheduledSms != null) 1 else 0) +
+                (if (activityReport != null) 1 else 0) +
+                (if (noteFolders != null) 1 else 0) +
+                (if (noteTemplates != null) 1 else 0)
+
+        /** True when no field carries anything (empty section slice). */
+        val isEmpty: Boolean
+            get() = savedThemes.isNullOrEmpty() && screening == null &&
+                screeningLog.isNullOrEmpty() && callScreen == null &&
+                hiddenGroups.isNullOrEmpty() && contactMeta.isNullOrEmpty() &&
+                contactsSortMode == null && activityLog.isNullOrEmpty() &&
+                ussdHistory.isNullOrEmpty() && callReminders.isNullOrEmpty() &&
+                legacyFamilyTree == null && hiddenPhotoKeys.isNullOrEmpty() &&
+                extraPrefs == null && autoTheme == null &&
+                customFonts.isNullOrEmpty() && appIcon == null &&
+                scheduledSms == null && activityReport == null &&
+                noteFolders == null && noteTemplates == null
     }
 
     /** Which sections a restore applies (Backup Manager checkboxes). */
@@ -437,7 +512,15 @@ object Backup {
          * Contacts section since item 6 (they used to ride the
          * settings checkbox); default on for a full restore.
          */
-        val stylesGroups: Boolean = true
+        val stylesGroups: Boolean = true,
+        /**
+         * 1.9.28 item 5: which sections' complete-payload items
+         * (files/raw prefs/raw Db/providers) to apply. Null = every
+         * kind present in the file (full restore). Section restores
+         * set this via [selectionForSection] so a section import can
+         * never pull another section's files in through the raw layer.
+         */
+        val completeKinds: Set<SectionKind>? = null
     ) {
         fun includes(section: String): Boolean = when (section) {
             SECTION_CONTACTS -> contacts
@@ -494,7 +577,17 @@ object Backup {
         /** Backup format version from the file, 0 when absent/unknown. */
         val version: Int = 0,
         /** When the backup was exported (epoch ms), 0 when absent. */
-        val exportedAt: Long = 0L
+        val exportedAt: Long = 0L,
+        /** 1.9.28 item 5 complete payload; null in older files. */
+        val complete: BackupCompleteData? = null,
+        /** 1.9.28 secrets; only in encrypted / warned-plaintext files. */
+        val secrets: BackupSecretsData? = null,
+        /** Group colour/picture by title (1.9.28 item 5). */
+        val groupExtras: Map<String, BackupGroupExtra> = emptyMap(),
+        /** Checksum state of the file this was parsed from (item 38). */
+        val checksum: Checksum = Checksum.ABSENT,
+        /** True when parsed via [parseEncrypted] (secrets may apply). */
+        val fromEncrypted: Boolean = false
     ) {
         /**
          * The trees section carries something restorable: named trees,
@@ -512,7 +605,9 @@ object Backup {
                 messageGroups.isEmpty() &&
                 !hasTreeData &&
                 messageDrafts.isEmpty() && appData == null &&
-                recents.isEmpty() && themeSettings == null
+                recents.isEmpty() && themeSettings == null &&
+                (complete == null || complete.isEmpty) &&
+                (secrets == null || secrets.isEmpty)
     }
 
     data class Applied(
@@ -535,13 +630,21 @@ object Backup {
         /** Provider refused (permission / not default dialer). */
         val recentsFailed: Int = 0,
         /** Restored identities no inserted SIM matched (kept, unmatched). */
-        val simsUnmatched: List<String> = emptyList()
+        val simsUnmatched: List<String> = emptyList(),
+        /** 1.9.28 item 5: complete-payload outcomes. */
+        val filesRestored: Int = 0,
+        val filesSkipped: Int = 0,
+        val rawStoresApplied: Int = 0,
+        /** Secrets applied / present-but-not-allowed (item 5/37). */
+        val secretsRestored: Int = 0,
+        val secretsSkipped: Int = 0
     ) {
         val anyApplied: Boolean
             get() = contactsAdded > 0 || messagesAdded > 0 || settingsApplied ||
                 blocklistAdded > 0 || tagsAdded > 0 || notesAdded > 0 || simsApplied > 0 || messageMetaApplied > 0 ||
                 treesApplied > 0 || draftsApplied > 0 || appDataApplied > 0 ||
-                recentsAdded > 0
+                recentsAdded > 0 || filesRestored > 0 ||
+                rawStoresApplied > 0 || secretsRestored > 0
     }
 
     /** Why a candidate backup file can or cannot be restored. */
@@ -555,12 +658,44 @@ object Backup {
         EMPTY
     }
 
+    /** Item 38: integrity state of a candidate backup file. */
+    enum class Checksum {
+        /** Checksum present and matches the canonical content. */
+        OK,
+        /** Pre-1.9.28 file: no checksum; still restorable. */
+        ABSENT,
+        /** Checksum present but does not match: corrupt or altered. */
+        MISMATCH
+    }
+
+    /** Result of test-reading a backup right after creating it (item 38). */
+    data class Verification(
+        val inspection: Inspection,
+        val checksum: Checksum,
+        val encrypted: Boolean,
+        val bytes: Int,
+        val sectionsPresent: Set<String> = emptySet(),
+        val fileCount: Int = 0,
+        val fileBytes: Long = 0L,
+        val skipped: List<String> = emptyList(),
+        val hasSecrets: Boolean = false
+    ) {
+        /** Safe to hand to the owner as their backup. */
+        val ok: Boolean
+            get() = inspection == Inspection.OK &&
+                checksum != Checksum.MISMATCH
+    }
+
     /**
      * Validate a candidate backup before offering restore: only
      * importable backups are applied. This checks format, version and
      * that something restorable exists.
      */
     fun inspect(text: String): Inspection {
+        // Encrypted backups (item 37) are not JSON: callers check
+        // [isEncrypted] first and ask for the password; inspect alone
+        // honestly reports them as not-a-plain-backup.
+        if (isEncrypted(text)) return Inspection.NOT_A_BACKUP
         val root = try {
             JSONObject(text)
         } catch (t: Throwable) {
@@ -618,7 +753,18 @@ object Backup {
         includeSettings: Boolean = SECTION_SETTINGS in sections,
         includeStylesGroups: Boolean = SECTION_SETTINGS in sections,
         /** Item 6 App-settings file: theme keys stay out of the file. */
-        settingsExcludeThemeKeys: Boolean = false
+        settingsExcludeThemeKeys: Boolean = false,
+        /** Item 5 complete payload (files/raw/providers); null = omit. */
+        complete: BackupCompleteData? = null,
+        /**
+         * Item 5/37 secrets. The name is the guardrail: pass this ONLY
+         * when the result will be encrypted with a password
+         * ([collectFullEncrypted]) or the owner explicitly chose a
+         * warned plaintext export. Never from scheduled backup.
+         */
+        secretsEncryptedOrWarnedPlaintext: BackupSecretsData? = null,
+        /** Item 5 group colour/picture by title. */
+        groupExtras: Map<String, BackupGroupExtra> = emptyMap()
     ): String {
         val root = JSONObject()
         root.put("format", "lephono-backup")
@@ -665,6 +811,16 @@ object Backup {
                     JSONObject().apply {
                         put("title", g.title)
                         put("members", members)
+                        // Item 5: colour + picture file (the file itself
+                        // rides the complete section; older readers
+                        // ignore both keys).
+                        val extra = groupExtras[g.title]
+                        if (extra != null && extra.colour != 0) {
+                            put("colour", extra.colour)
+                        }
+                        val imageRel = extra?.imageRelPath?.ifBlank { null }
+                            ?: g.image?.let { relPathOfAppFile(it) }
+                        if (!imageRel.isNullOrBlank()) put("image", imageRel)
                     }
                 )
             }
@@ -686,6 +842,7 @@ object Backup {
                             put("emails", JSONArray(c.emails))
                         }
                         putProfileFields(this, c)
+                        putContactExtras(this, c)
                     }
                 )
             }
@@ -777,7 +934,228 @@ object Backup {
             }
             root.put("recents", arr)
         }
+        if (SECTION_COMPLETE in sections && complete != null &&
+            !complete.isEmpty
+        ) {
+            root.put("complete", BackupCompleteStore.completeToJson(complete))
+        }
+        if (secretsEncryptedOrWarnedPlaintext != null &&
+            !secretsEncryptedOrWarnedPlaintext.isEmpty
+        ) {
+            root.put(
+                "secrets",
+                BackupCompleteStore.secretsToJson(
+                    secretsEncryptedOrWarnedPlaintext
+                )
+            )
+        }
+        // Item 38: integrity checksum over the canonical content.
+        root.put("checksum", checksumOf(root))
         return root.toString(2)
+    }
+
+    /** Item 5 contact fields beyond job/address (blank parts omitted). */
+    private fun putContactExtras(o: JSONObject, c: BackupContact) {
+        if (c.birthday.isNotBlank()) o.put("birthday", c.birthday)
+        if (c.nickname.isNotBlank()) o.put("nickname", c.nickname)
+        if (c.note.isNotBlank()) o.put("note", c.note)
+        if (c.websites.isNotEmpty()) o.put("websites", JSONArray(c.websites))
+        if (c.ringtoneUri.isNotBlank()) o.put("ringtone", c.ringtoneUri)
+        if (c.numberTypes.isNotEmpty()) {
+            o.put("numberTypes", JSONArray(c.numberTypes))
+        }
+        if (c.numberLabels.any { it.isNotBlank() }) {
+            o.put("numberLabels", JSONArray(c.numberLabels))
+        }
+        if (c.emailTypes.isNotEmpty()) {
+            o.put("emailTypes", JSONArray(c.emailTypes))
+        }
+        if (c.emailLabels.any { it.isNotBlank() }) {
+            o.put("emailLabels", JSONArray(c.emailLabels))
+        }
+        if (c.photoBase64.isNotBlank()) o.put("photo", c.photoBase64)
+    }
+
+    /**
+     * App-private file URI/path -> complete-section relative path
+     * ("groups/<name>", "callbg/<name>", ...), or null when the file
+     * is not under a known app-private directory.
+     */
+    fun relPathOfAppFile(pathOrUri: String): String? {
+        val path = pathOrUri.removePrefix("file://")
+        for (dir in listOf(
+            "groups", "contact_photos", "callbg", "recordings"
+        )) {
+            val marker = "/files/$dir/"
+            val at = path.indexOf(marker)
+            if (at >= 0) {
+                val rest = path.substring(at + marker.length)
+                if (rest.isNotBlank() && !rest.contains("..")) {
+                    return "$dir/$rest"
+                }
+            }
+        }
+        return null
+    }
+
+    // ---- Item 38: checksum + verification -----------------------------------
+
+    /**
+     * SHA-256 over the canonical JSON of [root] without the checksum
+     * and exportedAt fields: object keys sorted recursively, numbers
+     * normalised, so export and re-parse of the same content agree.
+     */
+    fun checksumOf(root: JSONObject): String {
+        val copy = JSONObject(root.toString())
+        copy.remove("checksum")
+        copy.remove("exportedAt")
+        return BackupCrypto.sha256Hex(canonicalJson(copy))
+    }
+
+    private fun canonicalJson(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().sorted().joinToString(
+            ",", "{", "}"
+        ) { key -> JSONObject.quote(key) + ":" + canonicalJson(value.opt(key)) }
+        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") {
+            canonicalJson(value.opt(it))
+        }
+        is String -> JSONObject.quote(value)
+        is Boolean -> value.toString()
+        is Number -> {
+            val d = value.toDouble()
+            if (d == d.toLong().toDouble() &&
+                kotlin.math.abs(d) < 9.0e15
+            ) {
+                d.toLong().toString()
+            } else {
+                d.toString()
+            }
+        }
+        else -> JSONObject.quote(value.toString())
+    }
+
+    /** Checksum state of a plain backup text (item 38). */
+    fun checksumState(text: String): Checksum {
+        val root = try {
+            JSONObject(text)
+        } catch (t: Throwable) {
+            return Checksum.ABSENT
+        }
+        val stored = root.optString("checksum")
+        if (stored.isBlank()) return Checksum.ABSENT
+        return if (stored == checksumOf(root)) Checksum.OK
+        else Checksum.MISMATCH
+    }
+
+    /**
+     * Test-read a just-created backup (item 38): parse it back, check
+     * the checksum and report what is actually inside, including file
+     * count/bytes and named skips. For an encrypted backup pass the
+     * [password] used to create it; without one, only the envelope is
+     * recognised and [Verification.ok] is false.
+     */
+    fun verify(text: String, password: CharArray? = null): Verification {
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (isEncrypted(text)) {
+            if (password == null) {
+                return Verification(
+                    Inspection.NOT_A_BACKUP, Checksum.ABSENT,
+                    encrypted = true, bytes = bytes
+                )
+            }
+            return when (val result = BackupCrypto.decrypt(text, password)) {
+                is BackupCrypto.DecryptResult.Ok ->
+                    verify(result.plaintext).copy(
+                        encrypted = true, bytes = bytes
+                    )
+                else -> Verification(
+                    Inspection.NOT_A_BACKUP, Checksum.MISMATCH,
+                    encrypted = true, bytes = bytes
+                )
+            }
+        }
+        val restored = parse(text)
+        return Verification(
+            inspection = inspect(text),
+            checksum = checksumState(text),
+            encrypted = false,
+            bytes = bytes,
+            sectionsPresent = restored.sectionsPresent,
+            fileCount = restored.complete?.files?.size ?: 0,
+            fileBytes = restored.complete?.totalFileBytes ?: 0L,
+            skipped = restored.complete?.skipped ?: emptyList(),
+            hasSecrets = restored.secrets?.isEmpty == false
+        )
+    }
+
+    // ---- Item 37: encrypted backup -------------------------------------------
+
+    /** True when [text] is a password-encrypted Lephono backup. */
+    fun isEncrypted(text: String): Boolean = BackupCrypto.isEncrypted(text)
+
+    /** Encrypt a plain backup text under [password] (item 37). */
+    fun encryptBackup(plainText: String, password: CharArray): String =
+        BackupCrypto.encrypt(plainText, password)
+
+    /** Outcome of opening an encrypted backup with a password. */
+    sealed interface EncryptedOpen {
+        data class Ok(val restored: Restored, val plainText: String) :
+            EncryptedOpen
+
+        /** Wrong password or damaged file; nothing was restored. */
+        data object WrongPasswordOrCorrupt : EncryptedOpen
+        data object NotEncryptedBackup : EncryptedOpen
+        data object UnsupportedVersion : EncryptedOpen
+    }
+
+    /**
+     * Decrypt + parse an encrypted backup. A wrong password is an
+     * honest [EncryptedOpen.WrongPasswordOrCorrupt], never a partial
+     * restore. The returned [Restored.fromEncrypted] is true, which is
+     * what lets the UI pass `allowSecrets = true` to [applySelective].
+     */
+    fun parseEncrypted(text: String, password: CharArray): EncryptedOpen =
+        when (val result = BackupCrypto.decrypt(text, password)) {
+            is BackupCrypto.DecryptResult.Ok -> EncryptedOpen.Ok(
+                parse(result.plaintext).copy(fromEncrypted = true),
+                result.plaintext
+            )
+            BackupCrypto.DecryptResult.WrongPasswordOrCorrupt ->
+                EncryptedOpen.WrongPasswordOrCorrupt
+            BackupCrypto.DecryptResult.NotEncryptedBackup ->
+                EncryptedOpen.NotEncryptedBackup
+            BackupCrypto.DecryptResult.UnsupportedVersion ->
+                EncryptedOpen.UnsupportedVersion
+        }
+
+    /**
+     * Export choices for [collectFull] / [collectSection] (items 5/37).
+     * Secrets are collected only when [password] is set (the result is
+     * encrypted) or [includeSecretsPlaintextWarned] is true (the owner
+     * explicitly chose that after a warning). Default: no secrets.
+     */
+    data class ExportOptions(
+        val includeFiles: Boolean = true,
+        val password: CharArray? = null,
+        val includeSecretsPlaintextWarned: Boolean = false
+    ) {
+        val includeSecrets: Boolean
+            get() = password != null || includeSecretsPlaintextWarned
+
+        // CharArray identity equality would surprise; compare by content
+        // presence only (passwords are never compared for equality here).
+        override fun equals(other: Any?): Boolean =
+            other is ExportOptions &&
+                includeFiles == other.includeFiles &&
+                (password == null) == (other.password == null) &&
+                includeSecretsPlaintextWarned ==
+                other.includeSecretsPlaintextWarned
+
+        override fun hashCode(): Int =
+            listOf(
+                includeFiles, password != null, includeSecretsPlaintextWarned
+            ).hashCode()
     }
 
     // ---- Item 6: eight App backup sections ----------------------------------
@@ -799,6 +1177,17 @@ object Backup {
     // import touches another section's stores.
 
     private fun sliceAppData(
+        kind: SectionKind,
+        data: BackupAppData?
+    ): BackupAppData? {
+        val sliced = sliceAppDataFields(kind, data)
+        // An all-empty slice is no app data at all: section files for
+        // kinds with nothing stored stay free of an empty appData
+        // object (and parse back with appData == null).
+        return sliced?.takeUnless { it.isEmpty }
+    }
+
+    private fun sliceAppDataFields(
         kind: SectionKind,
         data: BackupAppData?
     ): BackupAppData? = when (kind) {
@@ -824,15 +1213,25 @@ object Backup {
                     meta.reminders.isNotEmpty() ||
                     meta.ringtoneUri != null || meta.localBirthday != null ||
                     meta.pinned || meta.mapLink.isNotBlank() ||
-                    meta.editHistory.isNotEmpty()
+                    meta.editHistory.isNotEmpty() ||
+                    meta.customDates.isNotEmpty()
             },
             contactsSortMode = data?.contactsSortMode,
             hiddenPhotoKeys = data?.hiddenPhotoKeys
         )
         SectionKind.THEMES -> BackupAppData(
-            savedThemes = data?.savedThemes ?: emptyList()
+            savedThemes = data?.savedThemes ?: emptyList(),
+            autoTheme = data?.autoTheme,
+            customFonts = data?.customFonts,
+            appIcon = data?.appIcon
         )
-        SectionKind.MESSAGES, SectionKind.NOTES -> null
+        SectionKind.MESSAGES -> BackupAppData(
+            scheduledSms = data?.scheduledSms
+        )
+        SectionKind.NOTES -> BackupAppData(
+            noteFolders = data?.noteFolders,
+            noteTemplates = data?.noteTemplates
+        )
         SectionKind.APP_SETTINGS -> BackupAppData(
             screening = data?.screening,
             callScreen = data?.callScreen,
@@ -842,7 +1241,8 @@ object Backup {
             screeningLog = data?.screeningLog,
             activityLog = data?.activityLog,
             ussdHistory = data?.ussdHistory,
-            callReminders = data?.callReminders
+            callReminders = data?.callReminders,
+            activityReport = data?.activityReport
         )
     }
 
@@ -853,7 +1253,7 @@ object Backup {
             sectionsPresent = setOf(kind.marker),
             version = restored.version, exportedAt = restored.exportedAt
         )
-        return when (kind) {
+        val sliced = when (kind) {
             SectionKind.GRAPH -> base.copy(
                 appData = sliceAppData(kind, restored.appData)
             )
@@ -878,9 +1278,13 @@ object Backup {
                 messageMeta = restored.messageMeta,
                 conversationMeta = restored.conversationMeta,
                 messageGroups = restored.messageGroups,
-                messageDrafts = restored.messageDrafts
+                messageDrafts = restored.messageDrafts,
+                appData = sliceAppData(kind, restored.appData)
             )
-            SectionKind.NOTES -> base.copy(notes = restored.notes)
+            SectionKind.NOTES -> base.copy(
+                notes = restored.notes,
+                appData = sliceAppData(kind, restored.appData)
+            )
             SectionKind.APP_SETTINGS -> base.copy(
                 settings = restored.settings, sims = restored.sims,
                 appData = sliceAppData(kind, restored.appData)
@@ -890,6 +1294,24 @@ object Backup {
                 appData = sliceAppData(kind, restored.appData)
             )
         }
+        // Item 5: complete payload slices by the same kind; secrets
+        // belong to the App settings card (vault + PIN are app-level),
+        // group extras ride Contacts with the groups themselves.
+        return sliced.copy(
+            complete = restored.complete?.slice(kind),
+            secrets = if (kind == SectionKind.APP_SETTINGS) {
+                restored.secrets
+            } else {
+                null
+            },
+            groupExtras = if (kind == SectionKind.CONTACTS) {
+                restored.groupExtras
+            } else {
+                emptyMap()
+            },
+            checksum = restored.checksum,
+            fromEncrypted = restored.fromEncrypted
+        )
     }
 
     /** Restore switches that apply exactly [kind]'s slice. */
@@ -900,7 +1322,7 @@ object Backup {
             trees = false, appData = false, recents = false,
             themes = false, stylesGroups = false
         )
-        return when (kind) {
+        val picked = when (kind) {
             SectionKind.GRAPH -> none.copy(appData = true)
             SectionKind.TREE -> none.copy(trees = true, appData = true)
             SectionKind.CONTACTS -> none.copy(
@@ -908,18 +1330,20 @@ object Backup {
                 appData = true, stylesGroups = true
             )
             SectionKind.THEMES -> none.copy(themes = true, appData = true)
-            SectionKind.MESSAGES -> none.copy(messages = true)
-            SectionKind.NOTES -> none.copy(notes = true)
+            SectionKind.MESSAGES -> none.copy(messages = true, appData = true)
+            SectionKind.NOTES -> none.copy(notes = true, appData = true)
             SectionKind.APP_SETTINGS -> none.copy(
                 settings = true, sims = true, appData = true
             )
             SectionKind.RECENTS -> none.copy(recents = true, appData = true)
         }
+        return picked.copy(completeKinds = setOf(kind))
     }
 
     /** Union of [selectionForSection] over [kinds] (full-restore picks). */
     fun selectionForSections(kinds: Collection<SectionKind>): RestoreSelection {
-        var out = selectionForSection(SectionKind.GRAPH).copy(appData = false)
+        var out = selectionForSection(SectionKind.GRAPH)
+            .copy(appData = false, completeKinds = emptySet())
         for (kind in kinds) {
             val s = selectionForSection(kind)
             out = RestoreSelection(
@@ -934,7 +1358,9 @@ object Backup {
                 appData = out.appData || s.appData,
                 recents = out.recents || s.recents,
                 themes = out.themes || s.themes,
-                stylesGroups = out.stylesGroups || s.stylesGroups
+                stylesGroups = out.stylesGroups || s.stylesGroups,
+                completeKinds = (out.completeKinds ?: emptySet()) +
+                    (s.completeKinds ?: emptySet())
             )
         }
         return out
@@ -967,7 +1393,9 @@ object Backup {
                     pinned = cur.pinned || meta.pinned,
                     mapLink = cur.mapLink.ifBlank { meta.mapLink },
                     editHistory = com.lephono.bisto.core.ContactTimeline
-                        .appendRecords(cur.editHistory, meta.editHistory)
+                        .appendRecords(cur.editHistory, meta.editHistory),
+                    customDates = com.lephono.bisto.core.CustomDates
+                        .union(cur.customDates, meta.customDates)
                 )
             }
         }
@@ -997,7 +1425,20 @@ object Backup {
             hiddenPhotoKeys = appDatas.flatMap { it.hiddenPhotoKeys.orEmpty() }
                 .toSet()
                 .takeIf { appDatas.any { d -> d.hiddenPhotoKeys != null } },
-            extraPrefs = appDatas.firstNotNullOfOrNull { it.extraPrefs }
+            extraPrefs = appDatas.firstNotNullOfOrNull { it.extraPrefs },
+            autoTheme = appDatas.firstNotNullOfOrNull { it.autoTheme },
+            customFonts = appDatas.flatMap { it.customFonts.orEmpty() }
+                .distinctBy { it.id }
+                .takeIf { appDatas.any { d -> d.customFonts != null } },
+            appIcon = appDatas.firstNotNullOfOrNull { it.appIcon },
+            scheduledSms =
+                appDatas.firstNotNullOfOrNull { it.scheduledSms },
+            activityReport =
+                appDatas.firstNotNullOfOrNull { it.activityReport },
+            noteFolders =
+                appDatas.firstNotNullOfOrNull { it.noteFolders },
+            noteTemplates =
+                appDatas.firstNotNullOfOrNull { it.noteTemplates }
         )
         return Restored(
             settings = firstOf { it.settings },
@@ -1048,7 +1489,16 @@ object Backup {
             themeSettings = firstOf { it.themeSettings },
             sectionsPresent = slices.flatMap { it.sectionsPresent }.toSet(),
             version = slices.maxOfOrNull { it.version } ?: 0,
-            exportedAt = slices.maxOfOrNull { it.exportedAt } ?: 0L
+            exportedAt = slices.maxOfOrNull { it.exportedAt } ?: 0L,
+            complete = BackupCompleteData.merge(
+                slices.mapNotNull { it.complete }
+            ),
+            secrets = slices.firstNotNullOfOrNull { it.secrets },
+            groupExtras = slices.fold(emptyMap()) { acc, slice ->
+                acc + slice.groupExtras
+            },
+            checksum = slices.firstOrNull()?.checksum ?: Checksum.ABSENT,
+            fromEncrypted = slices.any { it.fromEncrypted }
         )
     }
 
@@ -1056,7 +1506,9 @@ object Backup {
     fun sectionCount(kind: SectionKind, restored: Restored): Int {
         val slice = sliceForSection(kind, restored)
         val data = slice.appData
-        return when (kind) {
+        val completeCount = slice.complete?.countFor(kind) ?: 0
+        val secretsCount = slice.secrets?.count ?: 0
+        return completeCount + secretsCount + when (kind) {
             SectionKind.GRAPH -> data?.contactMeta.orEmpty().values
                 .sumOf { it.relations.size }
             SectionKind.TREE -> (slice.trees?.trees?.size ?: 0) +
@@ -1069,11 +1521,17 @@ object Backup {
                 (data?.hiddenGroups?.size ?: 0) +
                 (data?.hiddenPhotoKeys?.size ?: 0)
             SectionKind.THEMES -> (data?.savedThemes?.size ?: 0) +
-                (if (slice.themeSettings != null) 1 else 0)
+                (if (slice.themeSettings != null) 1 else 0) +
+                (if (data?.autoTheme != null) 1 else 0) +
+                (data?.customFonts?.size ?: 0) +
+                (if (data?.appIcon != null) 1 else 0)
             SectionKind.MESSAGES -> slice.messages.size +
                 slice.messageDrafts.size + slice.messageGroups.size +
-                slice.messageMeta.count
-            SectionKind.NOTES -> slice.notes.count
+                slice.messageMeta.count +
+                (if (data?.scheduledSms != null) 1 else 0)
+            SectionKind.NOTES -> slice.notes.count +
+                (if (data?.noteFolders != null) 1 else 0) +
+                (if (data?.noteTemplates != null) 1 else 0)
             SectionKind.APP_SETTINGS ->
                 (if (slice.settings != null) 1 else 0) +
                     slice.sims.identities.size +
@@ -1084,7 +1542,8 @@ object Backup {
                 (data?.activityLog?.size ?: 0) +
                 (data?.ussdHistory?.size ?: 0) +
                 (data?.callReminders?.size ?: 0) +
-                (data?.screeningLog?.size ?: 0)
+                (data?.screeningLog?.size ?: 0) +
+                (if (data?.activityReport != null) 1 else 0)
         }
     }
 
@@ -1115,7 +1574,12 @@ object Backup {
         treeTextColors: TreeBuilder.TextColors? = null,
         messageDrafts: Map<String, String> = emptyMap(),
         appData: BackupAppData? = null,
-        recents: List<BackupCall> = emptyList()
+        recents: List<BackupCall> = emptyList(),
+        /** Item 5 complete payload; sliced to [kind] here. */
+        complete: BackupCompleteData? = null,
+        /** Secrets: App settings section only, encrypted/warned only. */
+        secretsEncryptedOrWarnedPlaintext: BackupSecretsData? = null,
+        groupExtras: Map<String, BackupGroupExtra> = emptyMap()
     ): String {
         val underlying = when (kind) {
             SectionKind.GRAPH -> setOf(SECTION_APP_DATA)
@@ -1125,13 +1589,13 @@ object Backup {
                 SECTION_APP_DATA, "groups"
             )
             SectionKind.THEMES -> setOf(SECTION_APP_DATA)
-            SectionKind.MESSAGES -> setOf(SECTION_MESSAGES)
-            SectionKind.NOTES -> setOf(SECTION_NOTES)
+            SectionKind.MESSAGES -> setOf(SECTION_MESSAGES, SECTION_APP_DATA)
+            SectionKind.NOTES -> setOf(SECTION_NOTES, SECTION_APP_DATA)
             SectionKind.APP_SETTINGS -> setOf(
                 SECTION_SETTINGS, SECTION_SIMS, SECTION_APP_DATA
             )
             SectionKind.RECENTS -> setOf(SECTION_RECENTS, SECTION_APP_DATA)
-        }
+        } + SECTION_COMPLETE
         return exportFull(
             settings = settings,
             styles = if (kind == SectionKind.CONTACTS) styles else emptyMap(),
@@ -1191,7 +1655,19 @@ object Backup {
             themeSettings = if (kind == SectionKind.THEMES) settings else null,
             includeSettings = kind == SectionKind.APP_SETTINGS,
             includeStylesGroups = kind == SectionKind.CONTACTS,
-            settingsExcludeThemeKeys = kind == SectionKind.APP_SETTINGS
+            settingsExcludeThemeKeys = kind == SectionKind.APP_SETTINGS,
+            complete = complete?.slice(kind),
+            secretsEncryptedOrWarnedPlaintext =
+                if (kind == SectionKind.APP_SETTINGS) {
+                    secretsEncryptedOrWarnedPlaintext
+                } else {
+                    null
+                },
+            groupExtras = if (kind == SectionKind.CONTACTS) {
+                groupExtras
+            } else {
+                emptyMap()
+            }
         )
     }
 
@@ -1256,7 +1732,13 @@ object Backup {
                     .put("title", g.title)
                     .put("addresses", JSONArray(g.addresses.sorted()))
                     .put("backgroundColor", g.backgroundColorArgb)
-                // Background image files stay on the device; not exported.
+                    // Item 5: background picture file rides the complete
+                    // section; this is its relative path there.
+                    .apply {
+                        relPathOfAppFile(g.backgroundImage)?.let {
+                            put("backgroundImage", it)
+                        }
+                    }
             )
         }
         return arr
@@ -1397,8 +1879,13 @@ object Backup {
             o.put("screeningLog", arr)
         }
         data.callScreen?.let { c ->
-            // Look only: background image files stay on the device.
             o.put("callScreen", JSONObject()
+                // Item 5: general background file rides the complete
+                // section; per-contact backgrounds ride raw prefs+files.
+                .apply {
+                    c.generalBackgroundPath?.let { relPathOfAppFile(it) }
+                        ?.let { put("generalBackground", it) }
+                }
                 .put("dim", c.dim.toDouble())
                 .put("blurDp", c.blurRadiusDp.toDouble())
                 .put("endStyle", c.endStyle.name)
@@ -1445,6 +1932,12 @@ object Backup {
                                     .put("n", a.name).put("num", a.number)
                             }))
                             .put("note", r.noteText)
+                            // 1.9.28 recurrence (#25); absent in older
+                            // files = one-shot on decode.
+                            .put("recur", r.recurrence)
+                            .put("seriesEnd", r.seriesEndAt)
+                            .put("anchorMonth", r.anchorMonth)
+                            .put("anchorDay", r.anchorDay)
                     }))
                     .put("ring", meta.ringtoneUri ?: "")
                     .put("ringTitle", meta.ringtoneTitle ?: "")
@@ -1462,6 +1955,13 @@ object Backup {
                                     .put("f", r.field)
                                     .put("o", r.oldValue)
                                     .put("n", r.newValue)
+                            }))
+                        }
+                        if (meta.customDates.isNotEmpty()) {
+                            put("dates", JSONArray(meta.customDates.map { d ->
+                                JSONObject().put("id", d.id)
+                                    .put("l", d.label).put("d", d.date)
+                                    .put("remind", d.remind)
                             }))
                         }
                     })
@@ -1504,6 +2004,27 @@ object Backup {
                     e.scheduledBackupIntervalDays)
                 .put("androidBubbles", e.androidBubbles))
         }
+        // 1.9.28 stores: embedded JSON where the store exports JSON,
+        // plain strings for autoTheme/appIcon.
+        data.autoTheme?.let { o.put("autoTheme", it) }
+        data.customFonts?.let { fonts ->
+            o.put("customFonts", JSONArray(fonts.map { f ->
+                JSONObject().put("id", f.id).put("name", f.name)
+                    .put("fileName", f.fileName)
+                    .put("sizeBytes", f.sizeBytes)
+                    .put("addedAt", f.addedAt)
+                    .put("base64", f.base64)
+            }))
+        }
+        data.appIcon?.let { o.put("appIcon", it) }
+        data.scheduledSms?.let { o.put("scheduledSms", JSONArray(it)) }
+        data.activityReport?.let {
+            o.put("activityReport", JSONObject(it))
+        }
+        data.noteFolders?.let { o.put("noteFolders", JSONArray(it)) }
+        data.noteTemplates?.let {
+            o.put("noteTemplates", JSONArray(it))
+        }
         return o
     }
 
@@ -1545,7 +2066,10 @@ object Backup {
         val callScreen = o.optJSONObject("callScreen")?.let { c ->
             val d = CallScreenPrefs.Config()
             CallScreenPrefs.Config(
-                generalBackgroundPath = null,
+                // Relative complete-section path or null (older files);
+                // applySelective resolves it after files land.
+                generalBackgroundPath = c.optString("generalBackground")
+                    .ifBlank { null },
                 dim = c.optDouble("dim", d.dim.toDouble()).toFloat()
                     .coerceIn(0f, 0.8f),
                 blurRadiusDp = c.optDouble("blurDp", d.blurRadiusDp.toDouble())
@@ -1641,7 +2165,11 @@ object Backup {
                                         a.optString("num")
                                     )
                                 }),
-                            noteText = r.optString("note")
+                            noteText = r.optString("note"),
+                            recurrence = r.optString("recur", "none"),
+                            seriesEndAt = r.optLong("seriesEnd"),
+                            anchorMonth = r.optInt("anchorMonth"),
+                            anchorDay = r.optInt("anchorDay")
                         ).takeIf { it.triggerAt > 0 }
                     },
                     ringtoneUri = e.optString("ring").ifBlank { null },
@@ -1658,7 +2186,16 @@ object Backup {
                             oldValue = r.optString("o"),
                             newValue = r.optString("n")
                         ).takeIf { it.atMillis > 0 && it.field.isNotBlank() }
-                    }
+                    },
+                    customDates = com.lephono.bisto.core.CustomDates
+                        .sanitize(objs("dates") { d ->
+                            com.lephono.bisto.core.CustomDateField(
+                                id = d.optLong("id"),
+                                label = d.optString("l"),
+                                date = d.optString("d"),
+                                remind = d.optBoolean("remind", false)
+                            )
+                        })
                 )
             }
             out
@@ -1720,7 +2257,34 @@ object Backup {
                             .coerceIn(1, 90),
                     androidBubbles = e.optBoolean("androidBubbles", true)
                 )
-            }
+            },
+            autoTheme = o.optString("autoTheme")
+                .takeIf { o.has("autoTheme") && it.isNotBlank() },
+            customFonts = arr("customFonts") { f ->
+                CustomFontStore.BackupFont(
+                    id = f.optString("id"),
+                    name = f.optString("name"),
+                    fileName = f.optString("fileName"),
+                    sizeBytes = f.optLong("sizeBytes"),
+                    addedAt = f.optLong("addedAt"),
+                    base64 = f.optString("base64")
+                ).takeIf { it.id.isNotBlank() && it.base64.isNotBlank() }
+            },
+            appIcon = o.optString("appIcon")
+                .takeIf { o.has("appIcon") && it.isNotBlank() },
+            scheduledSms = o.optJSONArray("scheduledSms")?.toString()
+                ?: o.optString("scheduledSms")
+                    .takeIf { o.has("scheduledSms") && it.isNotBlank() },
+            activityReport = o.optJSONObject("activityReport")
+                ?.toString()
+                ?: o.optString("activityReport")
+                    .takeIf { o.has("activityReport") && it.isNotBlank() },
+            noteFolders = o.optJSONArray("noteFolders")?.toString()
+                ?: o.optString("noteFolders")
+                    .takeIf { o.has("noteFolders") && it.isNotBlank() },
+            noteTemplates = o.optJSONArray("noteTemplates")?.toString()
+                ?: o.optString("noteTemplates")
+                    .takeIf { o.has("noteTemplates") && it.isNotBlank() }
         )
     }
 
@@ -1742,7 +2306,8 @@ object Backup {
         val treeTextColors: TreeBuilder.TextColors?,
         val messageDrafts: Map<String, String>,
         val appData: BackupAppData,
-        val recents: List<BackupCall>
+        val recents: List<BackupCall>,
+        val groupExtras: Map<String, BackupGroupExtra> = emptyMap()
     )
 
     /**
@@ -1750,9 +2315,22 @@ object Backup {
      * Backup Manager export and by scheduled backup (no AppModel there).
      * Missing permissions simply yield empty sections. Call off the main thread.
      */
-    fun collectFull(context: Context, settings: Settings): String {
+    fun collectFull(context: Context, settings: Settings): String =
+        collectFull(context, settings, ExportOptions())
+
+    /**
+     * Full backup with item 5/37 choices. With a password in [options]
+     * the result is the encrypted envelope (secrets included); with
+     * the warned-plaintext flag secrets ride in plain JSON; otherwise
+     * no secrets are collected at all.
+     */
+    fun collectFull(
+        context: Context,
+        settings: Settings,
+        options: ExportOptions
+    ): String {
         val c = collectData(context)
-        return exportFull(
+        val plain = exportFull(
             settings = settings, styles = c.styles, groups = c.groups,
             membership = c.membership, contacts = c.contacts,
             messages = c.messages, blocklist = c.blocklist, tags = c.tags,
@@ -1761,8 +2339,24 @@ object Backup {
             messageGroups = c.messageGroups, trees = c.trees,
             treeTextColors = c.treeTextColors,
             messageDrafts = c.messageDrafts, appData = c.appData,
-            recents = c.recents
+            recents = c.recents,
+            complete = BackupCompleteStore.collect(
+                context, includeFiles = options.includeFiles
+            ),
+            secretsEncryptedOrWarnedPlaintext =
+                if (options.includeSecrets) {
+                    BackupCompleteStore.collectSecrets(context)
+                } else {
+                    null
+                },
+            groupExtras = c.groupExtras
         )
+        val password = options.password
+        return if (password != null) {
+            BackupCrypto.encrypt(plain, password)
+        } else {
+            plain
+        }
     }
 
     /** Item 6: one section's export file, collected the same way. */
@@ -1770,9 +2364,17 @@ object Backup {
         context: Context,
         settings: Settings,
         kind: SectionKind
+    ): String = collectSection(context, settings, kind, ExportOptions())
+
+    /** Section export with item 5/37 choices (see [collectFull]). */
+    fun collectSection(
+        context: Context,
+        settings: Settings,
+        kind: SectionKind,
+        options: ExportOptions
     ): String {
         val c = collectData(context)
-        return exportSection(
+        val plain = exportSection(
             kind = kind, settings = settings, styles = c.styles,
             groups = c.groups, membership = c.membership,
             contacts = c.contacts, messages = c.messages,
@@ -1782,8 +2384,27 @@ object Backup {
             messageGroups = c.messageGroups, trees = c.trees,
             treeTextColors = c.treeTextColors,
             messageDrafts = c.messageDrafts, appData = c.appData,
-            recents = c.recents
+            recents = c.recents,
+            complete = BackupCompleteStore.collect(
+                context, kinds = setOf(kind),
+                includeFiles = options.includeFiles
+            ),
+            secretsEncryptedOrWarnedPlaintext =
+                if (options.includeSecrets &&
+                    kind == SectionKind.APP_SETTINGS
+                ) {
+                    BackupCompleteStore.collectSecrets(context)
+                } else {
+                    null
+                },
+            groupExtras = c.groupExtras
         )
+        val password = options.password
+        return if (password != null) {
+            BackupCrypto.encrypt(plain, password)
+        } else {
+            plain
+        }
     }
 
     /** System call history for the Recents section; empty without permission. */
@@ -1827,7 +2448,7 @@ object Backup {
         }
         val contacts = try {
             val profiles = try {
-                ContactExtras.loadProfiles(context)
+                collectContactExtras(context)
             } catch (t: Throwable) {
                 emptyMap()
             }
@@ -1849,7 +2470,17 @@ object Backup {
                     postalCode = extra?.postalCode.orEmpty(),
                     address = extra?.address.orEmpty(),
                     mapLink = meta?.mapLink.orEmpty(),
-                    pinned = meta?.pinned ?: false
+                    pinned = meta?.pinned ?: false,
+                    birthday = extra?.birthday.orEmpty(),
+                    nickname = extra?.nickname.orEmpty(),
+                    note = extra?.note.orEmpty(),
+                    websites = extra?.websites.orEmpty(),
+                    ringtoneUri = contact.customRingtone.orEmpty(),
+                    numberTypes = contact.numbers.map { it.type },
+                    numberLabels = contact.numbers.map { it.label },
+                    emailTypes = contact.emails.map { it.type },
+                    emailLabels = contact.emails.map { it.label },
+                    photoBase64 = collectContactPhoto(context, contact)
                 )
             }
         } catch (t: Throwable) {
@@ -1954,10 +2585,7 @@ object Backup {
             savedThemes = safe { SavedThemes.all(context) },
             screening = safe { ScreeningPrefs.load(context) },
             screeningLog = safe { ScreeningPrefs.log(context) },
-            callScreen = safe {
-                CallScreenPrefs.load(context)
-                    .copy(generalBackgroundPath = null)
-            },
+            callScreen = safe { CallScreenPrefs.load(context) },
             hiddenGroups = safe { GroupPrefs.hiddenKeys(context) },
             contactMeta = safe { ContactMeta.all(context) },
             contactsSortMode = safe { ContactMeta.sortMode(context) },
@@ -1980,6 +2608,23 @@ object Backup {
                     androidBubbles =
                         ConversationMeta.androidBubblesEnabled(context)
                 )
+            },
+            autoTheme = safe { AutoThemeStore.exportString(context) },
+            customFonts = safe {
+                CustomFontStore.exportForBackup(context).first
+                    .takeIf { it.isNotEmpty() }
+            },
+            appIcon = safe {
+                com.lephono.bisto.platform.AppIconSwitcher
+                    .exportValue(context)
+            },
+            scheduledSms = safe { ScheduledSmsStore.exportJson(context) },
+            activityReport = safe {
+                ActivityReportStore.exportJson(context)
+            },
+            noteFolders = safe { NoteFoldersStore.exportJson(context) },
+            noteTemplates = safe {
+                NoteTemplatesStore.exportJson(context)
             }
         )
         return Collected(
@@ -1989,9 +2634,160 @@ object Backup {
             messageMeta = messageMeta, conversationMeta = conversationMeta,
             messageGroups = messageGroups, trees = trees,
             treeTextColors = treeTextColors, messageDrafts = messageDrafts,
-            appData = appData, recents = collectRecents(context)
+            appData = appData, recents = collectRecents(context),
+            groupExtras = collectGroupExtras(context, groups)
         )
     }
+
+    /** Group colour (Db) + picture rel path, by title (item 5). */
+    private fun collectGroupExtras(
+        context: Context,
+        groups: List<Group>
+    ): Map<String, BackupGroupExtra> {
+        val colours = HashMap<String, Int>()
+        try {
+            Db(context.applicationContext).readableDatabase.rawQuery(
+                "SELECT title, colour FROM grp", null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    colours[c.getString(0)] = c.getInt(1)
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        return groups.associate { g ->
+            g.title to BackupGroupExtra(
+                colour = colours[g.title] ?: 0,
+                imageRelPath = g.image?.let { relPathOfAppFile(it) } ?: ""
+            )
+        }.filterValues { it.colour != 0 || it.imageRelPath.isNotBlank() }
+    }
+
+    /**
+     * Every provider extra for every contact in one query (item 5):
+     * birthday, websites, note, nickname beside job/address.
+     * ContactExtras.loadProfiles only filled job/address.
+     */
+    private fun collectContactExtras(
+        context: Context
+    ): Map<Long, ContactExtras.Extras> {
+        val out = HashMap<Long, ContactExtras.Extras>()
+        val kinds = arrayOf(
+            android.provider.ContactsContract.CommonDataKinds.Event
+                .CONTENT_ITEM_TYPE,
+            android.provider.ContactsContract.CommonDataKinds.Website
+                .CONTENT_ITEM_TYPE,
+            android.provider.ContactsContract.CommonDataKinds.Note
+                .CONTENT_ITEM_TYPE,
+            android.provider.ContactsContract.CommonDataKinds.Nickname
+                .CONTENT_ITEM_TYPE,
+            android.provider.ContactsContract.CommonDataKinds.Organization
+                .CONTENT_ITEM_TYPE,
+            android.provider.ContactsContract.CommonDataKinds
+                .StructuredPostal.CONTENT_ITEM_TYPE
+        )
+        try {
+            context.contentResolver.query(
+                android.provider.ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    android.provider.ContactsContract.Data.CONTACT_ID,
+                    android.provider.ContactsContract.Data.MIMETYPE,
+                    android.provider.ContactsContract.Data.DATA1,
+                    android.provider.ContactsContract.Data.DATA2,
+                    android.provider.ContactsContract.Data.DATA4,
+                    android.provider.ContactsContract.Data.DATA5,
+                    android.provider.ContactsContract.Data.DATA7,
+                    android.provider.ContactsContract.Data.DATA9,
+                    android.provider.ContactsContract.Data.DATA10
+                ),
+                android.provider.ContactsContract.Data.MIMETYPE +
+                    " IN (?,?,?,?,?,?)",
+                kinds, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val cur = out[id] ?: ContactExtras.Extras(null, emptyList())
+                    fun keep(old: String, v: String?): String =
+                        v?.takeIf { it.isNotBlank() } ?: old
+                    val value = c.getString(2)
+                    out[id] = when (c.getString(1)) {
+                        kinds[0] -> {
+                            val type = if (c.isNull(3)) 0 else c.getInt(3)
+                            if (type == android.provider.ContactsContract
+                                    .CommonDataKinds.Event.TYPE_BIRTHDAY &&
+                                !value.isNullOrBlank()
+                            ) {
+                                cur.copy(birthday = value)
+                            } else {
+                                cur
+                            }
+                        }
+                        kinds[1] -> if (value.isNullOrBlank()) {
+                            cur
+                        } else {
+                            cur.copy(
+                                websites = (cur.websites + value).distinct()
+                            )
+                        }
+                        kinds[2] -> cur.copy(note = keep(cur.note, value))
+                        kinds[3] -> cur.copy(
+                            nickname = keep(cur.nickname, value)
+                        )
+                        kinds[4] -> cur.copy(
+                            company = keep(cur.company, value),
+                            jobTitle = keep(cur.jobTitle, c.getString(4)),
+                            department = keep(cur.department, c.getString(5))
+                        )
+                        else -> cur.copy(
+                            address = keep(cur.address, value),
+                            street = keep(cur.street, c.getString(4)),
+                            city = keep(cur.city, c.getString(6)),
+                            postalCode = keep(cur.postalCode, c.getString(7)),
+                            country = keep(cur.country, c.getString(8))
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        return out
+    }
+
+    /** Contact photo as base64, capped; "" when none/unreadable/too big. */
+    private fun collectContactPhoto(
+        context: Context,
+        contact: Contact
+    ): String {
+        val uri = contact.photoUri?.takeIf { it.isNotBlank() } ?: return ""
+        // Local photo overrides already ride the complete files; only
+        // provider photos need carrying on the contact row itself.
+        if (relPathOfAppFile(uri) != null) return ""
+        return try {
+            val bytes = context.contentResolver
+                .openInputStream(Uri.parse(uri))?.use { input ->
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_CONTACT_PHOTO_BYTES) return ""
+                        buffer.write(chunk, 0, read)
+                    }
+                    buffer.toByteArray()
+                } ?: return ""
+            if (bytes.isEmpty()) {
+                ""
+            } else {
+                java.util.Base64.getEncoder().encodeToString(bytes)
+            }
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    private const val MAX_CONTACT_PHOTO_BYTES = 2 * 1024 * 1024
 
     fun Contact.toBackupContact(): BackupContact = BackupContact(
         name = name,
@@ -2034,6 +2830,7 @@ object Backup {
                     if (c.lookupKey.isNotBlank()) put("lookupKey", c.lookupKey)
                     if (c.emails.isNotEmpty()) put("emails", JSONArray(c.emails))
                     putProfileFields(this, c)
+                    putContactExtras(this, c)
                 }
             )
         }
@@ -2049,6 +2846,7 @@ object Backup {
         }
         root.put("groups", groupArray)
         root.put("tags", tagsToJson(tags))
+        root.put("checksum", checksumOf(root))
         return root.toString(2)
     }
 
@@ -2108,6 +2906,8 @@ object Backup {
                 if (root.has("trees")) present.add(SECTION_TREES)
                 if (root.has("appData")) present.add(SECTION_APP_DATA)
                 if (root.has("recents")) present.add(SECTION_RECENTS)
+                if (root.has("complete")) present.add(SECTION_COMPLETE)
+                if (root.has("secrets")) present.add(SECTION_SECRETS)
                 if (root.has("messageMeta") || root.has("conversationMeta") ||
                     root.has("messageGroups") || root.has("messageDrafts")
                 ) {
@@ -2132,6 +2932,7 @@ object Backup {
                     }
                 }
                 val groups = ArrayList<Pair<String, List<String>>>()
+                val groupExtras = LinkedHashMap<String, BackupGroupExtra>()
                 root.optJSONArray("groups")?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
@@ -2139,7 +2940,14 @@ object Backup {
                         o.optJSONArray("members")?.let { m ->
                             for (j in 0 until m.length()) members.add(m.optString(j))
                         }
-                        groups.add(o.optString("title") to members)
+                        val title = o.optString("title")
+                        groups.add(title to members)
+                        val colour = o.optInt("colour", 0)
+                        val image = o.optString("image")
+                        if (colour != 0 || image.isNotBlank()) {
+                            groupExtras[title] =
+                                BackupGroupExtra(colour, image)
+                        }
                     }
                 }
                 val contacts = ArrayList<BackupContact>()
@@ -2175,7 +2983,27 @@ object Backup {
                                 postalCode = o.optString("postalCode"),
                                 address = o.optString("address"),
                                 mapLink = o.optString("mapLink"),
-                                pinned = o.optBoolean("pinned", false)
+                                pinned = o.optBoolean("pinned", false),
+                                birthday = o.optString("birthday"),
+                                nickname = o.optString("nickname"),
+                                note = o.optString("note"),
+                                websites = stringSet(
+                                    o.optJSONArray("websites")
+                                ).toList(),
+                                ringtoneUri = o.optString("ringtone"),
+                                numberTypes = intList(
+                                    o.optJSONArray("numberTypes")
+                                ),
+                                numberLabels = stringList(
+                                    o.optJSONArray("numberLabels")
+                                ),
+                                emailTypes = intList(
+                                    o.optJSONArray("emailTypes")
+                                ),
+                                emailLabels = stringList(
+                                    o.optJSONArray("emailLabels")
+                                ),
+                                photoBase64 = o.optString("photo")
                             )
                         )
                     }
@@ -2231,7 +3059,13 @@ object Backup {
                         ?.let { settingsFromJson(it) },
                     sectionsPresent = present,
                     version = root.optInt("version", 1),
-                    exportedAt = root.optLong("exportedAt", 0L)
+                    exportedAt = root.optLong("exportedAt", 0L),
+                    complete = root.optJSONObject("complete")
+                        ?.let { BackupCompleteStore.completeFromJson(it) },
+                    secrets = root.optJSONObject("secrets")
+                        ?.let { BackupCompleteStore.secretsFromJson(it) },
+                    groupExtras = groupExtras,
+                    checksum = checksumState(text)
                 )
             }
         } catch (t: Throwable) {
@@ -2272,6 +3106,22 @@ object Backup {
                 val text = o.optString("text")
                 if (key.isNotBlank() && text.isNotEmpty()) out[key] = text
             }
+        }
+        return out
+    }
+
+    private fun stringList(arr: JSONArray?): List<String> {
+        val out = ArrayList<String>()
+        arr?.let {
+            for (i in 0 until it.length()) out.add(it.optString(i))
+        }
+        return out
+    }
+
+    private fun intList(arr: JSONArray?): List<Int> {
+        val out = ArrayList<Int>()
+        arr?.let {
+            for (i in 0 until it.length()) out.add(it.optInt(i))
         }
         return out
     }
@@ -2361,7 +3211,9 @@ object Backup {
                     title = title,
                     addresses = stringSet(o.optJSONArray("addresses")),
                     backgroundColorArgb = o.optInt("backgroundColor", 0),
-                    backgroundImage = ""
+                    // Relative complete-section path; applySelective
+                    // resolves it to the restored file (item 5).
+                    backgroundImage = o.optString("backgroundImage")
                 )
             )
         }
@@ -2569,7 +3421,16 @@ object Backup {
         restored: Restored,
         selection: RestoreSelection,
         applySettings: (Settings) -> Unit,
-        currentSettings: Settings? = null
+        currentSettings: Settings? = null,
+        /**
+         * Item 5/37: apply the secrets section (vault + PIN). Pass
+         * true ONLY when the backup was decrypted with its password
+         * ([Restored.fromEncrypted]) or the owner explicitly chose a
+         * warned plaintext restore. Otherwise secrets present in the
+         * file are counted in [Applied.secretsSkipped], never applied
+         * silently.
+         */
+        allowSecrets: Boolean = false
     ): Applied {
         var contactsAdded = 0
         var contactsSkipped = 0
@@ -2588,7 +3449,38 @@ object Backup {
         var recentsSkipped = 0
         var recentsFailed = 0
         val simsUnmatched = ArrayList<String>()
+        var filesRestored = 0
+        var filesSkipped = 0
+        var rawStoresApplied = 0
+        var secretsRestored = 0
+        var secretsSkipped = 0
         val db = Db(context.applicationContext)
+
+        // Item 5 complete payload first: files land before anything
+        // references them (group/call-screen/message-group pictures,
+        // photo overrides, recordings), raw prefs/Db rows land before
+        // the structured merges below, which then win where both
+        // model the same store. Keys only the raw layer knows
+        // (future stores) survive untouched.
+        val anySectionPicked = selection.contacts || selection.messages ||
+            selection.settings || selection.blocklist || selection.tags ||
+            selection.notes || selection.sims || selection.trees ||
+            selection.appData || selection.recents || selection.themes ||
+            selection.stylesGroups
+        restored.complete?.takeIf {
+            selection.completeKinds != null || anySectionPicked
+        }?.let { complete ->
+            try {
+                val counts = BackupCompleteStore.apply(
+                    context, complete, selection.completeKinds
+                )
+                filesRestored = counts.filesRestored
+                filesSkipped = counts.filesSkipped
+                rawStoresApplied = counts.rawPrefsApplied +
+                    counts.rawDbRowsApplied + counts.providersApplied
+            } catch (t: Throwable) {
+            }
+        }
 
         // Settings halves (item 6): App settings takes the non-theme
         // fields, Themes the theme fields; both together recombine
@@ -2645,6 +3537,33 @@ object Backup {
                         }
                     }
                 }
+                // Item 5: group colour + picture (file already landed
+                // with the complete payload above).
+                for ((title, extra) in restored.groupExtras) {
+                    val group = byTitle[title.lowercase()] ?: continue
+                    if (extra.colour != 0) {
+                        try {
+                            val values = ContentValues()
+                                .apply { put("colour", extra.colour) }
+                            db.writableDatabase.update(
+                                "grp", values, "id = ?",
+                                arrayOf(group.id.toString())
+                            )
+                        } catch (t: Throwable) {
+                        }
+                    }
+                    if (extra.imageRelPath.isNotBlank()) {
+                        val file = java.io.File(
+                            context.applicationContext.filesDir,
+                            extra.imageRelPath
+                        )
+                        if (file.isFile) {
+                            groupsRepo.setImage(
+                                group.id, "file://" + file.absolutePath
+                            )
+                        }
+                    }
+                }
             } catch (t: Throwable) {
             }
         }
@@ -2697,10 +3616,39 @@ object Backup {
                     ContactsWriter.NewContact(
                         givenName = parts.firstOrNull() ?: contact.name.trim(),
                         familyName = parts.drop(1).joinToString(" "),
-                        phones = contact.numbers.map { ContactsWriter.PhoneEntry(it) },
-                        emails = contact.emails.map {
-                            ContactsWriter.EmailEntry(it)
+                        nickname = contact.nickname,
+                        phones = contact.numbers.mapIndexed { i, number ->
+                            ContactsWriter.PhoneEntry(
+                                number,
+                                contact.numberTypes.getOrElse(i) {
+                                    android.provider.ContactsContract
+                                        .CommonDataKinds.Phone.TYPE_MOBILE
+                                },
+                                contact.numberLabels.getOrElse(i) { "" }
+                            )
                         },
+                        emails = contact.emails.mapIndexed { i, address ->
+                            ContactsWriter.EmailEntry(
+                                address,
+                                contact.emailTypes.getOrElse(i) {
+                                    android.provider.ContactsContract
+                                        .CommonDataKinds.Email.TYPE_HOME
+                                },
+                                contact.emailLabels.getOrElse(i) { "" }
+                            )
+                        },
+                        photoJpeg = contact.photoBase64
+                            .takeIf { it.isNotBlank() }
+                            ?.let {
+                                try {
+                                    java.util.Base64.getDecoder().decode(it)
+                                } catch (t: Throwable) {
+                                    null
+                                }
+                            },
+                        note = contact.note,
+                        birthday = contact.birthday,
+                        websites = contact.websites,
                         company = contact.company,
                         jobTitle = contact.jobTitle,
                         department = contact.department,
@@ -2720,6 +3668,17 @@ object Backup {
                     // duplicate-skipped contact keeps its current
                     // pin/link untouched, like its other fields.
                     val newKey = created.lookupKey
+                    if (contact.ringtoneUri.isNotBlank() &&
+                        created.contactId != null
+                    ) {
+                        try {
+                            ContactsWriter.setCustomRingtone(
+                                context, created.contactId,
+                                contact.ringtoneUri
+                            )
+                        } catch (t: Throwable) {
+                        }
+                    }
                     if (newKey != null &&
                         (contact.pinned || contact.mapLink.isNotBlank())
                     ) {
@@ -2852,7 +3811,28 @@ object Backup {
                     .map { it.title.lowercase() }.toSet()
                 for (group in restored.messageGroups) {
                     if (group.title.lowercase() in existingTitles) continue
-                    if (MessageGroups.saveGroup(context, group) != null) {
+                    // Item 5: resolve the relative background path to
+                    // the file the complete payload restored.
+                    val resolved = if (
+                        group.backgroundImage.isNotBlank() &&
+                        !group.backgroundImage.startsWith("file://")
+                    ) {
+                        val file = java.io.File(
+                            context.applicationContext.filesDir,
+                            group.backgroundImage
+                        )
+                        if (file.isFile) {
+                            group.copy(
+                                backgroundImage =
+                                    "file://" + file.absolutePath
+                            )
+                        } else {
+                            group.copy(backgroundImage = "")
+                        }
+                    } else {
+                        group
+                    }
+                    if (MessageGroups.saveGroup(context, resolved) != null) {
                         messageMetaApplied++
                     }
                 }
@@ -3034,14 +4014,27 @@ object Backup {
                     appDataApplied += ScreeningPrefs.restoreLog(context, it)
                 }
                 data.callScreen?.let { config ->
-                    // Keep this device's background image: files are not
-                    // in the backup, so restore must not clear the path.
+                    // Item 5: the backup's background file landed with
+                    // the complete payload; resolve its relative path.
+                    // Older files carry none: keep this device's image
+                    // rather than clearing it.
                     val current = CallScreenPrefs.load(context)
+                    val restoredBg = config.generalBackgroundPath
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { rel ->
+                            if (rel.startsWith("/")) {
+                                rel.takeIf { java.io.File(it).isFile }
+                            } else {
+                                java.io.File(
+                                    context.applicationContext.filesDir, rel
+                                ).takeIf { it.isFile }?.absolutePath
+                            }
+                        }
                     CallScreenPrefs.save(
                         context,
                         config.copy(
-                            generalBackgroundPath =
-                                current.generalBackgroundPath
+                            generalBackgroundPath = restoredBg
+                                ?: current.generalBackgroundPath
                         )
                     )
                     appDataApplied++
@@ -3078,6 +4071,10 @@ object Backup {
                             editHistory = com.lephono.bisto.core
                                 .ContactTimeline.appendRecords(
                                     current.editHistory, meta.editHistory
+                                ),
+                            customDates = com.lephono.bisto.core
+                                .CustomDates.union(
+                                    current.customDates, meta.customDates
                                 )
                         )
                         if (merged != current) {
@@ -3159,6 +4156,40 @@ object Backup {
                     }
                     appDataApplied++
                 }
+                // 1.9.28 themes-section stores.
+                data.autoTheme?.let {
+                    if (AutoThemeStore.importString(context, it)) {
+                        appDataApplied++
+                    }
+                }
+                data.customFonts?.let { fonts ->
+                    appDataApplied +=
+                        CustomFontStore.importFromBackup(context, fonts)
+                }
+                data.appIcon?.let {
+                    if (com.lephono.bisto.platform.AppIconSwitcher
+                            .importValue(context, it)
+                    ) {
+                        appDataApplied++
+                    }
+                }
+                data.noteFolders?.let {
+                    appDataApplied += NoteFoldersStore.importJson(context, it)
+                }
+                data.noteTemplates?.let {
+                    appDataApplied +=
+                        NoteTemplatesStore.importJson(context, it)
+                }
+                // Scheduled SMS / activity report LAST: importing them
+                // re-arms alarms and immediately sends overdue messages
+                // / generates due reports.
+                data.scheduledSms?.let {
+                    appDataApplied += ScheduledSmsStore.importJson(context, it)
+                }
+                data.activityReport?.let {
+                    appDataApplied +=
+                        ActivityReportStore.importJson(context, it)
+                }
             } catch (t: Throwable) {
             }
         }
@@ -3226,6 +4257,22 @@ object Backup {
             }
         }
 
+        // Item 5/37 secrets last, and only when allowed (decrypted
+        // backup or explicit warned-plaintext choice by the caller).
+        restored.secrets?.let { secrets ->
+            if (!secrets.isEmpty) {
+                if (allowSecrets) {
+                    secretsRestored = try {
+                        BackupCompleteStore.applySecrets(context, secrets)
+                    } catch (t: Throwable) {
+                        0
+                    }
+                } else {
+                    secretsSkipped = secrets.count
+                }
+            }
+        }
+
         return Applied(
             contactsAdded = contactsAdded,
             contactsSkipped = contactsSkipped,
@@ -3243,7 +4290,12 @@ object Backup {
             recentsAdded = recentsAdded,
             recentsSkipped = recentsSkipped,
             recentsFailed = recentsFailed,
-            simsUnmatched = simsUnmatched
+            simsUnmatched = simsUnmatched,
+            filesRestored = filesRestored,
+            filesSkipped = filesSkipped,
+            rawStoresApplied = rawStoresApplied,
+            secretsRestored = secretsRestored,
+            secretsSkipped = secretsSkipped
         )
     }
 }
@@ -3262,6 +4314,26 @@ object ScheduledBackup {
     const val CHANNEL_ID = "lephono_backup"
     private const val REQUEST_CODE = 1808
     private const val NOTIFICATION_ID = 1808
+
+    // Item 38 rotation: how many scheduled backups to keep in the
+    // picked folder. Own prefs file (registered in
+    // BackupSectionRegistry, so the choice itself is backed up).
+    private const val ROTATION_PREFS = "lephono_backup_rotation"
+    private const val KEY_KEEP = "keep_count"
+
+    fun keepCount(context: Context): Int = BackupRotation.clampKeep(
+        context.applicationContext
+            .getSharedPreferences(ROTATION_PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_KEEP, BackupRotation.DEFAULT_KEEP)
+    )
+
+    fun setKeepCount(context: Context, keep: Int) {
+        context.applicationContext
+            .getSharedPreferences(ROTATION_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_KEEP, BackupRotation.clampKeep(keep))
+            .apply()
+    }
 
     /** (Re)arm or cancel the alarm from current prefs. */
     fun schedule(context: Context) {
@@ -3315,8 +4387,12 @@ object ScheduledBackup {
         }
         return try {
             val settings = prefs.load()
+            // Scheduled backups are never encrypted and never carry
+            // secrets: no password is available to an alarm, and a
+            // stored password would defeat the encryption (item 37).
             val text = Backup.collectFull(context, settings)
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                .format(Date())
             val fileName = "lephono-backup-$stamp.json"
             val treeUri = Uri.parse(folderUri)
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -3327,10 +4403,88 @@ object ScheduledBackup {
             context.contentResolver.openOutputStream(fileUri)?.use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
             } ?: return fail(context, prefs, "could not open backup file", notifyOnFailure)
+            // Item 38: test-read what was actually written and verify
+            // its checksum before calling it a backup. A file that
+            // does not verify is deleted and reported as a failure,
+            // never left behind looking trustworthy.
+            val readBack = context.contentResolver
+                .openInputStream(fileUri)?.use { input ->
+                    String(input.readBytes(), Charsets.UTF_8)
+                }
+            val verification = readBack?.let { Backup.verify(it) }
+            if (verification == null || !verification.ok) {
+                try {
+                    DocumentsContract.deleteDocument(
+                        context.contentResolver, fileUri
+                    )
+                } catch (t: Throwable) {
+                }
+                return fail(
+                    context, prefs,
+                    "backup verification failed (checksum " +
+                        "${verification?.checksum}, " +
+                        "${verification?.inspection})",
+                    notifyOnFailure
+                )
+            }
+            // Item 38 rotation: keep the newest N scheduled backups.
+            rotate(context, treeUri, parentUri)
             prefs.recordBackupResult(success = true)
             null
         } catch (t: Throwable) {
             fail(context, prefs, t.message ?: t.javaClass.simpleName, notifyOnFailure)
+        }
+    }
+
+    /**
+     * Delete scheduled backups beyond [keepCount] in the picked
+     * folder. Only files matching Lephono's own scheduled-backup name
+     * are candidates ([BackupRotation.planDeletion]); anything else
+     * in the owner's folder is untouchable. Best-effort: a provider
+     * that refuses listing/deletion simply keeps extra copies.
+     */
+    private fun rotate(context: Context, treeUri: Uri, parentUri: Uri) {
+        try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val candidates = ArrayList<BackupRotation.Candidate>()
+            val uriByName = HashMap<String, Uri>()
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                ),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(1) ?: continue
+                    if (!BackupRotation.isScheduledBackupName(name)) continue
+                    candidates.add(
+                        BackupRotation.Candidate(
+                            name,
+                            if (c.isNull(2)) 0L else c.getLong(2)
+                        )
+                    )
+                    uriByName[name] = DocumentsContract
+                        .buildDocumentUriUsingTree(treeUri, c.getString(0))
+                }
+            }
+            for (name in BackupRotation.planDeletion(
+                candidates, keepCount(context)
+            )) {
+                uriByName[name]?.let { uri ->
+                    try {
+                        DocumentsContract.deleteDocument(
+                            context.contentResolver, uri
+                        )
+                    } catch (t: Throwable) {
+                    }
+                }
+            }
+        } catch (t: Throwable) {
         }
     }
 

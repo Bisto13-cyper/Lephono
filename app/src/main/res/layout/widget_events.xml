@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.9.28 item 43: Events &amp; Reminders widget. Title/empty/row text
+     is set by platform/widgets/EventsWidget.kt; no hard-coded strings. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_ev_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_bg" android:orientation="vertical" android:padding="12dp">
+    <TextView android:id="@+id/widget_ev_title" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FF7CC4FF" android:textSize="13sp" android:textStyle="bold" />
+    <TextView android:id="@+id/widget_ev_empty" android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingTop="6dp" android:textColor="#FFB8BDC7" android:textSize="12sp" android:visibility="gone" />
+    <LinearLayout android:id="@+id/widget_ev_row_0" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_ev_name_0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_ev_sub_0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFB8BDC7" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_ev_row_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_ev_name_1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_ev_sub_1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFB8BDC7" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_ev_row_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_ev_name_2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_ev_sub_2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFB8BDC7" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_ev_row_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_ev_name_3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_ev_sub_3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFB8BDC7" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_ev_row_4" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_ev_name_4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_ev_sub_4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFB8BDC7" android:textSize="11sp" />
+    </LinearLayout>
+</LinearLayout>

@@ -65,6 +65,7 @@ import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.ui.BirthdayField
+import com.lephono.bisto.ui.CustomDatesEditor
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.DiscardChangesDialog
 import com.lephono.bisto.ui.FieldTagSelector
@@ -150,6 +151,12 @@ fun ContactEditScreen(
     // 1.8: app-private extras applied to the new contact after creation.
     var customFields by remember {
         mutableStateOf(listOf(ContactMeta.CustomField("", "")))
+    }
+    // Item 17: anniversaries / custom date fields, staged like the rest.
+    var customDates by remember {
+        mutableStateOf<List<com.lephono.bisto.core.CustomDateField>>(
+            emptyList()
+        )
     }
     var hiddenContact by remember { mutableStateOf(false) }
     var birthdayReminder by remember { mutableStateOf(false) }
@@ -306,6 +313,7 @@ fun ContactEditScreen(
         colour.toString(), ringMode.toString(), lineSubId.toString(),
         myGroupIds.toString(), systemGroupIds.toString(),
         chosenAccount.toString(), customFields.toString(),
+        customDates.toString(),
         hiddenContact.toString(), birthdayReminder.toString(),
         ringtoneUri ?: "", selectedTagIds.toString(),
         fieldAttachments.toString(), relations.toString(),
@@ -456,11 +464,12 @@ fun ContactEditScreen(
                                 // the creation is recorded in the
                                 // contact's Timeline edit history.
                                 if (true) {
-                                    ContactMeta.save(
-                                        context, lookupKey,
-                                        ContactMeta.Meta(
+                                    val metaToSave = ContactMeta
+                                        .withCustomDateReminders(
+                                            ContactMeta.Meta(
                                             hidden = hiddenContact,
                                             customFields = fields,
+                                            customDates = customDates,
                                             relations = relations,
                                             reminders = reminders,
                                             ringtoneUri = ringtoneUri,
@@ -481,9 +490,20 @@ fun ContactEditScreen(
                                                         }
                                                     )
                                             )
+                                            ),
+                                            lookupKey, displayName,
+                                            { field ->
+                                                context.getString(
+                                                    R.string
+                                                        .i28d_anniversary_reminder_title,
+                                                    field.label, displayName
+                                                )
+                                            }
                                         )
+                                    ContactMeta.save(
+                                        context, lookupKey, metaToSave
                                     )
-                                    reminders.forEach { reminder ->
+                                    metaToSave.reminders.forEach { reminder ->
                                         ContactReminders.schedule(
                                             context, lookupKey, displayName, reminder
                                         )
@@ -1322,6 +1342,10 @@ fun ContactEditScreen(
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_field))
             }
+            CustomDatesEditor(
+                dates = customDates,
+                onChange = { customDates = it }
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically

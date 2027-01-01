@@ -6,7 +6,10 @@ import com.lephono.bisto.core.TagDefs
 
 /**
  * A small vCard 3.0 writer and a forgiving reader: name, phones, emails,
- * birthday, links, note, organisation and Lephono custom fields
+ * birthday, links, note, organisation (ORG company;department, TITLE),
+ * structured address (ADR street/city/postal/country), map link and
+ * pinned flag (X-LEPHONO-MAP-LINK / X-LEPHONO-PINNED, no standard
+ * property exists) and Lephono custom fields
  * (X-LEPHONO-CUSTOM:label=value, so a round-trip keeps them).
  *
  * Groups ride in the standard CATEGORIES property. Tags are per-field
@@ -28,6 +31,17 @@ object VCard {
         val emails: List<String> = emptyList(),
         val note: String = "",
         val company: String = "",
+        // 1.9.28 item 5: job/address parts (ORG/TITLE/ADR + X- props).
+        val jobTitle: String = "",
+        val department: String = "",
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = "",
+        /** Formatted address when no structured parts were present. */
+        val address: String = "",
+        val mapLink: String = "",
+        val pinned: Boolean = false,
         val customFields: List<ContactMeta.CustomField> = emptyList(),
         val groups: List<String> = emptyList(),
         val tags: List<ContactTransfer.TagRef> = emptyList()
@@ -69,6 +83,53 @@ object VCard {
         return sb.toString()
     }
 
+    /**
+     * [build] plus job/address (item 5): ORG:company;department,
+     * TITLE, ADR:;;street;city;;postal;country, and the Lephono-local
+     * map link / pin as X- properties other apps ignore.
+     */
+    fun build(
+        contact: Contact,
+        birthday: String?,
+        websites: List<String>,
+        customFields: List<ContactMeta.CustomField>,
+        note: String,
+        job: com.lephono.bisto.core.ContactProfile.JobInfo,
+        address: com.lephono.bisto.core.ContactProfile.AddressInfo,
+        pinned: Boolean = false
+    ): String {
+        val base = build(contact, birthday, websites, customFields, note)
+        val extra = StringBuilder()
+        if (job.company.isNotBlank() || job.department.isNotBlank()) {
+            extra.append("ORG:").append(escape(job.company))
+            if (job.department.isNotBlank()) {
+                extra.append(';').append(escape(job.department))
+            }
+            extra.append("\r\n")
+        }
+        if (job.title.isNotBlank()) {
+            extra.append("TITLE:").append(escape(job.title)).append("\r\n")
+        }
+        if (address.hasStructured || address.formatted.isNotBlank()) {
+            // ADR components: pobox;ext;street;city;region;postal;country.
+            // A legacy formatted-only address rides the street slot so
+            // other apps still show it; Lephono import reads it back as
+            // the formatted address when no other part is present.
+            val street = address.street.ifBlank { address.formatted }
+            extra.append("ADR:;;").append(escape(street)).append(';')
+                .append(escape(address.city)).append(";;")
+                .append(escape(address.postalCode)).append(';')
+                .append(escape(address.country)).append("\r\n")
+        }
+        if (address.mapLink.isNotBlank()) {
+            extra.append("X-LEPHONO-MAP-LINK:")
+                .append(escape(address.mapLink)).append("\r\n")
+        }
+        if (pinned) extra.append("X-LEPHONO-PINNED:1\r\n")
+        if (extra.isEmpty()) return base
+        return base.removeSuffix("END:VCARD\r\n") + extra + "END:VCARD\r\n"
+    }
+
     /** [build] plus group (CATEGORIES) and per-field tag associations. */
     fun build(
         contact: Contact,
@@ -106,6 +167,44 @@ object VCard {
         return base.removeSuffix("END:VCARD\r\n") + extra + "END:VCARD\r\n"
     }
 
+    /**
+     * Everything at once: job/address/pin plus groups/tags (item 5).
+     * This is the overload export wiring should call.
+     */
+    fun build(
+        contact: Contact,
+        birthday: String?,
+        websites: List<String>,
+        customFields: List<ContactMeta.CustomField>,
+        note: String,
+        job: com.lephono.bisto.core.ContactProfile.JobInfo,
+        address: com.lephono.bisto.core.ContactProfile.AddressInfo,
+        pinned: Boolean,
+        groups: List<String>,
+        tags: List<ContactTransfer.TagRef>
+    ): String {
+        val withJob = build(
+            contact, birthday, websites, customFields, note,
+            job, address, pinned
+        )
+        if (groups.isEmpty() && tags.isEmpty()) return withJob
+        // Reuse the groups/tags writer on a bare card, then splice its
+        // extra lines into the job/address card before END:VCARD.
+        val bare = build(
+            contact, null, emptyList(), emptyList(), "", groups, tags
+        )
+        val extra = bare.lines()
+            .filter {
+                it.startsWith("CATEGORIES:") ||
+                    it.startsWith("X-LEPHONO-FIELD-TAG:") ||
+                    it.startsWith("X-LEPHONO-TAG:")
+            }
+            .joinToString("\r\n")
+        if (extra.isEmpty()) return withJob
+        return withJob.removeSuffix("END:VCARD\r\n") + extra +
+            "\r\nEND:VCARD\r\n"
+    }
+
     /** One .vcf holding every card; [extrasFor] supplies birthday/links/fields. */
     fun buildAll(
         contacts: List<Contact>,
@@ -121,6 +220,14 @@ object VCard {
         var birthday: String? = null
         var note = ""
         var company = ""
+        var jobTitle = ""
+        var department = ""
+        var street = ""
+        var city = ""
+        var country = ""
+        var postalCode = ""
+        var mapLink = ""
+        var pinned = false
         val numbers = ArrayList<String>()
         val urls = ArrayList<String>()
         val emails = ArrayList<String>()
@@ -134,6 +241,14 @@ object VCard {
             birthday = null
             note = ""
             company = ""
+            jobTitle = ""
+            department = ""
+            street = ""
+            city = ""
+            country = ""
+            postalCode = ""
+            mapLink = ""
+            pinned = false
             numbers.clear()
             urls.clear()
             emails.clear()
@@ -155,6 +270,21 @@ object VCard {
                         emails.toList(),
                         if (note == "Exported from Lephono") "" else note,
                         company,
+                        jobTitle,
+                        department,
+                        // Street-only ADR with no other part is the
+                        // legacy formatted address (see build).
+                        if (city.isBlank() && country.isBlank() &&
+                            postalCode.isBlank()
+                        ) "" else street,
+                        city,
+                        country,
+                        postalCode,
+                        if (city.isBlank() && country.isBlank() &&
+                            postalCode.isBlank()
+                        ) street else "",
+                        mapLink,
+                        pinned,
                         fields.toList(),
                         groups.distinctBy { it.lowercase() },
                         tags.toList()
@@ -204,7 +334,25 @@ object VCard {
                 prop == "BDAY" -> birthday = value.trim().ifBlank { null }
                 prop == "URL" -> if (value.isNotBlank()) urls.add(value.trim())
                 prop == "NOTE" -> note = unescape(value)
-                prop == "ORG" -> company = unescape(value.substringBefore(';'))
+                prop == "ORG" -> {
+                    val parts = splitEscaped(value, ';')
+                    company = unescape(parts.getOrElse(0) { "" })
+                    department = unescape(parts.getOrElse(1) { "" })
+                }
+                prop == "TITLE" -> jobTitle = unescape(value)
+                prop == "ADR" -> {
+                    // pobox;ext;street;city;region;postal;country
+                    val parts = splitEscaped(value, ';')
+                        .map { unescape(it).trim() }
+                    street = parts.getOrElse(2) { "" }
+                    city = parts.getOrElse(3) { "" }
+                    postalCode = parts.getOrElse(5) { "" }
+                    country = parts.getOrElse(6) { "" }
+                }
+                prop == "X-LEPHONO-MAP-LINK" -> mapLink = unescape(value)
+                prop == "X-LEPHONO-PINNED" ->
+                    pinned = value.trim() == "1" ||
+                        value.trim().equals("true", ignoreCase = true)
                 prop == "X-LEPHONO-CUSTOM" -> {
                     val eq = value.indexOf('=')
                     if (eq > 0) {

@@ -43,8 +43,25 @@ class LephonoCallScreeningService : CallScreeningService() {
             return allowResponse()
         }
 
+        // 1.9.28 item 1: the Call screening feature toggle is the master
+        // gate above the screening rules. While it is off every call is
+        // allowed and nothing is logged, whatever ScreeningPrefs says
+        // (blocklist included); the rules themselves are left untouched
+        // so turning it back on restores them exactly. A prefs read
+        // failure fails open to the rules, never to blocking.
+        val featureOn = try {
+            com.lephono.bisto.data.Prefs(this).load()
+                .featureEnabled(com.lephono.bisto.core.Settings.FEATURE_SCREENING)
+        } catch (t: Throwable) {
+            true
+        }
         val config = ScreeningPrefs.load(this)
-        if (!config.enabled) return allowResponse()
+        if (!com.lephono.bisto.core.FeatureTogglesAudit.screeningActive(
+                featureOn, config.enabled
+            )
+        ) {
+            return allowResponse()
+        }
 
         val handle: Uri? = try {
             details.handle

@@ -73,6 +73,8 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import com.lephono.bisto.ui.GraphTreeExportDialog
+import com.lephono.bisto.ui.RelationPathDialog
 import com.lephono.bisto.ui.lephonoActionIcon
 import com.lephono.bisto.ui.relationKindLabel
 
@@ -199,6 +201,9 @@ fun RelationshipGraphScreen(
     var creatingFrom by remember { mutableStateOf<Contact?>(null) }
     var creating by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<Relations.Problem?>(null) }
+    // Items 14/15: path finder + export entry points.
+    var pathOpen by remember { mutableStateOf(false) }
+    var exportOpen by remember { mutableStateOf(false) }
 
     // ---- Undo/redo + focus mode (Batch A) --------------------------------
     val history = remember { Relations.History<GraphSnapshot>() }
@@ -362,6 +367,17 @@ fun RelationshipGraphScreen(
                 enabled = canRedo,
                 onClick = { redoGraph() },
                 label = { Text(stringResource(R.string.rg_redo)) }
+            )
+            FilterChip(
+                selected = false,
+                onClick = { pathOpen = true },
+                label = { Text(stringResource(R.string.i28d_path_title)) }
+            )
+            FilterChip(
+                selected = false,
+                enabled = nodeKeys.isNotEmpty(),
+                onClick = { exportOpen = true },
+                label = { Text(stringResource(R.string.i28d_export_title)) }
             )
         }
         if (focusModeKey == null && involved.size > MAX_NODES) {
@@ -950,6 +966,50 @@ fun RelationshipGraphScreen(
                 }
             )
         }
+    }
+
+    if (pathOpen) {
+        RelationPathDialog(
+            contacts = visibleContacts,
+            initialFrom = focusModeKey?.let { byKey[it] },
+            onOpenContact = { contactId ->
+                pathOpen = false
+                onOpenContact(contactId)
+            },
+            onDismiss = { pathOpen = false }
+        )
+    }
+
+    if (exportOpen) {
+        val exportNodes = nodeKeys.mapNotNull { key ->
+            val contact = byKey[key] ?: return@mapNotNull null
+            val position = positions[key] ?: return@mapNotNull null
+            com.lephono.bisto.core.GraphExport.Node(
+                id = key,
+                title = contact.name,
+                x = position.x,
+                y = position.y
+            )
+        }
+        val exportIds = exportNodes.map { it.id }.toSet()
+        val exportEdges = shownEdges
+            .filter { it.fromKey in exportIds && it.toKey in exportIds }
+            .map { edge ->
+                com.lephono.bisto.core.GraphExport.Edge(
+                    fromId = edge.fromKey,
+                    toId = edge.toKey,
+                    label = relationKindLabel(edge.kind, edge.label),
+                    directed = true
+                )
+            }
+        GraphTreeExportDialog(
+            scene = com.lephono.bisto.core.GraphExport.Scene(
+                title = stringResource(R.string.i28d_export_graph_title),
+                nodes = exportNodes,
+                edges = exportEdges
+            ),
+            onDismiss = { exportOpen = false }
+        )
     }
 
     problem?.let { p ->

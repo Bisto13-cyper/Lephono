@@ -26,7 +26,7 @@ data class SectionThemeOverride(
     val shadow: Int = 0,
     /** 0f = inherit; otherwise clamped by [ThemeEngine.clampFontScale]. */
     val fontScale: Float = 0f,
-    /** "" = inherit; otherwise one of [Settings.FONT_STYLES]. */
+    /** "" = inherit; a [Settings.FONT_STYLES] value or "custom:<fontId>". */
     val fontStyle: String = ""
 ) {
     val isEmpty: Boolean
@@ -93,7 +93,16 @@ object ThemeEngine {
         else scale.coerceIn(FONT_SCALE_MIN, FONT_SCALE_MAX)
 
     fun sanitizedFontStyle(style: String?): String =
-        if (style in Settings.FONT_STYLES) style!! else Settings.FONT_DEFAULT
+        // 1.9.28 item 34: an imported font is a "custom:<fontId>"
+        // style (core/CustomFont.kt); it is a real font choice, not
+        // an unknown value to reset to default.
+        if (style in Settings.FONT_STYLES ||
+            CustomFontCore.isCustomStyle(style)
+        ) {
+            style!!
+        } else {
+            Settings.FONT_DEFAULT
+        }
 
     fun sanitizedTheme(theme: String?): String =
         if (theme in Settings.THEMES) theme!! else Settings.THEME_DARK
@@ -176,7 +185,9 @@ object ThemeEngine {
             val parts = entry.substring(eq + 1).split(',')
             fun intAt(i: Int) = parts.getOrNull(i)?.toIntOrNull() ?: 0
             val scale = parts.getOrNull(4)?.toFloatOrNull() ?: 0f
-            val style = parts.getOrNull(5)?.takeIf { it in Settings.FONT_STYLES } ?: ""
+            val style = parts.getOrNull(5)?.takeIf {
+                it in Settings.FONT_STYLES || CustomFontCore.isCustomStyle(it)
+            } ?: ""
             val o = SectionThemeOverride(
                 background = intAt(0),
                 text = intAt(1),

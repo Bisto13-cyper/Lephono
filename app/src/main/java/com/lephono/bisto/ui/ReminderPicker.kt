@@ -183,7 +183,9 @@ fun ReminderEditorDialog(
         contacts: List<ReminderCore.ContactRef>,
         actions: List<ReminderCore.Action>,
         noteText: String,
-        triggerAt: Long
+        triggerAt: Long,
+        recurrence: ReminderCore.Recurrence,
+        seriesEndAt: Long
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -209,6 +211,19 @@ fun ReminderEditorDialog(
     var dayStart by remember(initial?.id) {
         mutableLongStateOf(startOfDay(seed.timeInMillis))
     }
+    // #25 recurrence: repeat choice + optional series end date.
+    var recurrence by remember(initial?.id) {
+        mutableStateOf(
+            initial?.recurrenceKind ?: ReminderCore.Recurrence.NONE
+        )
+    }
+    var seriesEndDay by remember(initial?.id) {
+        mutableLongStateOf(
+            initial?.seriesEndAt?.takeIf { it > 0L }
+                ?.let { startOfDay(it) } ?: 0L
+        )
+    }
+    var pickingSeriesEnd by remember { mutableStateOf(false) }
     val timeState = rememberTimePickerState(
         initialHour = seed.get(Calendar.HOUR_OF_DAY),
         initialMinute = seed.get(Calendar.MINUTE),
@@ -218,6 +233,15 @@ fun ReminderEditorDialog(
     val trigger = ReminderCore.combineDayAndTime(
         dayStart, timeState.hour, timeState.minute
     )
+    // Series end = end of the picked day, so an occurrence on that
+    // day still counts; 0 = repeats until ended by hand.
+    val seriesEndAt = if (
+        recurrence == ReminderCore.Recurrence.NONE || seriesEndDay <= 0L
+    ) {
+        0L
+    } else {
+        addDays(seriesEndDay, 1) - 1L
+    }
     val errors = ReminderCore.validate(
         linked, actions, trigger, System.currentTimeMillis()
     )
@@ -430,17 +454,98 @@ fun ReminderEditorDialog(
                     triggerAt = trigger,
                     inFuture = ReminderCore.Error.TRIGGER_NOT_FUTURE !in errors
                 )
+                Spacer(Modifier.size(14.dp))
+
+                // ---- Repeat (#25) ----
+                Text(
+                    stringResource(R.string.i28e_recur_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        ReminderCore.Recurrence.NONE to
+                            R.string.i28e_recur_none,
+                        ReminderCore.Recurrence.DAILY to
+                            R.string.i28e_recur_daily,
+                        ReminderCore.Recurrence.WEEKLY to
+                            R.string.i28e_recur_weekly,
+                        ReminderCore.Recurrence.MONTHLY to
+                            R.string.i28e_recur_monthly,
+                        ReminderCore.Recurrence.YEARLY to
+                            R.string.i28e_recur_yearly
+                    ).forEach { (kind, labelRes) ->
+                        FilterChip(
+                            selected = recurrence == kind,
+                            onClick = { recurrence = kind },
+                            label = { Text(stringResource(labelRes)) }
+                        )
+                    }
+                }
+                if (recurrence != ReminderCore.Recurrence.NONE) {
+                    Text(
+                        stringResource(R.string.i28e_recur_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = seriesEndDay <= 0L,
+                            onClick = { seriesEndDay = 0L },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.i28e_recur_end_never
+                                    )
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = seriesEndDay > 0L,
+                            onClick = { pickingSeriesEnd = true },
+                            label = {
+                                Text(
+                                    if (seriesEndDay > 0L) {
+                                        stringResource(
+                                            R.string.i28e_recur_end_on,
+                                            Format.dayLabel(seriesEndDay)
+                                        )
+                                    } else {
+                                        stringResource(
+                                            R.string.i28e_recur_end_pick
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    if (seriesEndAt in 1 until trigger) {
+                        Text(
+                            stringResource(R.string.i28e_recur_end_before),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = errors.isEmpty(),
+                enabled = errors.isEmpty() &&
+                    !(seriesEndAt in 1 until trigger),
                 onClick = {
                     // Collapsing a section is only visual; clearing the
                     // note text is how the temporary note is removed.
                     onConfirm(
                         titleText.trim(), linked, actions,
-                        noteText.trim(), trigger
+                        noteText.trim(), trigger,
+                        recurrence, seriesEndAt
                     )
                 }
             ) { Text(stringResource(R.string.save)) }
@@ -470,6 +575,40 @@ fun ReminderEditorDialog(
             },
             onDismiss = { pickingContact = false }
         )
+    }
+    if (pickingSeriesEnd) {
+        // #25 series end date (same UTC-millis convention as the
+        // trigger date picker in ReminderDateTimeFields).
+        val initialDay = if (seriesEndDay > 0L) seriesEndDay else dayStart
+        val initial = Instant.ofEpochMilli(initialDay)
+            .atZone(ZoneId.systemDefault()).toLocalDate()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initial
+                .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            yearRange = LocalDate.now().year..LocalDate.now().year + 10
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingSeriesEnd = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { millis ->
+                        val picked = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC).toLocalDate()
+                        seriesEndDay = picked
+                            .atStartOfDay(ZoneId.systemDefault())
+                            .toInstant().toEpochMilli()
+                    }
+                    pickingSeriesEnd = false
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingSeriesEnd = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 }
 

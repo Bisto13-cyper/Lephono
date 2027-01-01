@@ -85,6 +85,7 @@ import com.lephono.bisto.data.GroupPrefs
 import com.lephono.bisto.data.PhotoLoader
 import com.lephono.bisto.platform.Share
 import com.lephono.bisto.ui.BirthdayField
+import com.lephono.bisto.ui.CustomDatesEditor
 import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.FieldTagChips
 import com.lephono.bisto.ui.FieldTagSelector
@@ -168,6 +169,8 @@ private data class EditorSnapshot(
     val phones: List<Triple<String, Int, String>>,
     val emails: List<Triple<String, Int, String>>,
     val customFields: List<Pair<String, String>>,
+    // Item 17: anniversaries / custom date fields.
+    val customDates: List<com.lephono.bisto.core.CustomDateField>,
     val relations: List<ContactMeta.Relation>,
     val customReminders: List<ContactMeta.Reminder>,
     val hidden: Boolean,
@@ -264,6 +267,9 @@ private fun ContactDetailContent(
         })
     }
     var relations by remember(lookupKey) { mutableStateOf(metaSaved.relations) }
+    var customDates by remember(lookupKey) {
+        mutableStateOf(metaSaved.customDates)
+    }
     var customReminders by remember(lookupKey) {
         mutableStateOf(
             metaSaved.reminders.filter {
@@ -381,6 +387,7 @@ private fun ContactDetailContent(
         phones = phoneRows.map { Triple(it.number, it.type, it.label) },
         emails = emailRows.map { Triple(it.address, it.type, it.label) },
         customFields = customFields.map { it.label to it.value },
+        customDates = customDates,
         relations = relations,
         customReminders = customReminders,
         hidden = hidden,
@@ -816,6 +823,11 @@ private fun ContactDetailContent(
                         "customFields" to joined(
                             base.customFields.map { "${it.first}: ${it.second}" }
                         ),
+                        "customDates" to joined(
+                            base.customDates.map {
+                                "${it.label}: ${it.date}"
+                            }
+                        ),
                         "hidden" to base.hidden.toString(),
                         "ringtone" to (base.ringtoneTitle ?: ""),
                         "colour" to base.colour.toString(),
@@ -858,6 +870,11 @@ private fun ContactDetailContent(
                                 "${it.first}: ${it.second}"
                             }
                         ),
+                        "customDates" to joined(
+                            staged.customDates.map {
+                                "${it.label}: ${it.date}"
+                            }
+                        ),
                         "hidden" to staged.hidden.toString(),
                         "ringtone" to (staged.ringtoneTitle ?: ""),
                         "colour" to staged.colour.toString(),
@@ -867,7 +884,8 @@ private fun ContactDetailContent(
                     ),
                     atMillis = System.currentTimeMillis()
                 )
-            val newMeta = ContactMeta.Meta(
+            val newMeta = ContactMeta.withCustomDateReminders(
+                ContactMeta.Meta(
                 hidden = hidden,
                 customFields = customFields
                     .filter { it.label.isNotBlank() && it.value.isNotBlank() }
@@ -882,7 +900,16 @@ private fun ContactDetailContent(
                 localBirthday = newLocalBirthday,
                 pinned = metaSaved.pinned,
                 mapLink = mapLink.trim(),
-                editHistory = metaSaved.editHistory
+                editHistory = metaSaved.editHistory,
+                customDates = customDates
+                ),
+                lookupKey, name,
+                { field ->
+                    context.getString(
+                        R.string.i28d_anniversary_reminder_title,
+                        field.label, name
+                    )
+                }
             )
             withContext(Dispatchers.IO) {
                 ContactMeta.save(context, lookupKey, newMeta)
@@ -895,7 +922,7 @@ private fun ContactDetailContent(
                 savedReminders.forEach {
                     ContactReminders.cancel(context, lookupKey, it)
                 }
-                reminders.forEach {
+                newMeta.reminders.forEach {
                     ContactReminders.schedule(context, lookupKey, name, it)
                 }
             }
@@ -903,7 +930,7 @@ private fun ContactDetailContent(
                 editHistory = com.lephono.bisto.core.ContactTimeline
                     .appendRecords(newMeta.editHistory, editRecords)
             )
-            savedReminders = reminders
+            savedReminders = newMeta.reminders
             localBirthday = newLocalBirthday
             selectedTagIds = resolvedTagIds
             allTags = ContactTags.allForContact(context, lookupKey)
@@ -1616,6 +1643,44 @@ private fun ContactDetailContent(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                         }
+                        }
+                    }
+                }
+            }
+            val shownCustomDates = customDates.filter {
+                it.label.isNotBlank() &&
+                    com.lephono.bisto.core.Birthday.parse(it.date) != null
+            }
+            if (shownCustomDates.isNotEmpty()) {
+                SectionCard {
+                    Text(
+                        stringResource(R.string.i28d_custom_dates),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    shownCustomDates.forEach { field ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                field.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.size(12.dp))
+                            Text(
+                                birthdayLabel(field.date) ?: field.date,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
                         }
                     }
                 }
@@ -2563,6 +2628,10 @@ private fun ContactDetailContent(
                 Spacer(Modifier.size(6.dp))
                 Text(stringResource(R.string.c18_add_field))
             }
+            CustomDatesEditor(
+                dates = customDates,
+                onChange = { customDates = it }
+            )
             Spacer(Modifier.size(12.dp))
             Text(
                 stringResource(R.string.c18_reminders),
@@ -2677,6 +2746,9 @@ private fun ContactDetailContent(
                     }) { Text(stringResource(R.string.c18_clear_ringtone)) }
                 }
             }
+            Spacer(Modifier.size(10.dp))
+            // 1.9.28: per-contact vibration pattern, beside ringtone.
+            ContactVibrationRow(lookupKey)
             Spacer(Modifier.size(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

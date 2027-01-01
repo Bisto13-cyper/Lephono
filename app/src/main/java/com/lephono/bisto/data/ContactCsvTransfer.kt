@@ -55,7 +55,12 @@ object ContactCsvTransfer {
                     ?: meta.localBirthday.orEmpty(),
                 company = extras.company,
                 jobTitle = extras.jobTitle,
+                department = extras.department,
                 address = extras.address,
+                street = extras.street, city = extras.city,
+                country = extras.country,
+                postalCode = extras.postalCode,
+                mapLink = meta.mapLink, pinned = meta.pinned,
                 note = extras.note,
                 websites = extras.websites,
                 groups = groups.distinctBy { it.lowercase() },
@@ -255,6 +260,28 @@ object ContactCsvTransfer {
                 contactId = created.contactId,
                 row = row
             )
+            ContactExtras.setJobAndAddress(
+                context, key,
+                com.lephono.bisto.core.ContactProfile.JobInfo(
+                    row.jobTitle, row.company, row.department
+                ),
+                com.lephono.bisto.core.ContactProfile.AddressInfo(
+                    street = row.street, city = row.city,
+                    country = row.country, postalCode = row.postalCode,
+                    mapLink = row.mapLink, formatted = row.address
+                )
+            )
+            if (row.pinned || row.mapLink.isNotBlank()) {
+                ContactMeta.update(context, key) { meta ->
+                    meta.copy(
+                        pinned = meta.pinned || row.pinned,
+                        mapLink = meta.mapLink.ifBlank { row.mapLink },
+                        contactName = meta.contactName.ifBlank {
+                            row.displayName
+                        }
+                    )
+                }
+            }
             applyCustomFields(key, row.customFields, row.displayName)
             applyGroups(key, created.rawContactId, row.groups)
             applyTags(key, row.tags, row.phones, row.emails)
@@ -350,6 +377,104 @@ object ContactCsvTransfer {
             ) {
                 changed = true
                 updated = updated.copy(address = row.address)
+            }
+            // 1.9.28 structured parts: each applied only when its
+            // field was ticked for this merge.
+            val structuredFields = setOf(
+                ContactCsv.Field.DEPARTMENT, ContactCsv.Field.STREET,
+                ContactCsv.Field.CITY, ContactCsv.Field.COUNTRY,
+                ContactCsv.Field.POSTAL_CODE
+            )
+            if (fields.any { it in structuredFields }) {
+                val job = com.lephono.bisto.core.ContactProfile.JobInfo(
+                    title = updated.jobTitle,
+                    company = updated.company,
+                    department = if (
+                        ContactCsv.Field.DEPARTMENT in fields
+                    ) {
+                        row.department
+                    } else {
+                        updated.department
+                    }
+                )
+                val address =
+                    com.lephono.bisto.core.ContactProfile.AddressInfo(
+                        street = if (ContactCsv.Field.STREET in fields) {
+                            row.street
+                        } else {
+                            updated.street
+                        },
+                        city = if (ContactCsv.Field.CITY in fields) {
+                            row.city
+                        } else {
+                            updated.city
+                        },
+                        country = if (ContactCsv.Field.COUNTRY in fields) {
+                            row.country
+                        } else {
+                            updated.country
+                        },
+                        postalCode = if (
+                            ContactCsv.Field.POSTAL_CODE in fields
+                        ) {
+                            row.postalCode
+                        } else {
+                            updated.postalCode
+                        },
+                        mapLink = updated.mapLink,
+                        formatted = updated.address
+                    )
+                if (ContactExtras.setJobAndAddress(
+                        context, key, job, address
+                    )
+                ) {
+                    changed = true
+                    updated = updated.copy(
+                        department = job.department,
+                        street = address.street, city = address.city,
+                        country = address.country,
+                        postalCode = address.postalCode,
+                        address = address.displayText()
+                            .ifBlank { updated.address }
+                    )
+                }
+            }
+            if ((ContactCsv.Field.MAP_LINK in fields &&
+                    row.mapLink.isNotBlank()) ||
+                (ContactCsv.Field.PINNED in fields && row.pinned)
+            ) {
+                var metaChanged = false
+                ContactMeta.update(context, key) { meta ->
+                    val next = meta.copy(
+                        mapLink = if (
+                            ContactCsv.Field.MAP_LINK in fields &&
+                            row.mapLink.isNotBlank()
+                        ) {
+                            row.mapLink
+                        } else {
+                            meta.mapLink
+                        },
+                        pinned = meta.pinned ||
+                            (ContactCsv.Field.PINNED in fields && row.pinned)
+                    )
+                    metaChanged = next != meta
+                    next
+                }
+                if (metaChanged) {
+                    changed = true
+                    updated = updated.copy(
+                        mapLink = if (
+                            ContactCsv.Field.MAP_LINK in fields &&
+                            row.mapLink.isNotBlank()
+                        ) {
+                            row.mapLink
+                        } else {
+                            updated.mapLink
+                        },
+                        pinned = updated.pinned ||
+                            (ContactCsv.Field.PINNED in fields && row.pinned)
+                    )
+                }
             }
             if (ContactCsv.Field.NOTE in fields &&
                 row.note.isNotBlank() && !existing.note.contains(row.note)

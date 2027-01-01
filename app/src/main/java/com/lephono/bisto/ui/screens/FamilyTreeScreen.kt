@@ -77,6 +77,7 @@ import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ContactsWriter
 import com.lephono.bisto.data.TreeStore
 import com.lephono.bisto.ui.ContactColours
+import com.lephono.bisto.ui.GraphTreeExportDialog
 import com.lephono.bisto.ui.PhotoAvatar
 import com.lephono.bisto.ui.lephonoActionIcon
 import com.lephono.bisto.ui.relationKindLabel
@@ -197,6 +198,8 @@ fun FamilyTreeScreen(
         mutableStateOf(TreeStore.loadTextColors(context))
     }
     var textColorsOpen by remember { mutableStateOf(false) }
+    // Item 15: export image/PDF entry point.
+    var exportOpen by remember { mutableStateOf(false) }
     val nameTextColor = textColors.nameArgb?.let { Color(it) }
     val relationTextColor = textColors.relationArgb?.let { Color(it) }
     val otherTextColor = textColors.otherArgb?.let { Color(it) }
@@ -469,6 +472,13 @@ fun FamilyTreeScreen(
                     selected = textColorsOpen,
                     onClick = { textColorsOpen = true },
                     label = { Text(stringResource(R.string.ft9_text_colors)) }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { exportOpen = true },
+                    label = {
+                        Text(stringResource(R.string.i28d_export_title))
+                    }
                 )
                 FilterChip(
                     selected = false,
@@ -1386,6 +1396,69 @@ fun FamilyTreeScreen(
                     Text(stringResource(R.string.close))
                 }
             }
+        )
+    }
+
+    if (exportOpen && tree != null) {
+        // Export the whole tree, collapsed branches included: the
+        // layout runs on an uncollapsed copy, the stored tree and
+        // the canvas collapse state are untouched.
+        val exportTree = tree.copy(
+            nodes = tree.nodes.mapValues { (_, node) ->
+                node.copy(collapsed = false)
+            }
+        )
+        val layout = TreeBuilder.layout(exportTree)
+        val exportNodes = layout.mapNotNull { (nodeId, point) ->
+            val node = exportTree.nodes[nodeId]
+                ?: return@mapNotNull null
+            com.lephono.bisto.core.GraphExport.Node(
+                id = nodeId,
+                title = node.name,
+                subtitle = if (node.relationId == TreeBuilder.SELF) {
+                    ""
+                } else {
+                    relationLabels[node.relationId] ?: node.relationId
+                },
+                x = point.x,
+                y = point.y
+            )
+        }
+        val exportIds = exportNodes.map { it.id }.toSet()
+        val exportEdges = ArrayList<com.lephono.bisto.core.GraphExport.Edge>()
+        for (node in exportTree.nodes.values) {
+            if (node.id !in exportIds) continue
+            for (childId in node.children) {
+                if (childId in exportIds) {
+                    exportEdges.add(
+                        com.lephono.bisto.core.GraphExport.Edge(
+                            fromId = node.id,
+                            toId = childId,
+                            elbow = true
+                        )
+                    )
+                }
+            }
+            for (sideId in listOfNotNull(node.leftId, node.rightId)) {
+                if (sideId in exportIds) {
+                    exportEdges.add(
+                        com.lephono.bisto.core.GraphExport.Edge(
+                            fromId = node.id,
+                            toId = sideId
+                        )
+                    )
+                }
+            }
+        }
+        GraphTreeExportDialog(
+            scene = com.lephono.bisto.core.GraphExport.Scene(
+                title = tree.name.ifBlank {
+                    stringResource(R.string.tb_title)
+                },
+                nodes = exportNodes,
+                edges = exportEdges
+            ),
+            onDismiss = { exportOpen = false }
         )
     }
 

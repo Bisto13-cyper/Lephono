@@ -235,6 +235,31 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.refreshRole()
+        // 1.9.28: automatic day/night theme switch when due (device
+        // clock, checked on resume; manual changes stay until the
+        // next switch time), upcoming-events widget refresh, and
+        // scheduled-SMS / activity-report reconcile so overdue items
+        // fire even if the boot receiver has not run yet.
+        try {
+            com.lephono.bisto.data.AutoThemeStore
+                .applyIfDue(this, model.settings.value)
+                ?.let { applied -> model.updateSettings { applied } }
+        } catch (t: Throwable) {
+        }
+        try {
+            com.lephono.bisto.platform.widgets.EventsWidget.refresh(this)
+        } catch (t: Throwable) {
+        }
+        Thread {
+            try {
+                com.lephono.bisto.data.ScheduledSmsStore.reconcile(this)
+            } catch (t: Throwable) {
+            }
+            try {
+                com.lephono.bisto.data.ActivityReportStore.reconcile(this)
+            } catch (t: Throwable) {
+            }
+        }.start()
     }
 
     override fun onStop() {

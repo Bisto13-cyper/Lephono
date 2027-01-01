@@ -42,7 +42,13 @@ object NotesStore {
          * For [SOURCE_REMINDER] notes: ReminderCore.reminderKey(owner, id)
          * of the owning reminder; "" for every other note.
          */
-        val reminderKey: String = ""
+        val reminderKey: String = "",
+        /**
+         * Folder id (#27, 1.9.28; core.NoteFoldersCore), "" = no
+         * folder. Orthogonal to [pinned] and to the contact link:
+         * assigning a folder changes only this field.
+         */
+        val folderId: String = ""
     )
 
     const val SOURCE_REMINDER = "reminder"
@@ -181,7 +187,10 @@ object NotesStore {
         number = number.trim(),
         source = SOURCE_REMINDER,
         reminderKey = com.lephono.bisto.core.ReminderCore
-            .reminderKey(ownerKey, reminderId)
+            .reminderKey(ownerKey, reminderId),
+        // A temp note the user filed into a folder stays filed
+        // across reminder edits.
+        folderId = existing?.folderId ?: ""
     )
 
     /**
@@ -271,6 +280,7 @@ object NotesStore {
                     .put("callStart", note.callStart)
                     .put("callOffsetSec", note.callOffsetSec)
                     .put("reminderKey", note.reminderKey)
+                    .put("folderId", note.folderId)
             )
         }
         return array.toString()
@@ -298,7 +308,9 @@ object NotesStore {
                     callStart = o.optLong("callStart"),
                     callOffsetSec = o.optLong("callOffsetSec", -1L),
                     // Absent in pre-item-6 notes/backups: a normal note.
-                    reminderKey = o.optString("reminderKey")
+                    reminderKey = o.optString("reminderKey"),
+                    // Absent in pre-#27 notes/backups: no folder.
+                    folderId = o.optString("folderId")
                 )
             )
         }

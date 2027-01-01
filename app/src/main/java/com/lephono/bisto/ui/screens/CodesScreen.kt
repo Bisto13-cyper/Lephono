@@ -56,6 +56,14 @@ import com.lephono.bisto.ui.lephonoActionIcon
 @Composable
 fun CodesScreen(model: AppModel, onBack: () -> Unit) {
     var unlocked by remember { mutableStateOf(false) }
+    // 1.9.28 item 1: the Codes vault feature toggle genuinely gates the
+    // vault. While off, entry points are hidden (Phone/Recent) and this
+    // screen itself refuses to open - stored codes are never deleted or
+    // altered, turning the toggle back on restores access as it was.
+    val vaultEnabled = com.lephono.bisto.core.FeatureTogglesAudit.codesVaultOpen(
+        model.settings.collectAsState().value
+            .featureEnabled(com.lephono.bisto.core.Settings.FEATURE_CODES_VAULT)
+    )
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -73,7 +81,12 @@ fun CodesScreen(model: AppModel, onBack: () -> Unit) {
                 modifier = Modifier.weight(1f)
             )
         }
-        if (unlocked) {
+        if (!vaultEnabled) {
+            EmptyState(
+                title = stringResource(R.string.i28a_codes_disabled_title),
+                body = stringResource(R.string.i28a_codes_disabled_body)
+            )
+        } else if (unlocked) {
             CodesList(model)
         } else {
             UnlockPanel(onUnlocked = { unlocked = true })

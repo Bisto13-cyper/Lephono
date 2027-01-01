@@ -48,7 +48,13 @@ import com.lephono.bisto.core.Contact
 import com.lephono.bisto.data.ActivityLogStore
 import com.lephono.bisto.data.ContactReminders
 import com.lephono.bisto.data.NotesStore
+import com.lephono.bisto.core.NoteFoldersCore
+import com.lephono.bisto.data.NoteFoldersStore
 import com.lephono.bisto.ui.ContactPickerDialog
+import com.lephono.bisto.ui.ManageNoteFoldersDialog
+import com.lephono.bisto.ui.NoteFolderChips
+import com.lephono.bisto.ui.NoteFolderField
+import com.lephono.bisto.ui.NoteTemplatesDialog
 import com.lephono.bisto.ui.Format
 import com.lephono.bisto.ui.lephonoActionIcon
 
@@ -71,6 +77,13 @@ fun NotesScreen(
     var deleting by remember { mutableStateOf<NotesStore.Note?>(null) }
     // Add flow: pick the contact first, then write the associated note.
     var pickingContact by remember { mutableStateOf(false) }
+    // #27 folders + #30 templates.
+    var folders by remember { mutableStateOf(NoteFoldersStore.all(context)) }
+    var folderSelection by remember {
+        mutableStateOf(NoteFoldersCore.ALL)
+    }
+    var managingFolders by remember { mutableStateOf(false) }
+    var showingTemplates by remember { mutableStateOf(false) }
 
     // Item 6: opening Notes reconciles temporary reminder notes —
     // mirrors for active reminders appear, orphans of completed or
@@ -87,7 +100,13 @@ fun NotesScreen(
         onOpenNoteConsumed()
     }
 
-    val visible = remember(notes, query) { NotesStore.filter(notes, query) }
+    // #27: folder view first (pinned on top inside it), search within.
+    val visible = remember(notes, query, folders, folderSelection) {
+        NotesStore.filter(
+            NoteFoldersCore.visible(notes, folders, folderSelection),
+            query
+        )
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -102,6 +121,28 @@ fun NotesScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
+            NoteFolderChips(
+                folders = folders,
+                notes = notes,
+                selection = folderSelection,
+                onSelect = { folderSelection = it },
+                onManage = { managingFolders = true }
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                TextButton(onClick = { showingTemplates = true }) {
+                    Icon(
+                        lephonoActionIcon("note"),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.i28e_tpl_from_template))
+                }
+            }
             if (visible.isEmpty()) {
                 Column(
                     modifier = Modifier
@@ -173,7 +214,17 @@ fun NotesScreen(
             noneLabel = stringResource(R.string.notes_no_contact),
             onPick = { contact ->
                 pickingContact = false
-                val fresh = NotesStore.newNote()
+                // #27: a note created inside a folder view starts
+                // filed in that folder.
+                val fresh = NotesStore.newNote().copy(
+                    folderId = if (
+                        folderSelection == NoteFoldersCore.ALL
+                    ) {
+                        ""
+                    } else {
+                        folderSelection
+                    }
+                )
                 editing = if (contact == null) {
                     fresh
                 } else {
@@ -212,6 +263,44 @@ fun NotesScreen(
                 deleting = note
                 editing = null
             }
+        )
+    }
+
+    if (managingFolders) {
+        ManageNoteFoldersDialog(
+            onChanged = {
+                folders = NoteFoldersStore.all(context)
+                notes = NotesStore.all(context)
+                if (folderSelection != NoteFoldersCore.ALL &&
+                    folderSelection != NoteFoldersCore.NO_FOLDER &&
+                    folders.none { it.id == folderSelection }
+                ) {
+                    folderSelection = NoteFoldersCore.ALL
+                }
+            },
+            onDismiss = { managingFolders = false }
+        )
+    }
+
+    if (showingTemplates) {
+        // #30: a filled template opens as a new note in the editor,
+        // filed in the selected folder like any new note.
+        NoteTemplatesDialog(
+            onUse = { filled ->
+                showingTemplates = false
+                editing = NotesStore.newNote().copy(
+                    title = filled.title,
+                    body = filled.body,
+                    folderId = if (
+                        folderSelection == NoteFoldersCore.ALL
+                    ) {
+                        ""
+                    } else {
+                        folderSelection
+                    }
+                )
+            },
+            onDismiss = { showingTemplates = false }
         )
     }
 
@@ -329,6 +418,7 @@ internal fun NoteEditorDialog(
     }
     var contactName by remember(note.id) { mutableStateOf(note.contactName) }
     var number by remember(note.id) { mutableStateOf(note.number) }
+    var folderId by remember(note.id) { mutableStateOf(note.folderId) }
     var picking by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -421,6 +511,12 @@ internal fun NoteEditorDialog(
                         }) { Text(stringResource(R.string.notes_unlink_contact)) }
                     }
                 }
+                // #27 folder assignment; contact link above is a
+                // separate concept and is not touched by filing.
+                NoteFolderField(
+                    folderId = folderId,
+                    onFolderChange = { folderId = it }
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -484,6 +580,7 @@ internal fun NoteEditorDialog(
                                 title = title.trim(),
                                 body = body.trim(),
                                 pinned = pinned,
+                                folderId = folderId,
                                 updatedAt = System.currentTimeMillis()
                             ),
                             contactLookupKey, contactName, number

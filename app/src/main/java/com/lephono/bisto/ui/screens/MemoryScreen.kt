@@ -587,14 +587,10 @@ private fun MemoryStorageTab() {
             title = { Text(stringResource(R.string.b7_clear_data_warn_title)) },
             text = {
                 Column {
-                    Text(
-                        stringResource(
-                            R.string.b7_clear_data_warn_body,
-                            inventory?.notesCount ?: 0,
-                            inventory?.recordingsCount ?: 0,
-                            inventory?.savedThemesCount ?: 0
-                        )
-                    )
+                    // 1.9.28 wipe warning: everything incl. scheduled
+                    // messages, reports, folders/templates, fonts and
+                    // icon choice; backup/secrets honesty updated.
+                    Text(stringResource(R.string.i28b_wipe_body))
                     Spacer(Modifier.size(8.dp))
                     Text(
                         WipePlan.clearAppData()

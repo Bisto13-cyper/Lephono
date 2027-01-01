@@ -784,6 +784,17 @@ private fun InCallScreen(onFinish: () -> Unit, onBackground: () -> Unit) {
                 }
             }
 
+            // 1.9.28 item 8: unknown-caller reputation (own history /
+            // blocklist only). Renders nothing for saved contacts and
+            // numbers with no history.
+            if (primary.contactName.isBlank() && primary.number.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                ReputationChip(
+                    number = primary.number,
+                    isContact = false
+                )
+            }
+
             // ---- Recording banner ---------------------------------------------
             if (recording) {
                 Spacer(Modifier.height(12.dp))

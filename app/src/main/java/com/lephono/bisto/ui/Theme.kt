@@ -42,16 +42,19 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.isUnspecified
 import com.lephono.bisto.core.ResolvedTheme
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.ThemeEngine
+import com.lephono.bisto.data.CustomFontStore
 
 /**
  * Accent presets by index. Index 5 is Settings.ACCENT_CUSTOM (shipped value),
@@ -179,10 +182,21 @@ private fun TextStyle.scaled(scale: Float, family: FontFamily): TextStyle {
     )
 }
 
-/** Material typography with the owner's font scale/style applied to every style. */
-fun lephonoTypography(fontScale: Float, fontStyle: String): Typography {
+/**
+ * Material typography with the owner's font scale/style applied to
+ * every style. [customFamily] is the loaded imported font when
+ * [fontStyle] is a "custom:<fontId>" value (1.9.28 item 34); null
+ * (missing/invalid file) falls back to the builtin mapping, which
+ * reads a custom style as the default font.
+ */
+fun lephonoTypography(
+    fontScale: Float,
+    fontStyle: String,
+    customFamily: FontFamily? = null
+): Typography {
     val scale = ThemeEngine.clampFontScale(fontScale)
-    val family = lephonoFontFamily(ThemeEngine.sanitizedFontStyle(fontStyle))
+    val family = customFamily
+        ?: lephonoFontFamily(ThemeEngine.sanitizedFontStyle(fontStyle))
     if (scale == 1f && family == FontFamily.Default) return Typography()
     val base = Typography()
     return Typography(
@@ -356,10 +370,18 @@ fun LephonoTheme(
         )
     }
 
+    // 1.9.28 item 34: an imported font file, loaded once per style
+    // value. A deleted/corrupt file yields null and the default
+    // font renders instead of crashing the theme.
+    val context = LocalContext.current
+    val customFamily = remember(fontStyle) {
+        CustomFontStore.fontFamily(context, fontStyle)
+    }
+
     CompositionLocalProvider(LocalLephonoShadow provides shadow) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = lephonoTypography(fontScale, fontStyle),
+            typography = lephonoTypography(fontScale, fontStyle, customFamily),
             content = content
         )
     }

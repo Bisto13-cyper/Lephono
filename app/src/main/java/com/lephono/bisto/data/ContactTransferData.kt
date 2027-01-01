@@ -195,10 +195,12 @@ object ContactTransferData {
             val (groups, tags) = associations(
                 context, contact, systemGroups, myGroups, membership
             )
+            val meta = ContactMeta.load(context, contact.lookupKey)
             VCard.build(
                 contact, extras.birthday, extras.websites,
-                ContactMeta.load(context, contact.lookupKey).customFields,
-                extras.note, groups, tags
+                meta.customFields, extras.note,
+                extras.job, extras.addressInfo(meta.mapLink),
+                meta.pinned, groups, tags
             )
         }
         ContactTransfer.Format.CSV -> {
@@ -360,6 +362,13 @@ object ContactTransferData {
                         groups = card.groups, tags = card.tags,
                         birthday = card.birthday.orEmpty(),
                         note = card.note, company = card.company,
+                        jobTitle = card.jobTitle,
+                        address = card.address,
+                        department = card.department,
+                        street = card.street, city = card.city,
+                        country = card.country,
+                        postalCode = card.postalCode,
+                        mapLink = card.mapLink, pinned = card.pinned,
                         urls = card.urls,
                         customFields = card.customFields
                             .map { it.label to it.value }
@@ -402,7 +411,13 @@ object ContactTransferData {
                         starred = row.starred, birthday = row.birthday,
                         note = row.note, company = row.company,
                         nickname = row.nickname, jobTitle = row.jobTitle,
-                        address = row.address, urls = row.websites,
+                        address = row.address,
+                        department = row.department,
+                        street = row.street, city = row.city,
+                        country = row.country,
+                        postalCode = row.postalCode,
+                        mapLink = row.mapLink, pinned = row.pinned,
+                        urls = row.websites,
                         customFields = row.customFields
                     )
                 },
@@ -569,7 +584,15 @@ object ContactTransferData {
                         )
                 },
                 sourceKey = contact.lookupKey,
-                starred = contact.starred
+                starred = contact.starred,
+                jobTitle = contact.jobTitle,
+                address = contact.address,
+                department = contact.department,
+                street = contact.street, city = contact.city,
+                country = contact.country,
+                postalCode = contact.postalCode,
+                mapLink = contact.mapLink, pinned = contact.pinned,
+                company = contact.company
             )
         }
         return plan(
@@ -833,17 +856,43 @@ object ContactTransferData {
             )
         ) ?: return null
         val key = created.lookupKey
-        if (key != null && candidate.customFields.isNotEmpty()) {
-            ContactMeta.update(context, key) { meta ->
-                meta.copy(
-                    customFields = (meta.customFields +
-                        candidate.customFields.map {
-                            ContactMeta.CustomField(it.first, it.second)
-                        }).distinctBy { it.label.lowercase() to it.value },
-                    contactName = meta.contactName.ifBlank {
-                        candidate.displayName
-                    }
+        if (key != null) {
+            // Structured job/address parts (addFull carried only the
+            // flat company/title/formatted address).
+            ContactExtras.setJobAndAddress(
+                context, key,
+                com.lephono.bisto.core.ContactProfile.JobInfo(
+                    candidate.jobTitle, candidate.company,
+                    candidate.department
+                ),
+                com.lephono.bisto.core.ContactProfile.AddressInfo(
+                    street = candidate.street, city = candidate.city,
+                    country = candidate.country,
+                    postalCode = candidate.postalCode,
+                    mapLink = candidate.mapLink,
+                    formatted = candidate.address
                 )
+            )
+            if (candidate.customFields.isNotEmpty() ||
+                candidate.pinned || candidate.mapLink.isNotBlank()
+            ) {
+                ContactMeta.update(context, key) { meta ->
+                    meta.copy(
+                        customFields = (meta.customFields +
+                            candidate.customFields.map {
+                                ContactMeta.CustomField(it.first, it.second)
+                            }).distinctBy {
+                                it.label.lowercase() to it.value
+                            },
+                        pinned = meta.pinned || candidate.pinned,
+                        mapLink = meta.mapLink.ifBlank {
+                            candidate.mapLink
+                        },
+                        contactName = meta.contactName.ifBlank {
+                            candidate.displayName
+                        }
+                    )
+                }
             }
         }
         return created
@@ -910,6 +959,38 @@ object ContactTransferData {
             ) {
                 changed = true
             }
+            // Structured parts fill blanks only, never overwrite.
+            val mergedJob = com.lephono.bisto.core.ContactProfile.JobInfo(
+                title = extras.jobTitle.ifBlank { candidate.jobTitle },
+                company = extras.company.ifBlank { candidate.company },
+                department = extras.department.ifBlank {
+                    candidate.department
+                }
+            )
+            val mergedAddress =
+                com.lephono.bisto.core.ContactProfile.AddressInfo(
+                    street = extras.street.ifBlank { candidate.street },
+                    city = extras.city.ifBlank { candidate.city },
+                    country = extras.country.ifBlank { candidate.country },
+                    postalCode = extras.postalCode.ifBlank {
+                        candidate.postalCode
+                    },
+                    mapLink = candidate.mapLink,
+                    formatted = extras.address.ifBlank { candidate.address }
+                )
+            if ((mergedJob != extras.job ||
+                    mergedAddress.hasStructured !=
+                    extras.addressInfo().hasStructured ||
+                    mergedAddress.street != extras.street ||
+                    mergedAddress.city != extras.city ||
+                    mergedAddress.country != extras.country ||
+                    mergedAddress.postalCode != extras.postalCode) &&
+                ContactExtras.setJobAndAddress(
+                    context, lookupKey, mergedJob, mergedAddress
+                )
+            ) {
+                changed = true
+            }
             if (candidate.note.isNotBlank() &&
                 !extras.note.contains(candidate.note)
             ) {
@@ -926,15 +1007,22 @@ object ContactTransferData {
         ) {
             changed = true
         }
-        if (candidate.customFields.isNotEmpty()) {
+        if (candidate.customFields.isNotEmpty() || candidate.pinned ||
+            candidate.mapLink.isNotBlank()
+        ) {
             var customChanged = false
             ContactMeta.update(context, lookupKey) { meta ->
                 val merged = (meta.customFields +
                     candidate.customFields.map {
                         ContactMeta.CustomField(it.first, it.second)
                     }).distinctBy { it.label.lowercase() to it.value }
-                customChanged = merged.size != meta.customFields.size
-                meta.copy(customFields = merged)
+                val next = meta.copy(
+                    customFields = merged,
+                    pinned = meta.pinned || candidate.pinned,
+                    mapLink = meta.mapLink.ifBlank { candidate.mapLink }
+                )
+                customChanged = next != meta
+                next
             }
             if (customChanged) changed = true
         }

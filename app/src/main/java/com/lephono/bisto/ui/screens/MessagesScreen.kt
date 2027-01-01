@@ -116,6 +116,9 @@ import com.lephono.bisto.platform.Share
 import com.lephono.bisto.platform.SmsBubbles
 import com.lephono.bisto.platform.SmsSender
 import com.lephono.bisto.ui.Avatar
+import com.lephono.bisto.ui.ConversationExportDialog
+import com.lephono.bisto.ui.ScheduleSmsDialog
+import com.lephono.bisto.ui.ScheduledSmsListDialog
 import com.lephono.bisto.ui.BlockedLabel
 import com.lephono.bisto.ui.ContactColours
 import com.lephono.bisto.ui.EmptyState
@@ -1696,6 +1699,10 @@ fun ThreadScreen(
         mutableStateOf<Int?>(null)
     }
     var confirmDeleteConversation by remember { mutableStateOf(false) }
+    // #19 scheduled SMS + #21 conversation export.
+    var showScheduleSms by remember { mutableStateOf(false) }
+    var showScheduledList by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val loadGeneration = remember(threadId, address) { LoadGeneration() }
@@ -2287,6 +2294,49 @@ fun ThreadScreen(
         )
     }
 
+    if (showScheduleSms) {
+        // #19: compose-schedule from this conversation; the current
+        // draft seeds the body and is consumed once scheduled.
+        ScheduleSmsDialog(
+            initialAddress = address,
+            initialBody = draft,
+            displayName = title,
+            threadId = threadId,
+            initialSubscriptionId = chosenSim
+                ?: com.lephono.bisto.core.ScheduledSmsCore
+                    .SIM_DEFAULT_SETTING,
+            onDismiss = { showScheduleSms = false },
+            onScheduled = {
+                showScheduleSms = false
+                if (draft.isNotBlank()) {
+                    draft = ""
+                    MessageDrafts.clear(context, threadId, address)
+                }
+                status = context.getString(R.string.i28e_sched_done)
+            }
+        )
+    }
+    if (showScheduledList) {
+        ScheduledSmsListDialog(
+            addressFilter = address,
+            onDismiss = { showScheduledList = false }
+        )
+    }
+    if (showExport) {
+        ConversationExportDialog(
+            threadId = threadId,
+            title = title,
+            address = address,
+            onDismiss = { showExport = false },
+            onResult = { ok ->
+                status = context.getString(
+                    if (ok) R.string.i28e_export_done
+                    else R.string.i28e_export_failed_status
+                )
+            }
+        )
+    }
+
     if (confirmDeleteConversation) {
         AlertDialog(
             onDismissRequest = { confirmDeleteConversation = false },
@@ -2476,6 +2526,41 @@ fun ThreadScreen(
                             )
                             metaTick++
                             showOptions = false
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(R.string.i28e_sched_title))
+                        },
+                        onClick = {
+                            showOptions = false
+                            showScheduleSms = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    R.string.i28e_sched_list_title
+                                )
+                            )
+                        },
+                        onClick = {
+                            showOptions = false
+                            showScheduledList = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    R.string.i28e_export_dialog_title
+                                )
+                            )
+                        },
+                        onClick = {
+                            showOptions = false
+                            showExport = true
                         }
                     )
                     DropdownMenuItem(

@@ -124,7 +124,9 @@ fun RecentEventsTab(
                     arabic = arabic,
                     onClick = {
                         when {
-                            event.kind == UpcomingEvents.Kind.BIRTHDAY ->
+                            event.kind == UpcomingEvents.Kind.BIRTHDAY ||
+                                event.kind ==
+                                UpcomingEvents.Kind.CUSTOM_DATE ->
                                 event.contactId?.let(onOpenContact)
                             else -> detail = event
                         }
@@ -279,6 +281,8 @@ private fun reasonLabel(kind: UpcomingEvents.Kind): String =
             UpcomingEvents.Kind.REMINDER -> R.string.ft1_reason_reminder
             UpcomingEvents.Kind.CALL_REMINDER ->
                 R.string.ft1_reason_call_reminder
+            UpcomingEvents.Kind.CUSTOM_DATE ->
+                R.string.i28d_custom_dates
         }
     )
 
@@ -303,8 +307,10 @@ private fun eventDateLine(
     parts.add(relative)
     parts.add(dateText)
     event.triggerAt?.let { parts.add(Format.time(it)) }
-    event.turningAge?.let {
-        parts.add(stringResource(R.string.ft1_turning_age, it))
+    if (event.kind == UpcomingEvents.Kind.BIRTHDAY) {
+        event.turningAge?.let {
+            parts.add(stringResource(R.string.ft1_turning_age, it))
+        }
     }
     return localizeDigits(parts.joinToString(" · "), arabic)
 }
@@ -367,7 +373,14 @@ private fun loadUpcomingEvents(
                     photoUri = contact?.photoUri,
                     initials = contact?.initials ?: "#",
                     isBirthdayReminder =
-                        reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY
+                        reminder.kind == ContactMeta.Reminder.KIND_BIRTHDAY,
+                    annualKey = when (reminder.kind) {
+                        ContactMeta.Reminder.KIND_BIRTHDAY ->
+                            "birthday:" + lookupKey
+                        ContactMeta.Reminder.KIND_ANNIVERSARY ->
+                            "date:" + lookupKey + ":" + (-reminder.id)
+                        else -> ""
+                    }
                 )
             )
         }
@@ -401,11 +414,31 @@ private fun loadUpcomingEvents(
         )
     }
 
+    val customDateInputs = ArrayList<UpcomingEvents.CustomDateInput>()
+    for (contact in visible) {
+        val meta = metaByKey[contact.lookupKey] ?: continue
+        for (field in meta.customDates) {
+            customDateInputs.add(
+                UpcomingEvents.CustomDateInput(
+                    contactId = contact.id,
+                    lookupKey = contact.lookupKey,
+                    name = contact.name,
+                    photoUri = contact.photoUri,
+                    initials = contact.initials,
+                    fieldId = field.id,
+                    label = field.label,
+                    date = field.date
+                )
+            )
+        }
+    }
+
     return UpcomingEvents.build(
         today = LocalDate.now(),
         zone = ZoneId.systemDefault(),
         birthdays = birthdayInputs,
-        reminders = reminderInputs
+        reminders = reminderInputs,
+        customDates = customDateInputs
     )
 }
 

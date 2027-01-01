@@ -185,6 +185,137 @@ object ReminderCore {
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
+    // ---- Recurrence (#25, 1.9.28) ---------------------------------------
+    //
+    // A recurring reminder is ONE stored reminder whose triggerAt is the
+    // next occurrence. Completing an occurrence advances triggerAt to
+    // the following occurrence (same wall-clock time, Calendar
+    // arithmetic so DST keeps the local time); ending the series is a
+    // separate, explicit action that deletes it. Monthly/yearly series
+    // keep an anchor month/day (the first occurrence's), so Jan 31 ->
+    // Feb 28 -> Mar 31 and Feb 29 -> Feb 28 -> Feb 29 in leap years,
+    // instead of drifting to the clamped day forever.
+
+    enum class Recurrence(val stored: String) {
+        NONE("none"),
+        DAILY("daily"),
+        WEEKLY("weekly"),
+        MONTHLY("monthly"),
+        YEARLY("yearly");
+
+        companion object {
+            /** Unknown/legacy values read as one-shot, never crash. */
+            fun fromStored(value: String?): Recurrence =
+                entries.firstOrNull { it.stored == value } ?: NONE
+        }
+    }
+
+    /**
+     * The occurrence after [triggerAt] that is still in the future
+     * relative to [now] (missed occurrences are skipped, not stacked:
+     * completing late advances to the next future slot, it does not
+     * replay every missed day). Null when [recurrence] is NONE, or
+     * when the next occurrence would pass [seriesEndAt] (0 = no end;
+     * an occurrence exactly at the end still counts).
+     *
+     * [anchorDay]/[anchorMonth] (1-based; 0 = take from [triggerAt])
+     * pin the day-of-month for MONTHLY/YEARLY.
+     */
+    fun nextOccurrence(
+        triggerAt: Long,
+        recurrence: Recurrence,
+        now: Long,
+        seriesEndAt: Long = 0L,
+        anchorDay: Int = 0,
+        anchorMonth: Int = 0,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long? {
+        if (recurrence == Recurrence.NONE || triggerAt <= 0L) return null
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = triggerAt
+        }
+        val day = if (anchorDay in 1..31) anchorDay
+        else cal.get(Calendar.DAY_OF_MONTH)
+        val month = if (anchorMonth in 1..12) anchorMonth - 1
+        else cal.get(Calendar.MONTH)
+        // Bound the skip loop: a daily series completed a decade late
+        // is ~3650 steps; anything beyond is a corrupt trigger.
+        var steps = 0
+        // At least one step: completing an occurrence early (before its
+        // trigger) still moves to the following occurrence.
+        while ((steps == 0 || cal.timeInMillis <= now) && steps < 20_000) {
+            when (recurrence) {
+                Recurrence.DAILY -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                Recurrence.WEEKLY -> cal.add(Calendar.DAY_OF_YEAR, 7)
+                Recurrence.MONTHLY -> {
+                    // Move to the 1st first so add(MONTH) cannot clamp
+                    // Jan 31 to Feb 28 and then drift; the anchor day
+                    // is re-applied (clamped to the month) after.
+                    cal.set(Calendar.DAY_OF_MONTH, 1)
+                    cal.add(Calendar.MONTH, 1)
+                    cal.set(
+                        Calendar.DAY_OF_MONTH,
+                        minOf(day, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                    )
+                }
+                Recurrence.YEARLY -> {
+                    cal.set(Calendar.DAY_OF_MONTH, 1)
+                    cal.set(Calendar.MONTH, month)
+                    cal.add(Calendar.YEAR, 1)
+                    cal.set(
+                        Calendar.DAY_OF_MONTH,
+                        minOf(day, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                    )
+                }
+                Recurrence.NONE -> return null
+            }
+            steps++
+        }
+        val next = cal.timeInMillis
+        if (next <= now) return null
+        if (seriesEndAt > 0L && next > seriesEndAt) return null
+        return next
+    }
+
+    /**
+     * What completing a reminder means (#25): [Advance] with the next
+     * trigger for a recurring series that has a future occurrence,
+     * [End] for a one-shot or an exhausted series. The store applies
+     * exactly this; the UI labels the two outcomes differently.
+     */
+    sealed interface Completion {
+        data class Advance(val nextTriggerAt: Long) : Completion
+        data object End : Completion
+    }
+
+    fun completion(
+        triggerAt: Long,
+        recurrence: Recurrence,
+        now: Long,
+        seriesEndAt: Long = 0L,
+        anchorDay: Int = 0,
+        anchorMonth: Int = 0,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Completion {
+        val next = nextOccurrence(
+            triggerAt, recurrence, now, seriesEndAt,
+            anchorDay, anchorMonth, timeZone
+        )
+        return if (next == null) Completion.End
+        else Completion.Advance(next)
+    }
+
+    /** Anchor month/day (1-based) for a series starting at [triggerAt]. */
+    fun anchorFor(
+        triggerAt: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Int, Int> {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = triggerAt
+        }
+        return cal.get(Calendar.MONTH) + 1 to cal.get(Calendar.DAY_OF_MONTH)
+    }
+
     // ---- Temporary reminder note identity --------------------------------
 
     /**

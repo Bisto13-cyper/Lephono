@@ -277,6 +277,14 @@ object ContactTransfer {
         val nickname: String = "",
         val jobTitle: String = "",
         val address: String = "",
+        // 1.9.28 structured job/address parts + Lephono-local extras.
+        val department: String = "",
+        val street: String = "",
+        val city: String = "",
+        val country: String = "",
+        val postalCode: String = "",
+        val mapLink: String = "",
+        val pinned: Boolean = false,
         val urls: List<String> = emptyList(),
         val customFields: List<Pair<String, String>> = emptyList()
     ) {

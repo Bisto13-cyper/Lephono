@@ -163,6 +163,16 @@ object MemoryData {
         // would otherwise still fire ghost notifications for reminders
         // that no longer exist.
         ContactReminders.cancelAll(app)
+        // 1.9.28: scheduled-SMS and activity-report alarms likewise;
+        // their prefs stores are cleared wholesale below.
+        try {
+            ScheduledSmsStore.cancelAll(app)
+        } catch (t: Throwable) {
+        }
+        try {
+            ActivityReportStore.cancelAlarm(app)
+        } catch (t: Throwable) {
+        }
         val before = inventory(app).let { it.appDataBytes + it.cacheBytes }
         var prefsCleared = 0
         var filesDeleted = 0

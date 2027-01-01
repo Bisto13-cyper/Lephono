@@ -109,6 +109,40 @@ object CallNotification {
             if (muted) append(" · muted")
         }
 
+        // 1.9.28 item 8: unknown-caller reputation from the owner's own
+        // history/blocklist only, on the incoming notification. Saved
+        // contacts are never labelled; no-history stays unlabelled.
+        val reputationLabel = if (ringing &&
+            primary.contactName.isBlank() && primary.number.isNotBlank()
+        ) {
+            try {
+                val assessment = com.lephono.bisto.data.ReputationLookup
+                    .assess(context, primary.number, isContact = false)
+                when (assessment.label) {
+                    com.lephono.bisto.core.CallerReputation.Label.BLOCKED ->
+                        context.getString(R.string.i28c_rep_blocked)
+                    com.lephono.bisto.core.CallerReputation.Label
+                        .LIKELY_NUISANCE ->
+                        context.getString(R.string.i28c_rep_nuisance)
+                    com.lephono.bisto.core.CallerReputation.Label.SUSPICIOUS ->
+                        context.getString(R.string.i28c_rep_suspicious)
+                    com.lephono.bisto.core.CallerReputation.Label.FAMILIAR,
+                    com.lephono.bisto.core.CallerReputation.Label.REGULAR ->
+                        context.getString(R.string.i28c_rep_familiar)
+                    else -> ""
+                }
+            } catch (t: Throwable) {
+                ""
+            }
+        } else {
+            ""
+        }
+        val displayText = if (reputationLabel.isBlank()) {
+            text
+        } else {
+            "$text · $reputationLabel"
+        }
+
         val style = ringingStyle
         val contentIntent = PendingIntent.getActivity(
             context, 0,
@@ -133,7 +167,7 @@ object CallNotification {
                 else android.R.drawable.sym_call_outgoing
             )
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(displayText)
             .setCategory(Notification.CATEGORY_CALL)
             .setOngoing(true)
             .setAutoCancel(false)

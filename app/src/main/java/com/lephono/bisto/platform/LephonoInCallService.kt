@@ -154,6 +154,15 @@ class LephonoInCallService : InCallService() {
             }
         }
         callbacks.clear()
+        // 1.9.28 items 9/47/11: no alert or guard timer outlives the service.
+        try {
+            IncomingAlertPlayer.stop(applicationContext)
+        } catch (t: Throwable) {
+        }
+        try {
+            CallDurationGuardWatcher.stopAll()
+        } catch (t: Throwable) {
+        }
         CallNotification.cancel(applicationContext)
         if (instance === this) {
             instance = null
@@ -213,6 +222,12 @@ class LephonoInCallService : InCallService() {
 
     override fun onSilenceRinger() {
         super.onSilenceRinger()
+        // 1.9.28 items 9/47: the silence gesture also stops the custom
+        // group/SIM ringtone and pattern for this call.
+        try {
+            IncomingAlertPlayer.silence(applicationContext, _snapshots.value)
+        } catch (t: Throwable) {
+        }
         refreshNotification()
     }
 
@@ -285,6 +300,18 @@ class LephonoInCallService : InCallService() {
             maybeShowPostCall()
         }
         refreshNotification()
+        // 1.9.28 items 9/47/11: group/SIM ringtone + vibration pattern
+        // for the ringing call, and the duration-guard timer for the
+        // connected one. Both reconcile from the same snapshots and
+        // stop themselves when their call goes away.
+        try {
+            IncomingAlertPlayer.sync(applicationContext, _snapshots.value)
+        } catch (t: Throwable) {
+        }
+        try {
+            CallDurationGuardWatcher.sync(applicationContext, _snapshots.value)
+        } catch (t: Throwable) {
+        }
         maybeRunPendingRedial()
     }
 
