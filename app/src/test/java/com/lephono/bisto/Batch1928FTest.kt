@@ -308,7 +308,7 @@ class Batch1928FTest {
     // ---- #36 App Icon Variants ----------------------------------------
 
     @Test
-    fun iconVariantsAreUniqueAndComponentsDeriveFromPackage() {
+    fun iconVariantsAreUniqueAndComponentsUseManifestPackage() {
         assertTrue(AppIconVariants.ALL.size >= 4)
         assertEquals(
             AppIconVariants.ALL.size,
@@ -319,11 +319,16 @@ class Batch1928FTest {
             AppIconVariants.ALL.map { it.aliasSuffix }.distinct().size
         )
         val ocean = AppIconVariants.byId("ocean")!!
+        // Regression (1.9.29): alias class names live under the
+        // manifest namespace, NOT the debug applicationId.
         assertEquals(
-            "com.lephono.bisto.debug.MainActivityAliasOcean",
-            AppIconVariants.componentClassName(
-                "com.lephono.bisto.debug", ocean
-            )
+            "com.lephono.bisto.MainActivityAliasOcean",
+            AppIconVariants.componentClassName(ocean)
+        )
+        assertTrue(
+            AppIconVariants.ALL.none {
+                AppIconVariants.componentClassName(it).contains(".debug.")
+            }
         )
         assertNull(AppIconVariants.byId("nope"))
         assertNotNull(AppIconVariants.byId(AppIconVariants.DEFAULT_ID))

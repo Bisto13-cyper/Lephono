@@ -206,6 +206,7 @@ private fun selfCheckTitleRes(id: String): Int = when (id) {
     SelfCheckEngine.ID_STORAGE_WRITABLE -> R.string.i28a_check_storage_writable
     SelfCheckEngine.ID_INTERNET_ABSENT -> R.string.i28a_check_internet_absent
     SelfCheckEngine.ID_FEATURE_TOGGLES -> R.string.i28a_check_feature_toggles
+    SelfCheckEngine.ID_APP_ICON -> R.string.i29_check_app_icon
     else -> R.string.i28a_selfcheck_title
 }
 

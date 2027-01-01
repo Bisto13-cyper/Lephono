@@ -78,17 +78,21 @@ fun AppIconSection() {
                                 shape = RoundedCornerShape(16.dp)
                             )
                             .clickable {
-                                if (AppIconSwitcher.switchTo(
-                                        context, variant.id
-                                    )
-                                ) {
-                                    currentId = variant.id
+                                val result = AppIconSwitcher.switchTo(
+                                    context, variant.id
+                                )
+                                if (result.ok) {
+                                    currentId =
+                                        AppIconSwitcher.currentId(context)
                                     status = context.getString(
                                         R.string.i28f_icon_applied
                                     )
                                 } else {
+                                    // Show the real reason, not just
+                                    // "could not be changed".
                                     status = context.getString(
-                                        R.string.i28f_icon_failed
+                                        R.string.i28f_icon_failed_reason,
+                                        result.error ?: "unknown"
                                     )
                                 }
                             }

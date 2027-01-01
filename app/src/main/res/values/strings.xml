@@ -1841,6 +1841,7 @@
     <string name="i28a_check_default_dialer">Default phone app</string>
     <string name="i28a_check_default_sms">Default messages app</string>
     <string name="i28a_check_feature_toggles">Feature toggles</string>
+    <string name="i29_check_app_icon">App icon aliases</string>
     <string name="i28a_check_full_screen">Full-screen call alerts</string>
     <string name="i28a_check_internet_absent">No internet permission</string>
     <string name="i28a_check_notifications">Notifications</string>
@@ -2288,6 +2289,7 @@
     <string name="i28f_icon_current">Current</string>
     <string name="i28f_icon_default">Default</string>
     <string name="i28f_icon_failed">The app icon could not be changed.</string>
+    <string name="i28f_icon_failed_reason">The app icon could not be changed. Reason: %1$s</string>
     <string name="i28f_icon_grape">Grape</string>
     <string name="i28f_icon_mint">Mint</string>
     <string name="i28f_icon_mono">Mono</string>

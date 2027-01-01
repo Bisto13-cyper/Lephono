@@ -62,6 +62,7 @@ object SelfCheckEngine {
     const val ID_STORAGE_WRITABLE = "storage_writable"
     const val ID_INTERNET_ABSENT = "internet_absent"
     const val ID_FEATURE_TOGGLES = "feature_toggles"
+    const val ID_APP_ICON = "app_icon_aliases"
 
     private const val LOW_STORAGE_BYTES = 50L * 1024 * 1024
 
@@ -83,7 +84,8 @@ object SelfCheckEngine {
             guarded(ID_STORAGE_SPACE) { storageSpace(app) },
             guarded(ID_STORAGE_WRITABLE) { storageWritable(app) },
             guarded(ID_INTERNET_ABSENT) { internetAbsent(app) },
-            guarded(ID_FEATURE_TOGGLES) { featureToggles(app) }
+            guarded(ID_FEATURE_TOGGLES) { featureToggles(app) },
+            guarded(ID_APP_ICON) { appIcon(app) }
         )
     }
 
@@ -325,5 +327,30 @@ object SelfCheckEngine {
         } else {
             CheckItem(ID_FEATURE_TOGGLES, Status.INFO, "off: " + off.joinToString(", "))
         }
+    }
+
+    /**
+     * App-icon aliases (1.9.29): every alias component must resolve
+     * in PackageManager. This check would have caught the 1.9.28
+     * debug bug (class name built from the .debug package instead
+     * of the manifest namespace).
+     */
+    private fun appIcon(context: Context): CheckItem {
+        val pm = context.packageManager
+        var resolved = 0
+        for (variant in com.lephono.bisto.core.AppIconVariants.ALL) {
+            val cn = android.content.ComponentName(
+                context.packageName,
+                com.lephono.bisto.core.AppIconVariants
+                    .componentClassName(variant)
+            )
+            pm.getActivityInfo(cn, 0)
+            resolved++
+        }
+        return CheckItem(
+            ID_APP_ICON, Status.PASS,
+            AppIconSwitcher.currentId(context) + " - " + resolved +
+                "/" + com.lephono.bisto.core.AppIconVariants.ALL.size
+        )
     }
 }

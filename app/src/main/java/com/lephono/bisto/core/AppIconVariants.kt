@@ -11,9 +11,16 @@ package com.lephono.bisto.core
  * no LAUNCHER filter, so explicit intents to it (widgets,
  * notifications, dialer role) are unaffected by which alias is on.
  *
- * [aliasSuffix] is appended to the application package name, which
- * differs between the debug (.debug) and release builds, so the
- * full component name is always derived, never hard-coded.
+ * [aliasSuffix] is appended to the MANIFEST package (the Gradle
+ * namespace, com.lephono.bisto), NOT the application package name:
+ * android:name=".MainActivityAliasOcean" expands against the
+ * namespace, while the debug build's packageName carries the
+ * .debug applicationIdSuffix. Building the class name from
+ * packageName produced com.lephono.bisto.debug.MainActivityAlias*
+ * — a component that does not exist — so every switch on the
+ * debug build threw "Unknown component" (1.9.28 device bug).
+ * The ComponentName package stays context.packageName; only the
+ * class name is namespace-based, identical in debug and release.
  */
 object AppIconVariants {
 
@@ -39,8 +46,11 @@ object AppIconVariants {
 
     fun byId(id: String?): Variant? = ALL.firstOrNull { it.id == id }
 
-    fun componentClassName(packageName: String, variant: Variant): String =
-        packageName + variant.aliasSuffix
+    /** Manifest package / Gradle namespace the aliases live under. */
+    const val MANIFEST_PACKAGE = "com.lephono.bisto"
+
+    fun componentClassName(variant: Variant): String =
+        MANIFEST_PACKAGE + variant.aliasSuffix
 
     // PackageManager component-enabled states, mirrored so the pick
     // rule is unit-testable without Android.

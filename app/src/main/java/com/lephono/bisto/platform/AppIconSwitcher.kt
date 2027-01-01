@@ -41,7 +41,7 @@ object AppIconSwitcher {
         variant: AppIconVariants.Variant
     ): ComponentName = ComponentName(
         context.packageName,
-        AppIconVariants.componentClassName(context.packageName, variant)
+        AppIconVariants.componentClassName(variant)
     )
 
     /** The variant whose alias is currently the launcher entry. */
@@ -60,12 +60,16 @@ object AppIconSwitcher {
     /**
      * Make [variantId] the launcher icon. The target alias is
      * enabled before the others are disabled, so there is never a
-     * moment with no launcher entry. Returns false for an unknown
-     * id or a PackageManager failure (icon unchanged as far as the
+     * moment with no launcher entry. Result carries the real
+     * failure reason for an unknown id or PackageManager failure (icon unchanged as far as the
      * enable step got; re-picking the current icon repairs state).
      */
-    fun switchTo(context: Context, variantId: String): Boolean {
-        val target = AppIconVariants.byId(variantId) ?: return false
+    /** Outcome of a switch; [error] carries the real failure reason. */
+    data class SwitchResult(val ok: Boolean, val error: String? = null)
+
+    fun switchTo(context: Context, variantId: String): SwitchResult {
+        val target = AppIconVariants.byId(variantId)
+            ?: return SwitchResult(false, "unknown icon id: $variantId")
         val app = context.applicationContext
         val pm = app.packageManager
         return try {
@@ -83,9 +87,15 @@ object AppIconSwitcher {
                 )
             }
             prefs(app).edit().putString(KEY_CHOSEN, target.id).apply()
-            true
+            SwitchResult(true)
         } catch (t: Throwable) {
-            false
+            // Never swallow: the UI shows this verbatim so the owner
+            // can see (and report) the actual reason, e.g.
+            // "IllegalArgumentException: Unknown component ...".
+            SwitchResult(
+                false,
+                t.javaClass.simpleName + ": " + (t.message ?: "no detail")
+            )
         }
     }
 
@@ -95,7 +105,7 @@ object AppIconSwitcher {
     /** Backup import: apply the backed-up choice. */
     fun importValue(context: Context, variantId: String?): Boolean {
         if (AppIconVariants.byId(variantId) == null) return false
-        return switchTo(context, variantId!!)
+        return switchTo(context, variantId!!).ok
     }
 
     fun clearMirror(context: Context) {
