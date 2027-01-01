@@ -26,8 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -240,7 +238,6 @@ fun ContactsScreen(
             metaTick++
         }
     }
-    var pinMenuFor by remember { mutableStateOf<String?>(null) }
 
     val filtered = remember(
         query, visibleContacts, effectiveGroupFilter, sortMode, calls,
@@ -328,11 +325,19 @@ fun ContactsScreen(
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { selected = emptySet() }) {
-                            Icon(lephonoActionIcon("close"), contentDescription = null)
+                        IconButton(
+                            onClick = { selected = emptySet() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                lephonoActionIcon("close"),
+                                contentDescription = stringResource(R.string.cancel)
+                            )
                         }
                         Text(
-                            text = "${selected.size}",
+                            text = localizeDigits(
+                                selected.size.toString(), arabicDigits
+                            ),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -343,19 +348,65 @@ fun ContactsScreen(
                             .flatMap { c -> c.numbers.map { it.number } }
                         val allBlocked = selectedNumbers.isNotEmpty() &&
                             selectedNumbers.all { blockedNow.contains(Phones.normalize(it)) }
-                        TextButton(
-                            enabled = selectedNumbers.isNotEmpty(),
-                            onClick = { confirmingBlockSelected = true }
+                        // 1.9.27: selection actions are icons, not long
+                        // words (owner request); the label lives in the
+                        // content description, dialogs keep their words.
+                        val allPinned = selected.isNotEmpty() &&
+                            selected.all { it in pinnedKeys }
+                        IconButton(
+                            onClick = {
+                                // Any unpinned -> pin all selected;
+                                // all pinned -> unpin all. Selection
+                                // stays so the state flip is visible.
+                                val pin = !allPinned
+                                for (key in selected) {
+                                    val name = contacts
+                                        .firstOrNull { it.lookupKey == key }
+                                        ?.name ?: ""
+                                    ContactMeta.setPinned(
+                                        context, key, pin, name
+                                    )
+                                }
+                                metaTick++
+                            },
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Text(
-                                stringResource(
+                            Icon(
+                                lephonoActionIcon(
+                                    if (allPinned) "pin_off" else "pin"
+                                ),
+                                contentDescription = stringResource(
+                                    if (allPinned) R.string.unpin_contact
+                                    else R.string.pin_contact
+                                ),
+                                tint = if (allPinned) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(
+                            enabled = selectedNumbers.isNotEmpty(),
+                            onClick = { confirmingBlockSelected = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                lephonoActionIcon("block"),
+                                contentDescription = stringResource(
                                     if (allBlocked) R.string.unblock_number
                                     else R.string.block_number
-                                )
+                                ),
+                                tint = if (allBlocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         val anyHidden = selected.any { hiddenKeys.contains(it) }
-                        TextButton(onClick = {
+                        IconButton(
+                            onClick = {
                             val hide = !anyHidden
                             for (key in selected) {
                                 val name = contacts.firstOrNull { it.lookupKey == key }?.name ?: ""
@@ -365,18 +416,29 @@ fun ContactsScreen(
                             }
                             selected = emptySet()
                             metaTick++
-                        }) {
-                            Text(
-                                stringResource(
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                lephonoActionIcon(
+                                    if (anyHidden) "eye" else "eye_off"
+                                ),
+                                contentDescription = stringResource(
                                     if (anyHidden) R.string.c18_unhide_contact
                                     else R.string.c18_hide_contact
                                 )
                             )
                         }
-                        IconButton(onClick = { pickingGroup = true }) {
-                            Icon(lephonoActionIcon("check"), contentDescription = stringResource(R.string.add_to_group))
+                        IconButton(
+                            onClick = { pickingGroup = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(lephonoActionIcon("group"), contentDescription = stringResource(R.string.add_to_group))
                         }
-                        IconButton(onClick = { confirmingDelete = true }) {
+                        IconButton(
+                            onClick = { confirmingDelete = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(lephonoActionIcon("delete"), contentDescription = stringResource(R.string.delete))
                         }
                     }
@@ -707,8 +769,9 @@ fun ContactsScreen(
                 // relationship tag sits next to the name (secondary
                 // style, ellipsized, absent when none; other tags stay
                 // hidden in rows), a pinned contact carries a clear
-                // "Pinned" indicator, and pin/unpin lives in the row
-                // menu. Long-press keeps its selection meaning.
+                // "Pinned" indicator, and pin/unpin lives in the
+                // selection bar (long-press to select, 1.9.27) — no
+                // three-dot row menu.
                 @Composable
                 fun ContactRow(c: Contact) {
                     val isSelected = selected.contains(c.lookupKey)
@@ -827,50 +890,6 @@ fun ContactsScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
                             )
-                        }
-                        if (selected.isEmpty()) {
-                            Box {
-                                IconButton(
-                                    onClick = { pinMenuFor = c.lookupKey }
-                                ) {
-                                    Icon(
-                                        lephonoActionIcon("more"),
-                                        contentDescription = stringResource(
-                                            if (isPinned) {
-                                                R.string.unpin_contact
-                                            } else {
-                                                R.string.pin_contact
-                                            }
-                                        )
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = pinMenuFor == c.lookupKey,
-                                    onDismissRequest = { pinMenuFor = null }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                stringResource(
-                                                    if (isPinned) {
-                                                        R.string.unpin_contact
-                                                    } else {
-                                                        R.string.pin_contact
-                                                    }
-                                                )
-                                            )
-                                        },
-                                        onClick = {
-                                            pinMenuFor = null
-                                            ContactMeta.setPinned(
-                                                context, c.lookupKey,
-                                                !isPinned, c.name
-                                            )
-                                            metaTick++
-                                        }
-                                    )
-                                }
-                            }
                         }
                     }
                 }

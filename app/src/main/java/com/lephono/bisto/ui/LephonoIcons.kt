@@ -652,6 +652,94 @@ private fun actionOutline(name: String): ImageVector = when (name) {
         stroke { circle(18f, 5f, 2.9f) },
         stroke { circle(18f, 19f, 2.9f) }
     )
+
+    "pin" -> vector(
+        "pin_outline",
+        stroke {
+            moveTo(14.5f, 3.5f)
+            lineTo(20.5f, 9.5f)
+            lineTo(16.8f, 10.2f)
+            lineTo(13.8f, 13.2f)
+            lineTo(14.2f, 17.2f)
+            lineTo(10.8f, 13.8f)
+            lineTo(7.8f, 16.8f)
+            lineTo(7.2f, 13.2f)
+            lineTo(4.2f, 10.2f)
+            lineTo(8.2f, 9.5f)
+            close()
+            moveTo(10.8f, 13.8f)
+            lineTo(4f, 20.5f)
+        }
+    )
+    "pin_off" -> vector(
+        "pin_off_outline",
+        stroke {
+            moveTo(14.5f, 3.5f)
+            lineTo(20.5f, 9.5f)
+            lineTo(16.8f, 10.2f)
+            lineTo(13.8f, 13.2f)
+            lineTo(14.2f, 17.2f)
+            lineTo(10.8f, 13.8f)
+            lineTo(7.8f, 16.8f)
+            lineTo(7.2f, 13.2f)
+            lineTo(4.2f, 10.2f)
+            lineTo(8.2f, 9.5f)
+            close()
+            moveTo(4f, 4f)
+            lineTo(20f, 20f)
+        }
+    )
+    "block" -> vector(
+        "block_outline",
+        stroke { circle(12f, 12f, 8.8f) },
+        stroke(width = 2f) {
+            moveTo(5.8f, 5.8f)
+            lineTo(18.2f, 18.2f)
+        }
+    )
+    "eye" -> vector(
+        "eye_outline",
+        stroke {
+            moveTo(2.5f, 12f)
+            curveTo(5.5f, 6.8f, 8.8f, 4.8f, 12f, 4.8f)
+            curveTo(15.2f, 4.8f, 18.5f, 6.8f, 21.5f, 12f)
+            curveTo(18.5f, 17.2f, 15.2f, 19.2f, 12f, 19.2f)
+            curveTo(8.8f, 19.2f, 5.5f, 17.2f, 2.5f, 12f)
+            close()
+        },
+        stroke { circle(12f, 12f, 3.2f) }
+    )
+    "eye_off" -> vector(
+        "eye_off_outline",
+        stroke {
+            moveTo(2.5f, 12f)
+            curveTo(5.5f, 6.8f, 8.8f, 4.8f, 12f, 4.8f)
+            curveTo(15.2f, 4.8f, 18.5f, 6.8f, 21.5f, 12f)
+            curveTo(18.5f, 17.2f, 15.2f, 19.2f, 12f, 19.2f)
+            curveTo(8.8f, 19.2f, 5.5f, 17.2f, 2.5f, 12f)
+            close()
+        },
+        stroke { circle(12f, 12f, 3.2f) },
+        stroke(width = 2f) {
+            moveTo(4f, 4f)
+            lineTo(20f, 20f)
+        }
+    )
+    "group" -> vector(
+        "group_outline",
+        stroke { circle(9f, 8.5f, 3.4f) },
+        stroke {
+            moveTo(3f, 20f)
+            curveTo(3.6f, 16.2f, 6f, 14.4f, 9f, 14.4f)
+            curveTo(12f, 14.4f, 14.4f, 16.2f, 15f, 20f)
+        },
+        stroke {
+            moveTo(15.5f, 5.6f)
+            curveTo(17.8f, 6.2f, 19.2f, 8.2f, 18.6f, 10.6f)
+            moveTo(16.8f, 14.9f)
+            curveTo(19.2f, 15.6f, 20.7f, 17.4f, 21f, 20f)
+        }
+    )
     "more" -> vector(
         "more_outline",
         fill { circle(5f, 12f, 1.9f) },
@@ -860,11 +948,19 @@ fun lephonoCustomIcon(name: String, filled: Boolean): ImageVector? {
     }
     // Action icons: only the outlined form is custom; filled/rounded
     // come from material in ui/Theme.kt.
-    if (name == "more" || (!filled && name in ACTION_OUTLINE_NAMES)) {
+    // Selection-action glyphs material core lacks in every pack:
+    // always the custom drawing, filled or outline alike.
+    if (name in SELECTION_ICON_NAMES ||
+        name == "more" || (!filled && name in ACTION_OUTLINE_NAMES)
+    ) {
         return customCache.getOrPut("$name/o") { actionOutline(name) }
     }
     return null
 }
+
+private val SELECTION_ICON_NAMES = setOf(
+    "pin", "pin_off", "block", "eye", "eye_off", "group"
+)
 
 private val ACTION_OUTLINE_NAMES = setOf(
     "add", "close", "check", "back", "dropdown", "delete", "edit",
