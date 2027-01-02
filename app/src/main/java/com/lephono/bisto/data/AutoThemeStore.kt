@@ -3,28 +3,26 @@ package com.lephono.bisto.data
 import android.content.Context
 import com.lephono.bisto.core.AutoTheme
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.ThemeAutomation
 import java.time.LocalDateTime
+import java.util.UUID
 
 /**
- * Auto Theme by Time store (1.9.28 item 32): the [AutoTheme.Config]
- * in its own SharedPreferences file, plus resolving a chosen
- * reference to a theme and applying it.
+ * Theme structure store (1.9.30): Manual / Gallery default /
+ * Automation slots, in the same SharedPreferences file and backup
+ * string field the 1.9.28 day/night config used — backup format,
+ * section mapping (Themes) and raw-prefs capture are unchanged.
+ * The stored string is now ThemeAutomation's "v2|..." codec; a v1
+ * string (old backup or pre-upgrade prefs) migrates on first use.
  *
- * Applying preserves per-section choices ([Settings.tabThemes] /
- * [Settings.sectionThemes]) even for a saved theme: auto theme runs
- * unattended twice a day, and wiping section overrides on every
- * switch would destroy setup the owner made by hand. Applying that
- * same saved theme manually in the Theme Manager still replaces
- * everything it captured, as before.
+ * Applying writes only the base-theme fields into Settings;
+ * per-section overrides stay on top in every period (see
+ * ThemeAutomation). A gallery reference that no longer resolves
+ * falls back to the default theme and applies by itself if the
+ * theme reappears.
  *
- * Backup: [exportString] / [importString] carry the whole config as
- * one string for the Themes backup section. Import clears the
- * last-applied period, so the restored schedule applies on the next
- * resume instead of waiting for a boundary. A "saved:<id>" reference
- * only resolves after the saved themes themselves are restored;
- * until then [applyIfDue] leaves the theme alone (and does not mark
- * the period applied, so it lands as soon as the theme exists).
- * Wipe: the prefs file is cleared wholesale by the app-data wipe.
+ * Wipe: the prefs file is cleared wholesale by the app-data wipe,
+ * as before. No secrets are stored here.
  */
 object AutoThemeStore {
 
@@ -35,12 +33,39 @@ object AutoThemeStore {
         context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(context: Context): AutoTheme.Config =
-        AutoTheme.decode(prefs(context).getString(KEY_CONFIG, null))
+    private fun raw(context: Context): String? =
+        prefs(context).getString(KEY_CONFIG, null)
 
-    fun save(context: Context, config: AutoTheme.Config) {
+    /**
+     * The config, migrating/creating it from the owner's current
+     * theme on first use so the default theme is always real.
+     */
+    fun ensure(
+        context: Context,
+        settings: Settings
+    ): ThemeAutomation.Config {
+        val stored = raw(context)
+        ThemeAutomation.decode(stored)?.let {
+            if (it.initialized) return it
+        }
+        val migrated = if (stored.isNullOrBlank()) {
+            ThemeAutomation.fresh(settings)
+        } else {
+            ThemeAutomation.fromLegacy(
+                AutoTheme.decode(stored), settings
+            ) { UUID.randomUUID().toString() }
+        }
+        save(context, migrated)
+        return migrated
+    }
+
+    /** Stored config without migration (backup export path). */
+    fun loadStored(context: Context): ThemeAutomation.Config? =
+        ThemeAutomation.decode(raw(context))
+
+    fun save(context: Context, config: ThemeAutomation.Config) {
         prefs(context).edit()
-            .putString(KEY_CONFIG, AutoTheme.encode(config))
+            .putString(KEY_CONFIG, ThemeAutomation.encode(config))
             .apply()
     }
 
@@ -48,25 +73,53 @@ object AutoThemeStore {
         prefs(context).edit().clear().apply()
     }
 
-    /** Backup export: the encoded config, or null when never set up. */
+    /**
+     * Backup export: the encoded config, or null when the owner
+     * never opened Themes (nothing to carry; defaults re-derive).
+     * A not-yet-migrated v1 string is exported as-is so no setup
+     * is lost by exporting before opening Themes.
+     */
     fun exportString(context: Context): String? {
-        val config = load(context)
-        return if (config == AutoTheme.Config()) null
-        else AutoTheme.encode(config)
+        val stored = raw(context)
+        if (stored.isNullOrBlank()) return null
+        val config = ThemeAutomation.decode(stored)
+        return when {
+            config != null ->
+                if (config.initialized) ThemeAutomation.encode(config)
+                else null
+            AutoTheme.decode(stored) != AutoTheme.Config() -> stored
+            else -> null
+        }
     }
 
-    /** Backup import; returns false when the value is not a config. */
-    fun importString(context: Context, raw: String?): Boolean {
-        if (raw.isNullOrBlank()) return false
-        val config = AutoTheme.decode(raw)
-        if (config == AutoTheme.Config() && raw != AutoTheme.encode(config)) {
+    /**
+     * Backup import (v2, or v1 from an older backup). Returns false
+     * when the value is neither. The last-applied key is cleared so
+     * the restored structure applies on the next check.
+     */
+    fun importString(context: Context, rawValue: String?): Boolean {
+        if (rawValue.isNullOrBlank()) return false
+        val config = ThemeAutomation.decode(rawValue)
+        if (config != null) {
+            save(
+                context,
+                config.copy(lastAppliedKey = "", initialized = true)
+            )
+            return true
+        }
+        val legacy = AutoTheme.decode(rawValue)
+        if (legacy == AutoTheme.Config() &&
+            rawValue != AutoTheme.encode(legacy)
+        ) {
             return false
         }
-        save(context, config.copy(lastPeriodKey = ""))
+        // Keep the v1 string; ensure() migrates it against the
+        // then-current theme on next use.
+        prefs(context).edit().putString(KEY_CONFIG, rawValue).apply()
         return true
     }
 
-    /** The theme a reference names, or null when it no longer exists. */
+    /** The theme a gallery reference names, or null if it is gone. */
     fun resolve(
         context: Context,
         ref: String
@@ -82,60 +135,75 @@ object AutoThemeStore {
         else -> null
     }
 
-    /** Display lookup for the UI: preset id or saved-theme name. */
     fun refExists(context: Context, ref: String): Boolean =
         resolve(context, ref) != null
 
-    private fun appliedPreservingSections(
-        theme: SavedThemes.SavedTheme,
-        settings: Settings
-    ): Settings = SavedThemes.appliedTo(theme, settings).copy(
-        tabThemes = settings.tabThemes,
-        sectionThemes = settings.sectionThemes
-    )
+    /** Base-theme spec a saved/preset theme contributes. */
+    fun specOf(theme: SavedThemes.SavedTheme): ThemeAutomation.ThemeSpec =
+        ThemeAutomation.ThemeSpec(
+            theme = theme.theme,
+            accent = theme.accent,
+            customAccent = theme.customAccent,
+            customBackground = theme.customBackground,
+            customSurface = theme.customSurface,
+            customText = theme.customText,
+            shadowColor = theme.shadowColor,
+            fontScale = theme.fontScale,
+            fontStyle = theme.fontStyle
+        )
+
+    /** The spec that should be showing at [minute]. */
+    fun effectiveSpec(
+        context: Context,
+        config: ThemeAutomation.Config,
+        minute: Int
+    ): ThemeAutomation.ThemeSpec {
+        val slot = ThemeAutomation.activeSlot(config, minute)
+            ?: return config.effectiveDefault
+        return when (slot.source) {
+            ThemeAutomation.Source.DEFAULT -> config.effectiveDefault
+            ThemeAutomation.Source.MANUAL -> slot.manual
+            ThemeAutomation.Source.GALLERY ->
+                resolve(context, slot.ref)?.let { specOf(it) }
+                    ?: config.effectiveDefault
+        }
+    }
 
     /**
-     * The resume check. Returns the settings to store when a switch
-     * is due, or null when nothing should change. [now] is the
-     * device clock; it is a parameter only so the rule is testable.
+     * Apply whatever should be showing now. Returns the settings to
+     * store, or null when the effective theme is already applied
+     * (and [force] is false). Called on resume, at slot boundaries
+     * while the app is open, and after every Themes change.
      */
+    fun applyEffective(
+        context: Context,
+        settings: Settings,
+        force: Boolean = false,
+        now: LocalDateTime = LocalDateTime.now()
+    ): Settings? {
+        val config = ensure(context, settings)
+        val minute = now.hour * 60 + now.minute
+        val key = ThemeAutomation.effectiveKey(config, minute) { ref ->
+            refExists(context, ref)
+        }
+        if (!force && key == config.lastAppliedKey) return null
+        save(context, config.copy(lastAppliedKey = key))
+        return effectiveSpec(context, config, minute).appliedTo(settings)
+    }
+
+    /** Resume/boundary check (name kept from 1.9.28). */
     fun applyIfDue(
         context: Context,
         settings: Settings,
         now: LocalDateTime = LocalDateTime.now()
-    ): Settings? {
-        val config = load(context)
-        val epochDay = now.toLocalDate().toEpochDay()
-        val minute = now.hour * 60 + now.minute
-        val slot = AutoTheme.dueSlot(config, epochDay, minute)
-            ?: return null
-        val theme = resolve(context, AutoTheme.refFor(config, slot))
-            ?: return null
-        val key = AutoTheme.periodKey(config, epochDay, minute)
-            ?: return null
-        save(context, config.copy(lastPeriodKey = key))
-        return appliedPreservingSections(theme, settings)
-    }
+    ): Settings? = applyEffective(context, settings, false, now)
 
-    /**
-     * Apply the current slot immediately (the owner just enabled
-     * auto theme or changed a choice/time), recording the period so
-     * the next resume does not re-apply over a manual tweak.
-     */
-    fun applyNow(
+    /** Minutes until the next slot boundary, for the open-app check. */
+    fun minutesToNextBoundary(
         context: Context,
         settings: Settings,
         now: LocalDateTime = LocalDateTime.now()
-    ): Settings? {
-        val config = load(context)
-        val epochDay = now.toLocalDate().toEpochDay()
-        val minute = now.hour * 60 + now.minute
-        val slot = AutoTheme.slotAt(config, minute) ?: return null
-        val theme = resolve(context, AutoTheme.refFor(config, slot))
-            ?: return null
-        val key = AutoTheme.periodKey(config, epochDay, minute)
-            ?: return null
-        save(context, config.copy(lastPeriodKey = key))
-        return appliedPreservingSections(theme, settings)
-    }
+    ): Int? = ThemeAutomation.minutesToNextBoundary(
+        ensure(context, settings), now.hour * 60 + now.minute
+    )
 }

@@ -186,6 +186,103 @@ object ThemePresets {
             previewSurface = 0xFFFFFFFF.toInt(),
             previewText = 0xFF33270A.toInt(),
             previewAccent = 0xFFD84315.toInt()
+        )        ,
+        // ---- 1.9.30 additions ------------------------------------
+        Preset(
+            id = "sky", category = Category.LIGHT,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFF0277BD.toInt(),
+            customBackground = 0xFFE8F4FC.toInt(),
+            customSurface = 0xFFFFFFFF.toInt(),
+            customText = 0xFF102A3A.toInt(),
+            previewBackground = 0xFFE8F4FC.toInt(),
+            previewSurface = 0xFFFFFFFF.toInt(),
+            previewText = 0xFF102A3A.toInt(),
+            previewAccent = 0xFF0277BD.toInt()
+        ),
+        Preset(
+            id = "lavender", category = Category.LIGHT,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFF6A4FB5.toInt(),
+            customBackground = 0xFFF1ECFA.toInt(),
+            customSurface = 0xFFFFFFFF.toInt(),
+            customText = 0xFF2A2140.toInt(),
+            previewBackground = 0xFFF1ECFA.toInt(),
+            previewSurface = 0xFFFFFFFF.toInt(),
+            previewText = 0xFF2A2140.toInt(),
+            previewAccent = 0xFF6A4FB5.toInt()
+        ),
+        Preset(
+            id = "peach", category = Category.LIGHT,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFFC24E21.toInt(),
+            customBackground = 0xFFFFF1E6.toInt(),
+            customSurface = 0xFFFFFBF7.toInt(),
+            customText = 0xFF3A2418.toInt(),
+            previewBackground = 0xFFFFF1E6.toInt(),
+            previewSurface = 0xFFFFFBF7.toInt(),
+            previewText = 0xFF3A2418.toInt(),
+            previewAccent = 0xFFC24E21.toInt()
+        ),
+        Preset(
+            id = "cobalt", category = Category.DARK,
+            theme = Settings.THEME_CUSTOM, accent = 10,
+            customBackground = 0xFF0A1226.toInt(),
+            customSurface = 0xFF121E3D.toInt(),
+            customText = 0xFFE3EBFF.toInt(),
+            previewBackground = 0xFF0A1226.toInt(),
+            previewSurface = 0xFF121E3D.toInt(),
+            previewText = 0xFFE3EBFF.toInt(),
+            previewAccent = 0xFFA8B8FF.toInt()
+        ),
+        Preset(
+            id = "emerald", category = Category.DARK,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFF3ED598.toInt(),
+            customBackground = 0xFF06231A.toInt(),
+            customSurface = 0xFF0B3325.toInt(),
+            customText = 0xFFE2F7EC.toInt(),
+            previewBackground = 0xFF06231A.toInt(),
+            previewSurface = 0xFF0B3325.toInt(),
+            previewText = 0xFFE2F7EC.toInt(),
+            previewAccent = 0xFF3ED598.toInt()
+        ),
+        Preset(
+            id = "crimson_noir", category = Category.DARK,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFFFF6B7A.toInt(),
+            customBackground = 0xFF1A0A0E.toInt(),
+            customSurface = 0xFF2A1118.toInt(),
+            customText = 0xFFFBE8EC.toInt(),
+            previewBackground = 0xFF1A0A0E.toInt(),
+            previewSurface = 0xFF2A1118.toInt(),
+            previewText = 0xFFFBE8EC.toInt(),
+            previewAccent = 0xFFFF6B7A.toInt()
+        ),
+        Preset(
+            id = "caramel", category = Category.COLORFUL,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFFE8A34C.toInt(),
+            customBackground = 0xFF241708.toInt(),
+            customSurface = 0xFF35220E.toInt(),
+            customText = 0xFFF9ECD8.toInt(),
+            shadowColor = 0xFF4A2C10.toInt(),
+            previewBackground = 0xFF241708.toInt(),
+            previewSurface = 0xFF35220E.toInt(),
+            previewText = 0xFFF9ECD8.toInt(),
+            previewAccent = 0xFFE8A34C.toInt()
+        ),
+        Preset(
+            id = "mono_paper", category = Category.LIGHT,
+            theme = Settings.THEME_CUSTOM,
+            accent = Settings.ACCENT_CUSTOM, customAccent = 0xFF111111.toInt(),
+            customBackground = 0xFFFAFAF7.toInt(),
+            customSurface = 0xFFFFFFFF.toInt(),
+            customText = 0xFF111111.toInt(),
+            previewBackground = 0xFFFAFAF7.toInt(),
+            previewSurface = 0xFFFFFFFF.toInt(),
+            previewText = 0xFF111111.toInt(),
+            previewAccent = 0xFF111111.toInt()
         )
     )
 

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,7 +86,10 @@ import com.lephono.bisto.core.NotificationMode
 import com.lephono.bisto.core.SectionThemeOverride
 import com.lephono.bisto.core.Settings
 import com.lephono.bisto.core.ThemeEngine
+import com.lephono.bisto.core.ThemeAutomation
 import com.lephono.bisto.data.AppLock
+import com.lephono.bisto.data.AutoThemeStore
+import com.lephono.bisto.data.ThemePresets
 import com.lephono.bisto.data.AppLockGate
 import com.lephono.bisto.data.AppLockGateScreen
 import com.lephono.bisto.data.Backup
@@ -109,6 +113,7 @@ import com.lephono.bisto.ui.AppIconSection
 import com.lephono.bisto.ui.AutoThemeSection
 import com.lephono.bisto.ui.CustomFontSection
 import com.lephono.bisto.ui.ThemePresetGallerySection
+import com.lephono.bisto.ui.presetNameRes
 import com.lephono.bisto.platform.Diagnostics
 import com.lephono.bisto.platform.Lines
 import com.lephono.bisto.platform.Role
@@ -171,7 +176,16 @@ fun SettingsScreen(
     // app from a sub-screen. These handlers are a second line only.
     fun setCategory(v: String?) = onCategoryChange(v)
     fun setManager(v: String?) = onManagerChange(v)
-    BackHandler(enabled = manager != null) { setManager(null) }
+    BackHandler(enabled = manager != null) {
+        // 1.9.30: Themes/Backup sub-screens return to their hub.
+        setManager(
+            when {
+                manager?.startsWith("theme-") == true -> "theme"
+                manager?.startsWith("backup-") == true -> "backup"
+                else -> null
+            }
+        )
+    }
     BackHandler(enabled = manager == null && category != null) { setCategory(null) }
     if (manager != null) {
 
@@ -186,7 +200,15 @@ fun SettingsScreen(
             onOpenBlocked = onOpenBlocked,
             onOpenManager = { setManager(it) },
             scrollState = managerScrolls.getOrPut(manager ?: "") { ScrollState(0) },
-            onBack = { setManager(null) }
+            onBack = {
+                setManager(
+                    when {
+                        manager?.startsWith("theme-") == true -> "theme"
+                        manager?.startsWith("backup-") == true -> "backup"
+                        else -> null
+                    }
+                )
+            }
         )
         return
     }
@@ -1025,6 +1047,17 @@ private val MANAGERS: List<Pair<String, Int>> = listOf(
     "storage" to R.string.s18_storage_title,
     "memory" to R.string.b7_memory_title,
     "theme" to R.string.s18_theme_title,
+    "theme-manual" to R.string.i30_manual_theme,
+    "theme-gallery" to R.string.i28f_gallery_title,
+    "theme-automation" to R.string.i30_auto_title,
+    "theme-icons" to R.string.i28f_icon_title,
+    "backup-complete" to R.string.i30_backup_complete,
+    "backup-themes" to R.string.bk6_section_themes,
+    "backup-app" to R.string.settings_app,
+    "backup-phone" to R.string.settings_phone,
+    "backup-contacts" to R.string.settings_contacts,
+    "backup-messages" to R.string.settings_messages,
+    "backup-notes" to R.string.tab_notes,
     "icons" to R.string.s18_icons_title,
     "backup" to R.string.s18_backup_title,
     "speeddial" to R.string.speed_dial,
@@ -1110,9 +1143,29 @@ private fun ManagerScreen(
             "notifications" -> NotificationManagerSection()
             "storage" -> StorageManager()
             "memory" -> MemoryManagerScreen(settings, set)
-            "theme" -> ThemeManager(settings, set)
+            "theme" -> ThemeHub(settings, onOpenManager)
+            "theme-manual" -> ManualThemeManager(settings, set)
+            "theme-gallery" -> ThemeGalleryManager(settings, set)
+            "theme-automation" -> AutoThemeSection(settings, set) { ed, edSet ->
+                ManualThemeEditor(ed, edSet, full = false)
+            }
+            "theme-icons" -> AppIconSection()
             "icons" -> IconManager(settings, set)
-            "backup" -> BackupManager(model, settings)
+            "backup" -> BackupManager(model, settings, null, onOpenManager)
+            "backup-complete" ->
+                BackupManager(model, settings, "complete", onOpenManager)
+            "backup-themes" ->
+                BackupManager(model, settings, "themes", onOpenManager)
+            "backup-app" ->
+                BackupManager(model, settings, "app", onOpenManager)
+            "backup-phone" ->
+                BackupManager(model, settings, "phone", onOpenManager)
+            "backup-contacts" ->
+                BackupManager(model, settings, "contacts", onOpenManager)
+            "backup-messages" ->
+                BackupManager(model, settings, "messages", onOpenManager)
+            "backup-notes" ->
+                BackupManager(model, settings, "notes", onOpenManager)
             "speeddial" -> SpeedDialManager(model, settings, set)
             "dialpadtoolbar" -> DialpadToolbarManager(settings, set)
             "diagnostics" -> DiagnosticsManager()
@@ -4296,6 +4349,213 @@ private fun SaveThemeDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
     )
 }
 
+/**
+ * Themes hub (1.9.30): exactly four tap rows — Manual theme,
+ * Theme Gallery, Automation themes, App icons. Nothing is edited
+ * here; each row opens its own screen, Back returns here.
+ */
+@Composable
+private fun ThemeHub(settings: Settings, onOpenManager: (String) -> Unit) {
+    val context = LocalContext.current
+    val config = remember {
+        AutoThemeStore.ensure(context, settings)
+    }
+    SectionCard {
+        ManagerTitle(R.string.s18_theme_title)
+        ManagerBody(R.string.i30_themes_body)
+        ManagerNavRow(
+            titleRes = R.string.i30_manual_theme,
+            subtitleText = stringResource(
+                if (config.manualEnabled) {
+                    R.string.i30_manual_on_summary
+                } else {
+                    R.string.i30_manual_off_summary
+                }
+            )
+        ) { onOpenManager("theme-manual") }
+        HorizontalDivider()
+        ManagerNavRow(
+            R.string.i28f_gallery_title,
+            R.string.i30_gallery_summary
+        ) { onOpenManager("theme-gallery") }
+        HorizontalDivider()
+        ManagerNavRow(
+            titleRes = R.string.i30_auto_title,
+            subtitleText = stringResource(
+                if (config.automationEnabled) {
+                    R.string.i30_auto_on_summary
+                } else {
+                    R.string.i30_auto_off_summary
+                },
+                config.slots.size
+            )
+        ) { onOpenManager("theme-automation") }
+        HorizontalDivider()
+        ManagerNavRow(
+            R.string.i28f_icon_title,
+            R.string.i28f_icon_body
+        ) { onOpenManager("theme-icons") }
+    }
+}
+
+/** Apply a gallery preset into Manual and enable it (1.9.30). */
+private fun applyPresetToManual(
+    context: android.content.Context,
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit,
+    preset: ThemePresets.Preset
+): ThemeAutomation.Config {
+    val config = AutoThemeStore.ensure(context, settings).copy(
+        manualEnabled = true,
+        manual = AutoThemeStore.specOf(
+            ThemePresets.asSavedTheme(preset)
+        )
+    )
+    AutoThemeStore.save(context, config)
+    AutoThemeStore.applyEffective(context, settings, force = true)
+        ?.let { applied -> set { applied } }
+    return config
+}
+
+/**
+ * Manual theme (1.9.30): the old hand customization, with an
+ * enable/disable switch and choose-from-gallery. While enabled it
+ * is the default theme; while disabled the edits stay stored and
+ * the gallery default shows. An active automation slot still wins
+ * over the default until its range ends — the body text says so.
+ */
+@Composable
+private fun ManualThemeManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    val context = LocalContext.current
+    var config by remember {
+        mutableStateOf(AutoThemeStore.ensure(context, settings))
+    }
+    var pickingGallery by remember { mutableStateOf(false) }
+
+    fun saveAndApply(next: ThemeAutomation.Config) {
+        config = next
+        AutoThemeStore.save(context, next)
+        AutoThemeStore.applyEffective(context, settings, force = true)
+            ?.let { applied -> set { applied } }
+    }
+
+    SectionCard {
+        ManagerTitle(R.string.i30_manual_theme)
+        ManagerBody(R.string.i30_manual_body)
+        ToggleRow(
+            titleRes = R.string.i30_manual_enable,
+            subtitleRes = R.string.i30_manual_enable_body,
+            checked = config.manualEnabled,
+            onChange = { enabled ->
+                saveAndApply(config.copy(manualEnabled = enabled))
+            }
+        )
+        HorizontalDivider()
+        ManagerNavRow(
+            R.string.i30_choose_from_gallery,
+            R.string.i30_choose_from_gallery_body
+        ) { pickingGallery = true }
+    }
+
+    val editorSettings = config.manual.appliedTo(settings)
+    ManualThemeEditor(editorSettings, { block ->
+        val next = block(editorSettings)
+        val nextConfig = config.copy(
+            manual = ThemeAutomation.specFrom(next)
+        )
+        config = nextConfig
+        AutoThemeStore.save(context, nextConfig)
+        // Density and per-section choices are global and apply at
+        // once; the base theme applies through the effective-theme
+        // rule (manual = default unless a slot is active).
+        set { base ->
+            val withExtras = base.copy(
+                density = next.density,
+                tabThemes = next.tabThemes,
+                sectionThemes = next.sectionThemes
+            )
+            AutoThemeStore.applyEffective(
+                context, withExtras, force = true
+            ) ?: withExtras
+        }
+    }, full = true)
+
+    if (pickingGallery) {
+        AlertDialog(
+            onDismissRequest = { pickingGallery = false },
+            title = { Text(stringResource(R.string.i28f_gallery_title)) },
+            text = {
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    ThemePresets.ALL.forEach { preset ->
+                        Text(
+                            text = stringResource(
+                                presetNameRes(preset.id)
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    config = applyPresetToManual(
+                                        context, settings, set, preset
+                                    )
+                                    pickingGallery = false
+                                }
+                                .padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickingGallery = false }) {
+                    Text(stringResource(R.string.i28f_cancel))
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Theme Gallery (1.9.30): tapping a preset applies it into the
+ * Manual theme and enables Manual, so it shows at once (unless an
+ * automation slot is active) and can then be tweaked by hand.
+ */
+@Composable
+private fun ThemeGalleryManager(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit
+) {
+    val context = LocalContext.current
+    var config by remember {
+        mutableStateOf(AutoThemeStore.ensure(context, settings))
+    }
+    SectionCard {
+        ManagerTitle(R.string.i28f_gallery_title)
+        ManagerBody(R.string.i30_gallery_body)
+    }
+    ThemePresetGallerySection(
+        settings = settings,
+        set = set,
+        onApplyPreset = { preset ->
+            config = applyPresetToManual(
+                context, settings, set, preset
+            )
+        },
+        currentCheck = { preset ->
+            config.manualEnabled &&
+                ThemeAutomation.specFrom(
+                    ThemePresets.applyTo(preset, settings)
+                ) == config.manual
+        }
+    )
+}
+
 @Composable
 private fun ThemeManager(
     settings: Settings,
@@ -4492,6 +4752,93 @@ private fun ThemeManager(
         ThemePresetGallerySection(settings, set, scopedSection)
         CustomFontSection(settings, set, scopedSection)
         return
+    }
+}
+
+/**
+ * The hand theme editor (old Theme Manager body). [full] adds
+ * density, per-section themes, saved themes and custom fonts for
+ * the global Manual theme; a slot's manual theme edits only the
+ * base fields, so it cannot touch global sections by accident.
+ * The caller binds [settings]/[set] to the snapshot being edited.
+ */
+@Composable
+private fun ManualThemeEditor(
+    settings: Settings,
+    set: ((Settings) -> Settings) -> Unit,
+    full: Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var savedThemes by remember { mutableStateOf(SavedThemes.all(context)) }
+    var themeStatus by remember { mutableStateOf<String?>(null) }
+    var savingTheme by remember { mutableStateOf(false) }
+    var exportingTheme by remember { mutableStateOf<SavedThemes.SavedTheme?>(null) }
+    var section by remember { mutableStateOf("contacts") }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val theme = exportingTheme
+        exportingTheme = null
+        if (uri != null && theme != null) {
+            scope.launch {
+                themeStatus = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(
+                                SavedThemes.exportJson(theme)
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                        } ?: throw IllegalStateException("no stream")
+                    }
+                    context.getString(R.string.b7_theme_exported)
+                } catch (t: Throwable) {
+                    context.getString(R.string.b7_theme_export_failed)
+                }
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            it.readBytes().toString(Charsets.UTF_8)
+                        }
+                    }?.let { SavedThemes.decodeExport(it) }
+                } catch (t: Throwable) {
+                    null
+                }
+                if (imported == null) {
+                    themeStatus = context.getString(R.string.b8_theme_import_failed)
+                } else {
+                    // Same name replaces the older save instead of piling up.
+                    val existing = savedThemes.firstOrNull {
+                        it.name.equals(imported.name, ignoreCase = true)
+                    }
+                    val record = if (existing != null) {
+                        imported.copy(
+                            id = existing.id,
+                            createdAt = existing.createdAt,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    } else {
+                        imported.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                    savedThemes = SavedThemes.upsert(context, record)
+                    themeStatus = context.getString(
+                        R.string.b8_theme_imported, record.name
+                    )
+                }
+            }
+        }
     }
 
     SectionCard {
@@ -4731,6 +5078,7 @@ private fun ThemeManager(
             )
         }
 
+        if (full) {
         // Density is appearance, so it is edited here with the rest of
         // the theme (item 14) instead of in the App group.
         Spacer(Modifier.size(18.dp))
@@ -4852,14 +5200,12 @@ private fun ThemeManager(
                 color = MaterialTheme.colorScheme.primary
             )
         }
+        }
     }
 
-    // 1.9.28 global theme sections: preset gallery, automatic
-    // day/night theme, custom fonts, app icon.
-    ThemePresetGallerySection(settings, set)
-    AutoThemeSection(settings, set)
-    CustomFontSection(settings, set)
-    AppIconSection()
+    if (full) {
+        CustomFontSection(settings, set)
+    }
 
     if (savingTheme) {
         SaveThemeDialog(
@@ -5400,7 +5746,15 @@ private fun backupSectionBodyRes(kind: Backup.SectionKind): Int = when (kind) {
  * Google Drive completely); old backup files still restore here.
  */
 @Composable
-private fun BackupManager(model: AppModel, settings: Settings) {
+private fun BackupManager(
+    model: AppModel,
+    settings: Settings,
+    // 1.9.30: null = section hub; otherwise one section screen
+    // (complete/themes/app/phone/contacts/messages/notes), each
+    // holding only its own items, like the main Settings groups.
+    part: String?,
+    onOpenManager: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
@@ -5631,11 +5985,63 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         }
     }
 
-    SectionCard {
-        ManagerTitle(R.string.s18_backup_title)
-        ManagerBody(R.string.i28b_backup_body)
+    if (part == null) {
+        SectionCard {
+            ManagerTitle(R.string.s18_backup_title)
+            ManagerBody(R.string.i28b_backup_body)
+            ManagerNavRow(
+                R.string.i30_backup_complete,
+                R.string.i30_backup_complete_summary
+            ) { onOpenManager("backup-complete") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.bk6_section_themes,
+                R.string.bk6_section_themes_body
+            ) { onOpenManager("backup-themes") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.settings_app,
+                R.string.i30_backup_app_summary
+            ) { onOpenManager("backup-app") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.settings_phone,
+                R.string.i30_backup_phone_summary
+            ) { onOpenManager("backup-phone") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.settings_contacts,
+                R.string.i30_backup_contacts_summary
+            ) { onOpenManager("backup-contacts") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.settings_messages,
+                R.string.bk6_section_messages_body
+            ) { onOpenManager("backup-messages") }
+            HorizontalDivider()
+            ManagerNavRow(
+                R.string.tab_notes,
+                R.string.bk6_section_notes_body
+            ) { onOpenManager("backup-notes") }
+        }
+        return
     }
 
+    val partKinds: List<Backup.SectionKind> = when (part) {
+        "themes" -> listOf(Backup.SectionKind.THEMES)
+        "app" -> listOf(Backup.SectionKind.APP_SETTINGS)
+        "phone" -> listOf(Backup.SectionKind.RECENTS)
+        "contacts" -> listOf(
+            Backup.SectionKind.CONTACTS,
+            Backup.SectionKind.GRAPH,
+            Backup.SectionKind.TREE
+        )
+        "messages" -> listOf(Backup.SectionKind.MESSAGES)
+        "notes" -> listOf(Backup.SectionKind.NOTES)
+        else -> emptyList()
+    }
+
+    if (part == "complete") {
     SectionCard {
         ManagerTitle(R.string.backup)
         ManagerBody(R.string.backup_body)
@@ -5654,10 +6060,6 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         HorizontalDivider()
         ManagerNavRow(titleRes = R.string.s18_backup_restore_pick) {
             restoreLauncher.launch(com.lephono.bisto.core.ContactTransfer.BACKUP_MIMES)
-        }
-        HorizontalDivider()
-        ManagerNavRow(titleRes = R.string.import_contacts) {
-            importLauncher.launch(com.lephono.bisto.core.ContactTransfer.VCF_MIMES)
         }
 
         val pending = pendingRestore
@@ -5752,6 +6154,9 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         }
     }
 
+    }
+
+    if (partKinds.isNotEmpty()) {
     SectionCard {
         ManagerTitle(R.string.bk6_sections_title)
         ManagerBody(R.string.bk6_sections_body)
@@ -5764,7 +6169,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
             )
         }
     }
-    for (kind in Backup.SectionKind.entries) {
+    for (kind in partKinds) {
         SectionCard {
             ManagerTitle(backupSectionTitleRes(kind))
             ManagerBody(backupSectionBodyRes(kind))
@@ -5786,6 +6191,27 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 )
             }
         }
+    }
+
+    if (part == "contacts") {
+        SectionCard {
+            ManagerTitle(R.string.import_contacts)
+            ManagerBody(R.string.i30_backup_import_contacts_body)
+            ManagerNavRow(titleRes = R.string.import_contacts) {
+                importLauncher.launch(
+                    com.lephono.bisto.core.ContactTransfer.VCF_MIMES
+                )
+            }
+            if (status != null) {
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    status ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
     }
 
     val sectionPending = pendingSection
@@ -5870,6 +6296,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
         )
     }
 
+    if (part == "app") {
     SectionCard {
         ManagerTitle(R.string.s18_backup_scheduled)
         ManagerBody(R.string.s18_backup_scheduled_body)
@@ -5988,6 +6415,7 @@ private fun BackupManager(model: AppModel, settings: Settings) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
+    }
     }
     // ---- 1.9.28 backup dialogs ----
     if (showEncryptDialog) {

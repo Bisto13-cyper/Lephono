@@ -73,6 +73,7 @@ import com.lephono.bisto.ui.screens.PhoneScreen
 import com.lephono.bisto.ui.screens.RecentScreen
 import com.lephono.bisto.ui.screens.SettingsScreen
 import com.lephono.bisto.ui.screens.ThreadScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.lephono.bisto.ui.lephonoActionIcon
 
@@ -282,6 +283,30 @@ private fun AppRoot(
 ) {
     val context = LocalContext.current
     val settings = model.settings.collectAsState().value
+
+    // 1.9.30: automation slot boundaries while the app stays open
+    // (resume is checked in onResume). Wakes at the next boundary,
+    // capped at a minute so clock changes are picked up too; the
+    // apply itself is a no-op unless the effective theme changed.
+    LaunchedEffect(Unit) {
+        while (true) {
+            // Wake just after the next minute starts, so a slot
+            // boundary applies on time; also catches clock changes.
+            val now = java.time.LocalDateTime.now()
+            delay(
+                (60 - now.second) * 1000L -
+                    now.nano / 1_000_000L + 500L
+            )
+            try {
+                com.lephono.bisto.data.AutoThemeStore
+                    .applyIfDue(context, model.settings.value)
+                    ?.let { applied ->
+                        model.updateSettings { applied }
+                    }
+            } catch (t: Throwable) {
+            }
+        }
+    }
 
     // Saveable so a language change (which recreates the activity) lands back
     // on the settings screen instead of dropping to the Phone tab.

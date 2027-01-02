@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,191 +30,474 @@ import androidx.compose.ui.unit.dp
 import com.lephono.bisto.R
 import com.lephono.bisto.core.AutoTheme
 import com.lephono.bisto.core.Settings
+import com.lephono.bisto.core.ThemeAutomation
 import com.lephono.bisto.data.AutoThemeStore
 import com.lephono.bisto.data.SavedThemes
 import com.lephono.bisto.data.ThemePresets
 import java.time.LocalDateTime
+import java.util.UUID
 
 /**
- * Auto Theme by Time UI (1.9.28 item 32). Drop into the Theme
- * Manager. Every change saves the config and applies the current
- * slot immediately; afterwards MainActivity's resume check
- * (AutoThemeStore.applyIfDue) does the switching. The body text
- * states the honest limits: device clock only, checked on resume,
- * a manual change is kept until the next switch time.
+ * Automation themes UI (1.9.30). Free time ranges over an always-on
+ * default theme. Tapping a range offers exactly three choices:
+ * use the default, make a manual theme for this range only, or
+ * pick from the gallery. Overlapping ranges are refused on
+ * add/edit with the exact overlapping time shown — no silent
+ * priority. [slotManualEditor] renders the hand editor bound to a
+ * slot's own snapshot (supplied by SettingsScreen).
  */
 @Composable
 fun AutoThemeSection(
     settings: Settings,
-    set: ((Settings) -> Settings) -> Unit
+    set: ((Settings) -> Settings) -> Unit,
+    slotManualEditor: @Composable (
+        Settings,
+        ((Settings) -> Settings) -> Unit
+    ) -> Unit
 ) {
     val context = LocalContext.current
-    var config by remember { mutableStateOf(AutoThemeStore.load(context)) }
-    var pickingSlot by remember { mutableStateOf<AutoTheme.Slot?>(null) }
+    var config by remember {
+        mutableStateOf(AutoThemeStore.ensure(context, settings))
+    }
+    var choiceSlotId by remember { mutableStateOf<String?>(null) }
+    var gallerySlotId by remember { mutableStateOf<String?>(null) }
+    var manualSlotId by remember { mutableStateOf<String?>(null) }
+    var showDefaultChoice by remember { mutableStateOf(false) }
+    var galleryForDefault by remember { mutableStateOf(false) }
+    var overlapError by remember {
+        mutableStateOf<List<ThemeAutomation.Overlap>?>(null)
+    }
+    var invalidRange by remember { mutableStateOf(false) }
 
-    fun saveAndApply(next: AutoTheme.Config) {
+    fun saveAndApply(next: ThemeAutomation.Config) {
         config = next
         AutoThemeStore.save(context, next)
-        if (next.enabled && next.isValid) {
-            AutoThemeStore.applyNow(context, settings)?.let { applied ->
-                set { applied }
+        AutoThemeStore.applyEffective(context, settings, force = true)
+            ?.let { applied -> set { applied } }
+    }
+
+    fun updateSlot(slot: ThemeAutomation.Slot) {
+        saveAndApply(
+            config.copy(
+                slots = config.slots.map {
+                    if (it.id == slot.id) slot else it
+                }
+            )
+        )
+    }
+
+    /** Add/edit gate: overlap or empty range is refused, shown. */
+    fun trySaveSlot(candidate: ThemeAutomation.Slot): Boolean {
+        if (!candidate.isValid) {
+            invalidRange = true
+            return false
+        }
+        val overlaps = ThemeAutomation.overlaps(config, candidate)
+        if (overlaps.isNotEmpty()) {
+            overlapError = overlaps
+            return false
+        }
+        if (config.slots.any { it.id == candidate.id }) {
+            updateSlot(candidate)
+        } else {
+            saveAndApply(config.copy(slots = config.slots + candidate))
+        }
+        return true
+    }
+
+    fun pickRange(
+        initialStart: Int,
+        initialEnd: Int,
+        onPicked: (Int, Int) -> Unit
+    ) {
+        showTimePicker(context, initialStart) { start ->
+            showTimePicker(context, initialEnd) { end ->
+                onPicked(start, end)
             }
+        }
+    }
+
+    // Slot manual editor replaces the list while open.
+    val manualSlot = config.slots.firstOrNull { it.id == manualSlotId }
+    if (manualSlot != null) {
+        SectionCard {
+            Text(
+                text = stringResource(
+                    R.string.i30_slot_manual_title,
+                    rangeLabel(manualSlot, settings.arabicDigits)
+                ),
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.size(4.dp))
+            Text(
+                text = stringResource(R.string.i30_slot_manual_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            OutlinedButton(onClick = { manualSlotId = null }) {
+                Text(stringResource(R.string.back))
+            }
+        }
+        val editorSettings = manualSlot.manual.appliedTo(settings)
+        slotManualEditor(editorSettings) { block ->
+            val next = block(editorSettings)
+            updateSlot(
+                manualSlot.copy(
+                    source = ThemeAutomation.Source.MANUAL,
+                    manual = ThemeAutomation.specFrom(next)
+                )
+            )
+        }
+        return
+    }
+
+    SectionCard {
+        Text(
+            text = stringResource(R.string.i30_auto_title),
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.size(4.dp))
+        Text(
+            text = stringResource(R.string.i30_auto_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(6.dp))
+        SettingsRow(
+            title = stringResource(R.string.i28f_auto_enable),
+            trailing = {
+                Switch(
+                    checked = config.automationEnabled,
+                    onCheckedChange = { enabled ->
+                        // Disabling returns to the default at once.
+                        saveAndApply(
+                            config.copy(automationEnabled = enabled)
+                        )
+                    }
+                )
+            }
+        )
+        HorizontalDivider()
+        SettingsRow(
+            title = stringResource(R.string.i30_default_theme),
+            subtitle = defaultLabel(config),
+            trailing = { Text("›") },
+            onClick = { showDefaultChoice = true }
+        )
+        Text(
+            text = stringResource(R.string.i30_default_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        val now = LocalDateTime.now()
+        val minute = now.hour * 60 + now.minute
+        val active = ThemeAutomation.activeSlot(config, minute)
+        Spacer(Modifier.size(10.dp))
+        Text(
+            text = when {
+                !config.automationEnabled ->
+                    stringResource(R.string.i30_auto_off_status)
+                active != null -> stringResource(
+                    R.string.i30_auto_active_status,
+                    rangeLabel(active, settings.arabicDigits)
+                )
+                else -> stringResource(R.string.i30_auto_default_status)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (config.automationEnabled) {
+            ThemeAutomation.minutesToNextBoundary(config, minute)
+                ?.let { mins ->
+                    Text(
+                        text = stringResource(
+                            R.string.i30_auto_next_boundary,
+                            localizeDigits(
+                                formatMinute((minute + mins) % 1440),
+                                settings.arabicDigits
+                            )
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
         }
     }
 
     SectionCard {
         Text(
-            text = stringResource(R.string.i28f_auto_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            text = stringResource(R.string.i30_slots_title),
+            style = MaterialTheme.typography.titleMedium
         )
         Spacer(Modifier.size(4.dp))
         Text(
-            text = stringResource(R.string.i28f_auto_body),
+            text = stringResource(R.string.i30_slots_body),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.size(6.dp))
-
-        SettingsRow(
-            title = stringResource(R.string.i28f_auto_enable),
-            trailing = {
-                Switch(
-                    checked = config.enabled,
-                    onCheckedChange = { enabled ->
-                        var next = config.copy(enabled = enabled)
-                        if (enabled && next.dayRef.isBlank()) {
-                            next = next.copy(
-                                dayRef = AutoTheme.presetRef("paper")
-                            )
-                        }
-                        if (enabled && next.nightRef.isBlank()) {
-                            next = next.copy(
-                                nightRef = AutoTheme.presetRef("graphite")
-                            )
-                        }
-                        saveAndApply(next)
-                    }
-                )
-            }
-        )
-
-        SlotRow(
-            title = stringResource(R.string.i28f_auto_day_theme),
-            refLabel = refLabel(config.dayRef),
-            startMinute = config.dayStartMinute,
-            arabicDigits = settings.arabicDigits,
-            onPickTheme = { pickingSlot = AutoTheme.Slot.DAY },
-            onPickTime = {
-                showTimePicker(context, config.dayStartMinute) { minute ->
-                    saveAndApply(config.copy(dayStartMinute = minute))
-                }
-            }
-        )
-        SlotRow(
-            title = stringResource(R.string.i28f_auto_night_theme),
-            refLabel = refLabel(config.nightRef),
-            startMinute = config.nightStartMinute,
-            arabicDigits = settings.arabicDigits,
-            onPickTheme = { pickingSlot = AutoTheme.Slot.NIGHT },
-            onPickTime = {
-                showTimePicker(context, config.nightStartMinute) { minute ->
-                    saveAndApply(config.copy(nightStartMinute = minute))
-                }
-            }
-        )
-
-        val now = LocalDateTime.now()
-        val minuteOfDay = now.hour * 60 + now.minute
-        val status = when {
-            !config.enabled -> null
-            !config.isValid ->
-                stringResource(R.string.i28f_auto_choose_both)
-            !AutoThemeStore.refExists(
-                context,
-                AutoTheme.refFor(
-                    config,
-                    AutoTheme.slotAt(config, minuteOfDay)
-                        ?: AutoTheme.Slot.DAY
-                )
-            ) -> stringResource(R.string.i28f_auto_missing_theme)
-            else -> {
-                val next = AutoTheme.nextSwitch(config, minuteOfDay)
-                if (next == null) {
-                    null
-                } else {
-                    val switchMinute =
-                        (minuteOfDay + next.first) % 1440
-                    stringResource(
-                        R.string.i28f_auto_next_switch,
-                        localizeDigits(
-                            formatMinute(switchMinute),
-                            settings.arabicDigits
-                        ),
-                        refLabel(AutoTheme.refFor(config, next.second))
-                    )
-                }
-            }
-        }
-        status?.let {
-            Spacer(Modifier.size(6.dp))
+        if (config.slots.isEmpty()) {
+            Spacer(Modifier.size(8.dp))
             Text(
-                text = it,
+                text = stringResource(R.string.i30_slots_empty),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        config.slots
+            .sortedBy { it.startMinute }
+            .forEach { slot ->
+                HorizontalDivider()
+                val isActive = ThemeAutomation.activeSlot(
+                    config,
+                    LocalDateTime.now().let { it.hour * 60 + it.minute }
+                )?.id == slot.id
+                SettingsRow(
+                    title = rangeLabel(slot, settings.arabicDigits) +
+                        if (isActive) {
+                            " • " + stringResource(R.string.i30_active_now)
+                        } else {
+                            ""
+                        },
+                    subtitle = slotSourceLabel(slot),
+                    trailing = { Text("›") },
+                    onClick = { choiceSlotId = slot.id }
+                )
+            }
+        Spacer(Modifier.size(10.dp))
+        Button(onClick = {
+            pickRange(9 * 60, 17 * 60) { start, end ->
+                val candidate = ThemeAutomation.Slot(
+                    id = UUID.randomUUID().toString(),
+                    startMinute = start,
+                    endMinute = end,
+                    source = ThemeAutomation.Source.DEFAULT,
+                    manual = config.effectiveDefault
+                )
+                if (trySaveSlot(candidate)) {
+                    choiceSlotId = candidate.id
+                }
+            }
+        }) {
+            Text(stringResource(R.string.i30_add_slot))
         }
     }
 
-    pickingSlot?.let { slot ->
-        ThemeRefPickerDialog(
-            onDismiss = { pickingSlot = null },
-            onPick = { ref ->
-                pickingSlot = null
-                saveAndApply(
-                    if (slot == AutoTheme.Slot.DAY) {
-                        config.copy(dayRef = ref)
-                    } else {
-                        config.copy(nightRef = ref)
-                    }
+    // ---- Three choices for a tapped range -------------------------
+    val choiceSlot = config.slots.firstOrNull { it.id == choiceSlotId }
+    if (choiceSlot != null) {
+        AlertDialog(
+            onDismissRequest = { choiceSlotId = null },
+            title = {
+                Text(
+                    rangeLabel(choiceSlot, settings.arabicDigits)
                 )
+            },
+            text = {
+                Column {
+                    ChoiceRow(
+                        stringResource(R.string.i30_choice_default),
+                        choiceSlot.source ==
+                            ThemeAutomation.Source.DEFAULT
+                    ) {
+                        updateSlot(
+                            choiceSlot.copy(
+                                source = ThemeAutomation.Source.DEFAULT
+                            )
+                        )
+                        choiceSlotId = null
+                    }
+                    ChoiceRow(
+                        stringResource(R.string.i30_choice_manual),
+                        choiceSlot.source ==
+                            ThemeAutomation.Source.MANUAL
+                    ) {
+                        updateSlot(
+                            choiceSlot.copy(
+                                source = ThemeAutomation.Source.MANUAL
+                            )
+                        )
+                        choiceSlotId = null
+                        manualSlotId = choiceSlot.id
+                    }
+                    ChoiceRow(
+                        stringResource(R.string.i30_choice_gallery),
+                        choiceSlot.source ==
+                            ThemeAutomation.Source.GALLERY
+                    ) {
+                        choiceSlotId = null
+                        gallerySlotId = choiceSlot.id
+                    }
+                    HorizontalDivider()
+                    ChoiceRow(
+                        stringResource(R.string.i30_edit_times), false
+                    ) {
+                        choiceSlotId = null
+                        pickRange(
+                            choiceSlot.startMinute, choiceSlot.endMinute
+                        ) { start, end ->
+                            trySaveSlot(
+                                choiceSlot.copy(
+                                    startMinute = start, endMinute = end
+                                )
+                            )
+                        }
+                    }
+                    ChoiceRow(
+                        stringResource(R.string.delete), false
+                    ) {
+                        saveAndApply(
+                            config.copy(
+                                slots = config.slots.filter {
+                                    it.id != choiceSlot.id
+                                }
+                            )
+                        )
+                        choiceSlotId = null
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { choiceSlotId = null }) {
+                    Text(stringResource(R.string.i28f_cancel))
+                }
+            }
+        )
+    }
+
+    // ---- Default theme choices ------------------------------------
+    if (showDefaultChoice) {
+        AlertDialog(
+            onDismissRequest = { showDefaultChoice = false },
+            title = { Text(stringResource(R.string.i30_default_theme)) },
+            text = {
+                Column {
+                    ChoiceRow(
+                        stringResource(R.string.i30_default_use_manual),
+                        config.manualEnabled
+                    ) {
+                        saveAndApply(config.copy(manualEnabled = true))
+                        showDefaultChoice = false
+                    }
+                    ChoiceRow(
+                        stringResource(R.string.i30_choice_gallery),
+                        !config.manualEnabled
+                    ) {
+                        showDefaultChoice = false
+                        galleryForDefault = true
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDefaultChoice = false }) {
+                    Text(stringResource(R.string.i28f_cancel))
+                }
+            }
+        )
+    }
+
+    // ---- Gallery pickers ------------------------------------------
+    val gallerySlot = config.slots.firstOrNull { it.id == gallerySlotId }
+    if (gallerySlot != null) {
+        ThemeRefPickerDialog(
+            onDismiss = { gallerySlotId = null },
+            onPick = { ref ->
+                updateSlot(
+                    gallerySlot.copy(
+                        source = ThemeAutomation.Source.GALLERY,
+                        ref = ref
+                    )
+                )
+                gallerySlotId = null
+            }
+        )
+    }
+    if (galleryForDefault) {
+        ThemeRefPickerDialog(
+            onDismiss = { galleryForDefault = false },
+            onPick = { ref ->
+                val theme = AutoThemeStore.resolve(context, ref)
+                if (theme != null) {
+                    saveAndApply(
+                        config.copy(
+                            manualEnabled = false,
+                            defaultSpec = AutoThemeStore.specOf(theme),
+                            defaultRef = ref
+                        )
+                    )
+                }
+                galleryForDefault = false
+            }
+        )
+    }
+
+    // ---- Refusals, with the exact conflict ------------------------
+    overlapError?.let { overlaps ->
+        AlertDialog(
+            onDismissRequest = { overlapError = null },
+            title = { Text(stringResource(R.string.i30_overlap_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.i30_overlap_body))
+                    overlaps.forEach { overlap ->
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.i30_overlap_line,
+                                localizeDigits(
+                                    formatMinute(overlap.startMinute) +
+                                        "–" + formatMinute(
+                                            overlap.endMinute % 1440
+                                        ),
+                                    settings.arabicDigits
+                                ),
+                                rangeLabel(
+                                    overlap.slot, settings.arabicDigits
+                                ),
+                                slotSourceLabel(overlap.slot)
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { overlapError = null }) {
+                    Text(stringResource(R.string.i30_overlap_ok))
+                }
+            }
+        )
+    }
+    if (invalidRange) {
+        AlertDialog(
+            onDismissRequest = { invalidRange = false },
+            title = { Text(stringResource(R.string.i30_invalid_range_title)) },
+            text = { Text(stringResource(R.string.i30_invalid_range_body)) },
+            confirmButton = {
+                TextButton(onClick = { invalidRange = false }) {
+                    Text(stringResource(R.string.i30_overlap_ok))
+                }
             }
         )
     }
 }
 
 @Composable
-private fun SlotRow(
-    title: String,
-    refLabel: String,
-    startMinute: Int,
-    arabicDigits: Boolean,
-    onPickTheme: () -> Unit,
-    onPickTime: () -> Unit
-) {
-    SettingsRow(
-        title = title,
-        subtitle = refLabel,
-        trailing = {
-            Text(
-                text = localizeDigits(
-                    formatMinute(startMinute), arabicDigits
-                ),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clickable { onPickTime() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
-        }
-    )
+private fun ChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Text(
-        text = stringResource(R.string.i28f_auto_change_theme),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary,
+        text = (if (selected) "✓ " else "") + label,
+        style = MaterialTheme.typography.bodyLarge,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
         modifier = Modifier
-            .clickable { onPickTheme() }
-            .padding(vertical = 4.dp)
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 12.dp)
     )
 }
 
@@ -279,7 +565,27 @@ private fun ThemeRefPickerDialog(
     )
 }
 
-/** Human label for a theme reference, for rows and status. */
+@Composable
+private fun defaultLabel(config: ThemeAutomation.Config): String =
+    if (config.manualEnabled) {
+        stringResource(R.string.i30_manual_theme)
+    } else {
+        refLabel(config.defaultRef)
+    }
+
+@Composable
+private fun slotSourceLabel(slot: ThemeAutomation.Slot): String =
+    when (slot.source) {
+        ThemeAutomation.Source.DEFAULT ->
+            stringResource(R.string.i30_choice_default)
+        ThemeAutomation.Source.MANUAL ->
+            stringResource(R.string.i30_choice_manual)
+        ThemeAutomation.Source.GALLERY -> stringResource(
+            R.string.i30_source_gallery, refLabel(slot.ref)
+        )
+    }
+
+/** Human label for a theme reference. */
 @Composable
 private fun refLabel(ref: String): String {
     val context = LocalContext.current
@@ -302,8 +608,18 @@ private fun refLabel(ref: String): String {
     }
 }
 
+private fun rangeLabel(
+    slot: ThemeAutomation.Slot,
+    arabicDigits: Boolean
+): String = localizeDigits(
+    formatMinute(slot.startMinute) + "–" + formatMinute(slot.endMinute),
+    arabicDigits
+)
+
 private fun formatMinute(minuteOfDay: Int): String =
-    "%02d:%02d".format(minuteOfDay / 60, minuteOfDay % 60)
+    "%02d:%02d".format(
+        (minuteOfDay % 1440) / 60, (minuteOfDay % 1440) % 60
+    )
 
 private fun showTimePicker(
     context: android.content.Context,

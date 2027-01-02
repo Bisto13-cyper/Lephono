@@ -44,7 +44,12 @@ import com.lephono.bisto.data.ThemePresets
 fun ThemePresetGallerySection(
     settings: Settings,
     set: ((Settings) -> Settings) -> Unit,
-    scopedSection: String? = null
+    scopedSection: String? = null,
+    // 1.9.30: when set, tapping a preset routes here (apply into
+    // Manual) instead of writing Settings directly, and "current"
+    // is judged by [currentCheck] against the manual snapshot.
+    onApplyPreset: ((ThemePresets.Preset) -> Unit)? = null,
+    currentCheck: ((ThemePresets.Preset) -> Boolean)? = null
 ) {
     var category by remember {
         mutableStateOf<ThemePresets.Category?>(null)
@@ -104,7 +109,9 @@ fun ThemePresetGallerySection(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 rowPresets.forEach { preset ->
-                    val current = if (scopedSection == null) {
+                    val current = if (currentCheck != null) {
+                        currentCheck(preset)
+                    } else if (scopedSection == null) {
                         ThemePresets.matches(preset, settings)
                     } else {
                         ThemePresets.matchesSection(
@@ -116,7 +123,9 @@ fun ThemePresetGallerySection(
                         current = current,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            if (scopedSection == null) {
+                            if (onApplyPreset != null) {
+                                onApplyPreset(preset)
+                            } else if (scopedSection == null) {
                                 set { ThemePresets.applyTo(preset, it) }
                             } else {
                                 set {
@@ -249,5 +258,13 @@ fun presetNameRes(presetId: String): Int = when (presetId) {
     "ocean" -> R.string.i28f_preset_ocean
     "rose_quartz" -> R.string.i28f_preset_rose_quartz
     "citrus" -> R.string.i28f_preset_citrus
+    "sky" -> R.string.i30_preset_sky
+    "lavender" -> R.string.i30_preset_lavender
+    "peach" -> R.string.i30_preset_peach
+    "cobalt" -> R.string.i30_preset_cobalt
+    "emerald" -> R.string.i30_preset_emerald
+    "crimson_noir" -> R.string.i30_preset_crimson_noir
+    "caramel" -> R.string.i30_preset_caramel
+    "mono_paper" -> R.string.i30_preset_mono_paper
     else -> R.string.i28f_gallery_title
 }
